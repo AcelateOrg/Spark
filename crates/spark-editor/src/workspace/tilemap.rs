@@ -352,8 +352,7 @@ impl Board {
             (lo.min(min), hi.max(max))
         });
         let last = (self.first.0 + self.width as i64 - 1, self.first.1 + self.height as i64 - 1);
-        let mut runs =
-            self.grid.visible(glam(part.min.to_vec2()) - hi + tile, glam(part.max.to_vec2()) - lo, Some((self.first, last)));
+        let mut runs = self.grid.visible(glam(part.min.to_vec2()) - hi + tile, glam(part.max.to_vec2()) - lo, Some((self.first, last)));
         let square = self.grid.layout() == TileLayout::Orthogonal;
         if square && self.from_below {
             runs.reverse();
@@ -408,7 +407,8 @@ impl Board {
         let map: Source<'_> = serde_json::from_str(text).map_err(|e| e.to_string())?;
         let unsupported = t("tiles.unsupported");
         // The size an infinite map names is only where an isometric one begins; its cells are where its chunks are.
-        let (first, width, height) = if map.infinite { chunk_bounds(&map.layers).ok_or(unsupported)? } else { ((0, 0), map.width, map.height) };
+        let (first, width, height) =
+            if map.infinite { chunk_bounds(&map.layers).ok_or(unsupported)? } else { ((0, 0), map.width, map.height) };
         let count = width.saturating_mul(height);
         if !(1..=CELL_LIMIT).contains(&count) {
             return Err(unsupported.into());
@@ -842,7 +842,8 @@ impl Atlas {
         let origin = Vec2::splat(self.margin as f32) + offset * (tile + Vec2::splat(self.spacing as f32));
         let first = mesh.vertices.len() as u32;
         for (pos, part) in corners.into_iter().zip(parts) {
-            let uv = ((origin + at(part) * tile) / size).to_pos2();
+            // Half a texel inside, so that the next picture does not show at the edge.
+            let uv = ((origin + (at(part) * tile).clamp(egui::Vec2::splat(0.5), tile - egui::Vec2::splat(0.5))) / size).to_pos2();
             mesh.vertices.push(egui::epaint::Vertex { pos, uv, color });
         }
         mesh.indices.extend([first, first + 1, first + 2, first, first + 2, first + 3]);
@@ -1623,7 +1624,11 @@ impl Canvas {
             };
             let base = Color32::from_rgb(28, 38, 53);
             if map.grid.layout() == TileLayout::Orthogonal {
-                ui.painter().rect_filled(Rect::from_min_size(origin + map.area().min.to_vec2() * zoom, map.area().size() * zoom), 0.0, base);
+                ui.painter().rect_filled(
+                    Rect::from_min_size(origin + map.area().min.to_vec2() * zoom, map.area().size() * zoom),
+                    0.0,
+                    base,
+                );
             } else {
                 for i in map.visible(part(Vec2::ZERO)) {
                     ui.painter().add(egui::Shape::convex_polygon(shape(Vec2::ZERO, i), base, (1.0, base)));

@@ -17,11 +17,11 @@ use crate::i18n::t;
 use crate::keys::{Cmd, with_keys};
 use crate::theme;
 
+mod build;
 mod camera;
 mod compass;
 mod drops;
 mod interaction;
-mod build;
 mod paint;
 mod shape;
 mod tools;

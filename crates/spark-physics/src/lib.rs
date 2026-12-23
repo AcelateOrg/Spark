@@ -8,8 +8,8 @@
 //! ```
 #![forbid(unsafe_code)]
 
-mod collider_debug;
 mod blocks;
+mod collider_debug;
 mod compound;
 mod contacts;
 mod convex;
@@ -781,23 +781,24 @@ impl RapierBackend {
             let o = &world.scene[id];
             let local = o.parent().is_none().then_some(o.transform);
             let body = o.body.as_ref().expect("filtered");
-            let (scale, rot, pos, basis) = if !body.colliders.is_empty() || world.blocks.body(id).is_some() || (o.terrain().is_some() && o.parent().is_some()) {
-                let (rot, pos, basis) = compound_frame(&world.scene, id, local);
-                if o.terrain().is_some() && (!basis.is_finite() || basis.determinant() == 0.0) {
-                    return Err(format!(
-                        "terrain on '{}': heightfield requires finite, non-zero world scale",
-                        world.scene[o.parent().unwrap_or(id)].name
-                    ));
-                }
-                (Vec3::ONE, rot, pos, Some(basis))
-            } else {
-                let (scale, rot, pos) = match self.entries.get(&id) {
-                    // Nobody moved it: the numbers are the ones of the last step.
-                    Some(e) if e.key.basis.is_none() && local.is_some() && e.local == local => (e.key.scale, e.rot, e.pos),
-                    _ => world.scene.world_parts(id),
+            let (scale, rot, pos, basis) =
+                if !body.colliders.is_empty() || world.blocks.body(id).is_some() || (o.terrain().is_some() && o.parent().is_some()) {
+                    let (rot, pos, basis) = compound_frame(&world.scene, id, local);
+                    if o.terrain().is_some() && (!basis.is_finite() || basis.determinant() == 0.0) {
+                        return Err(format!(
+                            "terrain on '{}': heightfield requires finite, non-zero world scale",
+                            world.scene[o.parent().unwrap_or(id)].name
+                        ));
+                    }
+                    (Vec3::ONE, rot, pos, Some(basis))
+                } else {
+                    let (scale, rot, pos) = match self.entries.get(&id) {
+                        // Nobody moved it: the numbers are the ones of the last step.
+                        Some(e) if e.key.basis.is_none() && local.is_some() && e.local == local => (e.key.scale, e.rot, e.pos),
+                        _ => world.scene.world_parts(id),
+                    };
+                    (scale, rot, pos, None)
                 };
-                (scale, rot, pos, None)
-            };
             let layer = &body.layer;
             let bit = self.layer_bit(layer)?;
             // Keep the previous scale when it only differs by float noise.
@@ -1732,15 +1733,15 @@ fn make_collider(world: &World, id: ObjectId, o: &Object, body: &Body, key: &Col
     // A tile hangs under the terrain's helper, which hangs under the authored object.
     let above = if o.terrain_tile().is_some() { o.parent().and_then(|root| world.scene.get(root)?.parent()) } else { o.parent() };
     let blocks = world.blocks.body(id);
-    let reported = blocks.map(|b| b.0).or(above.filter(|&parent| o.terrain().is_some() && world.terrain_for_object(parent) == o.terrain())).unwrap_or(id);
+    let reported = blocks
+        .map(|b| b.0)
+        .or(above.filter(|&parent| o.terrain().is_some() && world.terrain_for_object(parent) == o.terrain()))
+        .unwrap_or(id);
     let geometry = match blocks {
         Some((_, shape)) => blocks::collider(shape, key.basis.unwrap_or(Mat3::IDENTITY)),
         None => collider_geometry(world, o, body, key.scale, key.basis),
     };
-    let mut collider = geometry
-        .active_events(ActiveEvents::COLLISION_EVENTS)
-        .user_data(reported.to_bits() as u128)
-        .build();
+    let mut collider = geometry.active_events(ActiveEvents::COLLISION_EVENTS).user_data(reported.to_bits() as u128).build();
     key.settings.apply(&mut collider);
     collider
 }

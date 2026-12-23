@@ -309,10 +309,9 @@ impl UserData for LuaBlocks {
 pub(crate) fn add_object_methods<M: UserDataMethods<Obj>>(m: &mut M) {
     m.add_method("blocks", |lua: &Lua, this, spec: Option<Value>| {
         let given = match &spec {
-            Some(Value::String(path)) => Some(spark_reflect::Value::Map(vec![(
-                "palette".into(),
-                spark_reflect::Value::Str(path.to_string_lossy()),
-            )])),
+            Some(Value::String(path)) => {
+                Some(spark_reflect::Value::Map(vec![("palette".into(), spark_reflect::Value::Str(path.to_string_lossy()))]))
+            }
             Some(v @ Value::Table(_)) => Some(crate::object_scripts::lua_to_prop(v, "blocks", 0)?),
             Some(Value::Nil) | None => None,
             Some(_) => return Err(rt("blocks: expected the path of a palette or a table")),
@@ -367,9 +366,6 @@ pub(crate) fn install(lua: &Lua, g: &Table) -> LuaResult<()> {
         })?,
     )?;
     t.set("rotation", lua.create_function(|_, Num(turn): Num| Ok(vv(euler(turns::rotation(to_turn(Some(turn), "Blocks.rotation")?)))))?)?;
-    t.set(
-        "turn_of",
-        lua.create_function(|_, rotation: Value| Ok(turns::nearest(from_euler(to_vec3(&rotation, "Blocks.turn_of")?))))?,
-    )?;
+    t.set("turn_of", lua.create_function(|_, rotation: Value| Ok(turns::nearest(from_euler(to_vec3(&rotation, "Blocks.turn_of")?))))?)?;
     g.set("Blocks", t)
 }

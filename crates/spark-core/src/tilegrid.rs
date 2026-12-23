@@ -425,8 +425,7 @@ impl TileGrid {
             TileLayout::Orthogonal | TileLayout::Isometric => (c, r),
             TileLayout::Staggered => {
                 // Half tiles to the right and down; both diamond axes are sums of them.
-                let (u, v) =
-                    if self.columns_move { (c, 2 * r + self.moved(c) - shift) } else { (2 * c + self.moved(r) - shift, r) };
+                let (u, v) = if self.columns_move { (c, 2 * r + self.moved(c) - shift) } else { (2 * c + self.moved(r) - shift, r) };
                 ((u + v).div_euclid(2), (v - u).div_euclid(2))
             }
             TileLayout::Hexagonal if self.columns_move => (c, r - (c - self.moved(c) + shift).div_euclid(2)),
@@ -441,7 +440,11 @@ impl TileGrid {
             TileLayout::Orthogonal | TileLayout::Isometric => (a, b),
             TileLayout::Staggered => {
                 let (u, v) = (a - b, a + b);
-                if self.columns_move { (u, (v - self.moved(u) + shift).div_euclid(2)) } else { ((u - self.moved(v) + shift).div_euclid(2), v) }
+                if self.columns_move {
+                    (u, (v - self.moved(u) + shift).div_euclid(2))
+                } else {
+                    ((u - self.moved(v) + shift).div_euclid(2), v)
+                }
             }
             TileLayout::Hexagonal if self.columns_move => (a, b + (a - self.moved(a) + shift).div_euclid(2)),
             TileLayout::Hexagonal => (a + (b - self.moved(b) + shift).div_euclid(2), b),

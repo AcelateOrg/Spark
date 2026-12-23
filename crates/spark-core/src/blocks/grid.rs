@@ -231,7 +231,8 @@ impl BlockGrid {
             let origin = unkey(key) * SIDE;
             let (from, to) = ((min - origin).max(Cell::ZERO), (max - origin).min(Cell::splat(SIDE - 1)));
             let entry = self.chunks.entry(key).or_insert_with(|| Arc::new(Chunk::new()));
-            let slots = (from.y..=to.y).flat_map(|y| (from.z..=to.z).flat_map(move |z| (from.x..=to.x).map(move |x| slot(Cell::new(x, y, z)))));
+            let slots =
+                (from.y..=to.y).flat_map(|y| (from.z..=to.z).flat_map(move |z| (from.x..=to.x).map(move |x| slot(Cell::new(x, y, z)))));
             if slots.clone().all(|i| entry.codes[i] == code) {
                 continue;
             }

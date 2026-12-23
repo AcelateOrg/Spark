@@ -219,14 +219,14 @@ impl Form {
             });
             if self.layout.staggers() {
                 theme::form_row(ui, t("tile_shapes.stagger"), |ui| {
-                    egui::ComboBox::from_id_salt("map-stagger").width(240.0).selected_text(stagger_name(self.stagger.0, self.stagger.1)).show_ui(
-                        ui,
-                        |ui| {
+                    egui::ComboBox::from_id_salt("map-stagger")
+                        .width(240.0)
+                        .selected_text(stagger_name(self.stagger.0, self.stagger.1))
+                        .show_ui(ui, |ui| {
                             for way in [(false, false), (false, true), (true, false), (true, true)] {
                                 ui.selectable_value(&mut self.stagger, way, stagger_name(way.0, way.1));
                             }
-                        },
-                    );
+                        });
                 });
             }
             theme::form_row(ui, t("tile_shapes.size"), |ui| {

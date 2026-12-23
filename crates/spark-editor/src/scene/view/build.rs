@@ -51,6 +51,8 @@ struct Stroke3 {
     last: Cell,
     erase: bool,
     boxed: bool,
+    /// Shown for a picture: it waits for no button.
+    pinned: bool,
     before: BlockGrid,
 }
 
@@ -138,7 +140,8 @@ fn preview(world: &mut engine::World, piece: &engine::blocks::Piece, cell: Vec3)
             color = Color::rgb(color.r * sum[0] / n, color.g * sum[1] / n, color.b * sum[2] / n);
         }
         for face in part.mesh.indices.as_chunks::<3>().0.iter().step_by(skip) {
-            let at = |i: u32| part.mesh.vertices.get(i as usize).map_or(Vec3::ZERO, |v| tilt.transform_point3(Vec3::from_array(v.position)));
+            let at =
+                |i: u32| part.mesh.vertices.get(i as usize).map_or(Vec3::ZERO, |v| tilt.transform_point3(Vec3::from_array(v.position)));
             let points = face.map(at);
             let n = (points[1] - points[0]).cross(points[2] - points[0]).normalize_or_zero();
             if n.z <= 0.0 && !part.material.double_sided {
@@ -224,7 +227,13 @@ impl SceneView {
         if self.builder.stick || self.builder.tool == Tool::Pick {
             let level = on_layer(blocks, &place, floor, origin, dir);
             if let Some(hit) = build::raycast(&doc.world, oid, origin, dir, 1e4, false) {
-                let axis = if hit.face.x != 0 { 0 } else if hit.face.y != 0 { 1 } else { 2 };
+                let axis = if hit.face.x != 0 {
+                    0
+                } else if hit.face.y != 0 {
+                    1
+                } else {
+                    2
+                };
                 let cell = if erase || self.builder.tool == Tool::Pick { hit.cell } else { hit.cell + hit.face };
                 let side = place.inverse().transform_point3(hit.point)[axis] / blocks.size()[axis];
                 return Some((Layer { axis, index: cell[axis], side }, cell));
@@ -247,7 +256,11 @@ impl SceneView {
         let cam = self.camera(doc);
         let pos = pos.filter(|p| rect.contains(*p));
         let erase = (self.builder.tool == Tool::Erase) != ctrl;
-        let started = self.builder.session.as_ref().is_some_and(|s| s.stroke.is_some());
+        let stroke = self.builder.session.as_ref().and_then(|s| s.stroke.as_ref());
+        if stroke.is_some_and(|s| s.pinned) {
+            return;
+        }
+        let started = stroke.is_some();
         if pressed && !started && response.is_pointer_button_down_on() {
             let Some((layer, cell)) = pos.and_then(|p| self.aim(doc, oid, &cam, rect, p, erase)) else { return };
             if self.builder.tool == Tool::Pick {
@@ -257,7 +270,7 @@ impl SceneView {
             let Some(before) = blocks_of(doc, oid).map(|b| b.cells.clone()) else { return };
             let boxed = shift || self.builder.tool == Tool::Box;
             if let Some(s) = &mut self.builder.session {
-                s.stroke = Some(Stroke3 { layer, from: cell, last: cell, erase, boxed, before });
+                s.stroke = Some(Stroke3 { layer, from: cell, last: cell, erase, boxed, pinned: false, before });
             }
             self.dab(doc, oid, cell);
             return;
@@ -496,8 +509,13 @@ impl SceneView {
             }
             theme::divider(ui);
             let reach = engine::blocks::grid::REACH;
-            ui.add(egui::DragValue::new(&mut self.builder.floor).range(-reach..=reach - 1).speed(0.05).prefix(format!("{} ", t("build.floor"))))
-                .on_hover_text(t("build.floor_hint"));
+            ui.add(
+                egui::DragValue::new(&mut self.builder.floor)
+                    .range(-reach..=reach - 1)
+                    .speed(0.05)
+                    .prefix(format!("{} ", t("build.floor"))),
+            )
+            .on_hover_text(t("build.floor_hint"));
             ui.checkbox(&mut self.builder.stick, t("build.stick")).on_hover_text(t("build.stick_hint"));
             theme::divider(ui);
             if theme::icon_button(ui, icon::ROTATE, false, t("build.turn_hint")).clicked() {
@@ -568,13 +586,15 @@ impl SceneView {
             Pos2::new(rect.left() + 58.0, rect.top() + 10.0),
             Pos2::new(rect.left() + 58.0 + width, rect.bottom() - 58.0),
         );
-        let mut child = ui.new_child(egui::UiBuilder::new().id_salt("build-palette").max_rect(area).layout(egui::Layout::top_down(egui::Align::Min)));
+        let mut child =
+            ui.new_child(egui::UiBuilder::new().id_salt("build-palette").max_rect(area).layout(egui::Layout::top_down(egui::Align::Min)));
         theme::overlay_frame().show(&mut child, |ui| {
             ui.set_width(width - 16.0);
             ui.add(egui::TextEdit::singleline(&mut b.filter).hint_text(t("build.find")).desired_width(f32::INFINITY));
             let wanted = b.filter.trim().to_lowercase();
-            let shown: Vec<usize> =
-                (0..s.palette.pieces.len()).filter(|&i| wanted.is_empty() || s.palette.pieces[i].0.to_lowercase().contains(&wanted)).collect();
+            let shown: Vec<usize> = (0..s.palette.pieces.len())
+                .filter(|&i| wanted.is_empty() || s.palette.pieces[i].0.to_lowercase().contains(&wanted))
+                .collect();
             if shown.is_empty() {
                 ui.label(t("build.nothing"));
                 return;
@@ -626,7 +646,7 @@ impl SceneView {
         let oid = self.check_build(doc).ok_or(t("build.stale"))?;
         doc.world.prepare_view();
         let before = blocks_of(doc, oid).ok_or(t("build.stale"))?.cells.clone();
-        let (from, last) = (Cell::new(-2, 0, 5), Cell::new(2, 1, 7));
+        let (from, last) = (Cell::new(0, 1, -1), Cell::new(2, 2, 1));
         let boxed = tool != "paint";
         let layer = Layer { axis: 1, index: last.y, side: last.y as f32 };
         self.builder.tool = match tool {
@@ -635,7 +655,7 @@ impl SceneView {
             _ => Tool::Paint,
         };
         if let Some(s) = &mut self.builder.session {
-            s.stroke = Some(Stroke3 { layer, from, last: from, erase: tool == "erase", boxed, before });
+            s.stroke = Some(Stroke3 { layer, from, last: from, erase: tool == "erase", boxed, pinned: !done, before });
         }
         self.dab(doc, oid, last);
         if done {

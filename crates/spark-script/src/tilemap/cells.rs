@@ -196,7 +196,8 @@ fn autotile(t: &mut Tiles, cell: TileCell, connected: Table, variants: Table, l:
         if !family.contains(&(raw & TILE_ID_MASK)) {
             continue;
         }
-        let mask = around(cell).into_iter().enumerate().filter(|(_, n)| family.contains(&t.get(l, n.0, n.1))).fold(0u32, |m, (i, _)| m | 1 << i);
+        let mask =
+            around(cell).into_iter().enumerate().filter(|(_, n)| family.contains(&t.get(l, n.0, n.1))).fold(0u32, |m, (i, _)| m | 1 << i);
         let tile = *rules.get(&mask).ok_or_else(|| rt(format!("tilemap:autotile: no variant for mask {mask}")))?;
         edits.push((cell, tile));
     }

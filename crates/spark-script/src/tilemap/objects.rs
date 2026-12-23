@@ -72,7 +72,8 @@ impl MapObject {
 
 impl ObjectLayer {
     pub(super) fn read(layer: &Json, name: String, meta: LayerMeta, grid: &TileGrid) -> Self {
-        let items = layer.get("objects").and_then(Json::as_array).into_iter().flatten().filter_map(|v| MapObject::read(v, meta, grid)).collect();
+        let items =
+            layer.get("objects").and_then(Json::as_array).into_iter().flatten().filter_map(|v| MapObject::read(v, meta, grid)).collect();
         Self { name, items }
     }
 

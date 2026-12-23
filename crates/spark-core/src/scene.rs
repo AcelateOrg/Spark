@@ -713,9 +713,14 @@ struct Slot {
 
 impl Slot {
     fn has_runtime_component(&self) -> bool {
-        self.object
-            .as_ref()
-            .is_some_and(|o| o.emitter.is_some() || o.trail.is_some() || o.animator.is_some() || o.sequence.is_some() || o.sound.is_some() || o.blocks.is_some())
+        self.object.as_ref().is_some_and(|o| {
+            o.emitter.is_some()
+                || o.trail.is_some()
+                || o.animator.is_some()
+                || o.sequence.is_some()
+                || o.sound.is_some()
+                || o.blocks.is_some()
+        })
     }
 
     fn track_body_edit(&mut self, index: u32, candidates: &mut Vec<u32>, bodies: &mut BodySlots) {

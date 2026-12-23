@@ -63,6 +63,7 @@ pub mod pick;
 pub mod plants;
 pub mod profile;
 pub(crate) use spark_types::reflect;
+pub mod blocks;
 pub mod locale;
 pub mod origin;
 pub mod quality;
@@ -72,7 +73,6 @@ pub mod render;
 pub mod rope;
 pub mod scene;
 mod scene_lookup;
-pub mod blocks;
 pub mod scenery;
 pub mod schedule;
 pub mod sequence;
@@ -113,6 +113,7 @@ pub use audio::{
     Audio, AudioBackend, AudioCommand, BusEffects, BusId, PlayParams, PlaylistId, ReverbPreset, ReverbZoneId, SoundEmitter, SoundId,
     SoundSource,
 };
+pub use blocks::Blocks;
 pub use branding::{BadgeParams, BadgeState, Branding, SPARK_URL, Splash};
 pub use camera::{Camera, CameraNode};
 pub use camera_rig::{CameraRig, CameraRigComponent, CameraRigKind, CameraRigMode, CameraRigs, Shake, damp, damping_alpha};
@@ -144,14 +145,15 @@ pub use physics::{
     Body, BodyKind, CharacterMove, ColliderPart, Collision, Joint, JointKind, JointMotor, Physics, PhysicsBackend, QueryOptions, RayHit,
     Shape, Water, WaterEvent, Waves, layer_name,
 };
-pub use physics2d::{Body2d, CharacterConfig2d, CharacterMove2d, ColliderPart2d, Hit2d, Joint2d, Outline2d, Physics2d, PhysicsBackend2d, Shape2d};
+pub use physics2d::{
+    Body2d, CharacterConfig2d, CharacterMove2d, ColliderPart2d, Hit2d, Joint2d, Outline2d, Physics2d, PhysicsBackend2d, Shape2d,
+};
 pub use pick::PickHit;
 pub use profile::{FrameProfile, FrameReport, Phase, SystemTiming};
 pub use reflection_probe::ReflectionProbeComponent;
 pub use render::{PassSize, PostPass, RenderSettings, TextureFilter};
 pub use rope::{Rope, RopeEnd, RopeOptions};
 pub use scene::{Fog, Light, LightKind, Object, ObjectId, Scene, ScriptComponent, Sky, Sun, Transform};
-pub use blocks::Blocks;
 pub use scenery::{FoliageComponent, WaterComponent};
 pub use schedule::{Scheduler, TimerId};
 pub use shader::{Param, ParamType, ShaderData, ShaderId, ShaderKind};

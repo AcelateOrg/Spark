@@ -210,7 +210,19 @@ impl Palette {
 
     pub fn read(text: &str) -> Result<Self, String> {
         let mut palette = Self::default();
-        for (name, value) in crate::surface::values(text)? {
+        for (name, mut value) in crate::surface::values(text)? {
+            // One number stands for all three sides.
+            let same = |v: &mut Value| {
+                if matches!(v, Value::Int(_) | Value::Float(_)) {
+                    *v = Value::List(vec![v.clone(); 3]);
+                }
+            };
+            if name == "cell" {
+                same(&mut value);
+            }
+            if let Value::Map(fields) = &mut value {
+                fields.iter_mut().filter(|(k, _)| k == "scale" || k == "size").for_each(|(_, v)| same(v));
+            }
             match &value {
                 Value::Map(_) => {
                     super::grid::check_name(&name)?;
@@ -226,7 +238,7 @@ impl Palette {
                     };
                     let sides: Vec<f32> = items.iter().map(side).collect();
                     let good = |v: &f32| *v >= super::CELL_SIZES.0 && *v <= super::CELL_SIZES.1;
-                    let &[x, y, z] = &sides[..] else { return Err("cell: expected three numbers".into()) };
+                    let &[x, y, z] = &sides[..] else { return Err("cell: expected a number or three".into()) };
                     if !sides.iter().all(good) {
                         return Err(format!("cell: every side must be {} to {}", super::CELL_SIZES.0, super::CELL_SIZES.1));
                     }

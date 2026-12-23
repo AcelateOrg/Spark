@@ -20,8 +20,6 @@ struct Special {
     one_way: bool,
 }
 
-
-
 pub(super) struct Hooks {
     special: HashMap<ColliderHandle, Special>,
     levels: HashMap<u64, Solids>,
@@ -30,7 +28,8 @@ pub(super) struct Hooks {
 impl Hooks {
     pub fn new(entries: &BTreeMap<ObjectId, Entry>, levels: &BTreeSet<ObjectId>, colliders: &ColliderSet) -> Self {
         let special = |e: &&Entry| e.one_way || e.conveyor != Vec3::ZERO;
-        let special = entries.values().filter(special).map(|e| (e.collider, Special { conveyor: e.conveyor, one_way: e.one_way })).collect();
+        let special =
+            entries.values().filter(special).map(|e| (e.collider, Special { conveyor: e.conveyor, one_way: e.one_way })).collect();
         let mut solids: HashMap<u64, Vec<(Aabb, ColliderHandle)>> = levels.iter().map(|id| (id.to_bits(), Vec::new())).collect();
         if !solids.is_empty() {
             for e in entries.values() {

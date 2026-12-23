@@ -122,7 +122,11 @@ pub fn sync(world: &mut World) {
         let Some(blocks) = world.scene.get(owner).and_then(|o| o.blocks.as_ref()) else { continue };
         let old = built.remove(&owner);
         let level = match old {
-            Some(level) if level.stamp == blocks.cells.stamp() && level.drawn == (blocks.shadows, blocks.distance) && same(&level, blocks) => level,
+            Some(level)
+                if level.stamp == blocks.cells.stamp() && level.drawn == (blocks.shadows, blocks.distance) && same(&level, blocks) =>
+            {
+                level
+            }
             old => {
                 let blocks = blocks.clone();
                 update(world, owner, &blocks, old)
@@ -302,9 +306,8 @@ fn update(world: &mut World, owner: ObjectId, blocks: &Blocks, old: Option<Built
     let mut draw: BTreeSet<Key> = changed.iter().map(|(k, _)| *k).chain(gone.iter().copied()).collect();
     let empty = Arc::new(Vec::new());
     for key in changed.iter().map(|(k, _)| k).chain(&gone) {
-        let covers = |chunk: Option<&Arc<Chunk>>, at: Cell| {
-            chunk.and_then(|c| c.at(at)).and_then(|b| level.model(b)).is_some_and(|m| m.full)
-        };
+        let covers =
+            |chunk: Option<&Arc<Chunk>>, at: Cell| chunk.and_then(|c| c.at(at)).and_then(|b| level.model(b)).is_some_and(|m| m.full);
         let (old, new) = (level.chunks.get(key).map(|c| &c.source), grid.chunks().get(key));
         for side in turns::TOPS {
             let next = grid::key(grid::unkey(*key) + side);
@@ -372,7 +375,13 @@ fn update(world: &mut World, owner: ObjectId, blocks: &Blocks, old: Option<Built
 
 /// Cells of a chunk at one of its sides.
 fn face_cells(side: Cell) -> impl Iterator<Item = Cell> {
-    let axis = if side.x != 0 { 0 } else if side.y != 0 { 1 } else { 2 };
+    let axis = if side.x != 0 {
+        0
+    } else if side.y != 0 {
+        1
+    } else {
+        2
+    };
     let fixed = if side[axis] > 0 { SIDE - 1 } else { 0 };
     (0..SIDE * SIDE).map(move |i| {
         let mut c = Cell::ZERO;
@@ -521,7 +530,10 @@ fn load_model(world: &mut World, owner: ObjectId, level: &mut Built, name: &str,
         parts.iter().any(|p| {
             let m = &p.material;
             let cut = |t: crate::TextureId| world.assets.texture(t).is_some_and(|i| i.pixels.as_chunks::<4>().0.iter().any(|p| p[3] < 255));
-            m.color.a < 1.0 || !matches!(m.blend, spark_types::BlendMode::Auto | spark_types::BlendMode::Opaque) || m.shader.is_some() || m.texture.is_some_and(cut)
+            m.color.a < 1.0
+                || !matches!(m.blend, spark_types::BlendMode::Auto | spark_types::BlendMode::Opaque)
+                || m.shader.is_some()
+                || m.texture.is_some_and(cut)
         })
     };
     let full = piece.full.unwrap_or_else(|| piece.shape == PieceShape::Box && whole && !clear(world));
@@ -581,7 +593,8 @@ pub fn piece_parts(world: &mut World, piece: &Piece, cell: Vec3) -> Result<Vec<P
             let model = world.assets.load_model(&piece.model)?;
             let part = Some(piece.part.as_str()).filter(|p| !p.is_empty());
             crate::animation::spawn_model_node(world, model, None, part).ok_or_else(|| {
-                let names: Vec<&str> = world.assets.model(model).into_iter().flat_map(|m| &m.nodes).map(|n| n.name.as_str()).take(12).collect();
+                let names: Vec<&str> =
+                    world.assets.model(model).into_iter().flat_map(|m| &m.nodes).map(|n| n.name.as_str()).take(12).collect();
                 format!("'{}' has no part '{}' (it has: {})", piece.model, piece.part, names.join(", "))
             })?
         } else {
@@ -708,7 +721,13 @@ pub fn raycast(world: &World, owner: ObjectId, origin: Vec3, dir: Vec3, max: f32
         }
         // The top wins on a slope of 45 degrees: that is where one builds on.
         let (n, unit) = (normal.normalize_or(Vec3::Y), normal.abs().normalize_or(Vec3::Y));
-        let axis = if unit.y >= unit.x.max(unit.z) - 1e-3 { 1 } else if unit.x >= unit.z { 0 } else { 2 };
+        let axis = if unit.y >= unit.x.max(unit.z) - 1e-3 {
+            1
+        } else if unit.x >= unit.z {
+            0
+        } else {
+            2
+        };
         let mut face = Cell::ZERO;
         face[axis] = if n[axis] < 0.0 { -1 } else { 1 };
         let normal = inverse.transpose().transform_vector3(n).normalize_or(Vec3::Y);

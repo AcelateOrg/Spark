@@ -1992,7 +1992,7 @@ pieces are listed in a palette, a text file that ends in `.blocks`:
 
 ```toml
 # castle.blocks
-cell = [2, 2, 2]              # size of a cell in metres
+cell = [2, 2, 2]              # size of a cell in metres; one number for a cube
 
 [stone]
 shape = "box"                 # box, slab, floor, wall, ramp, corner, inner_corner, stairs, pillar

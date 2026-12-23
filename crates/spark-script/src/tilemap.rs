@@ -890,10 +890,14 @@ fn draw(lua: &Lua, (map, x, y, opts): (mlua::UserDataRef<LuaTilemap>, Value, Val
             let sparse = t.sparse.get(l).and_then(Option::as_ref);
             let across = ((hi - lo) / tile + 2.0).element_product();
             if let Some(sparse) = sparse.filter(|s| across > s.len() as f32) {
-                cells = sparse.keys().copied().filter(|&c| {
-                    let at = t.grid.origin(c);
-                    at.cmplt(hi).all() && (at + tile).cmpgt(lo).all()
-                }).collect();
+                cells = sparse
+                    .keys()
+                    .copied()
+                    .filter(|&c| {
+                        let at = t.grid.origin(c);
+                        at.cmplt(hi).all() && (at + tile).cmpgt(lo).all()
+                    })
+                    .collect();
                 cells.sort_unstable_by_key(|&cell| t.draw_key(cell));
             } else {
                 let mut runs = t.grid.visible(lo, hi, t.extent(l));
