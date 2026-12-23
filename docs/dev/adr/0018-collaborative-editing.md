@@ -30,6 +30,8 @@ There are four operations: `Set` one value by path (or remove it), `Create`, `De
 
 An editor applies its own edit at once and sends it as a numbered batch. The host gives every batch its place and sends it to everyone, the author included. `Replica` holds the confirmed document with the own unconfirmed batches on top; when a batch of someone else comes first, the own ones are lifted, the other is applied and they are put back. No operation is ever transformed.
 
+A part of a prefab cannot be moved out of its instance during a session, because the file has no place for it.
+
 The host refuses a batch that touches a node someone else has locked. A lock is optional and ends with the person's session.
 
 ### The world
@@ -58,6 +60,6 @@ When the connection is gone, a guest goes on editing. After it is back the host 
 
 - The host's computer must stay on. There is no server in between, so over the internet its UDP port has to be reachable.
 - A session cannot be continued by a guest when the host is gone; they host a new one.
-- Every new field of a component is shared without further work, because operations use the reflected values. A new kind of data in the scene file that is not a component needs a path in `model.rs`.
+- Every new field of a component is shared without further work, because operations use the reflected values. A new component needs a line in `NodeDoc::component`; without it the engine does not compile. A new kind of data in the scene file that is not a component needs a path in `model.rs`.
 - Undo in a session does not return to an exact earlier state of the scene when others work on the same values.
 - Changing what an operation does is a change of the protocol, as much as changing a message.

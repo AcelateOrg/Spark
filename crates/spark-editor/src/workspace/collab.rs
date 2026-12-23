@@ -206,7 +206,7 @@ impl Workspace {
             }
             Deed::Join => {
                 // What is not saved would be compared with nothing.
-                let Some(invite) = self.collab.invite() else { return None };
+                let invite = self.collab.invite()?;
                 if self.save_all(toasts) {
                     self.collab.join(&self.project.root, invite, settings, ctx);
                     return Some(AppAction::SettingsChanged);
@@ -224,7 +224,7 @@ impl Workspace {
             Deed::Visit(who) => {
                 self.collab.follow = None;
                 self.scene_view.stop_looking_along();
-                let Some(presence) = self.collab.presence_of(who).cloned() else { return None };
+                let presence = self.collab.presence_of(who).cloned()?;
                 if presence.scene != self.scene.as_ref().map(SceneDocument::game_path) {
                     if let Some(path) = presence.scene.map(|name| self.project.root.join(name)).filter(|p| p.is_file()) {
                         self.open_file(&path, None, toasts);
@@ -278,7 +278,7 @@ impl Workspace {
     /// `collab:people:<count>`, `collab:node:<name>` and `collab:gone:<name>` (wait for them), `collab:wait:<seconds>`,
     /// `collab:select:<name>`, `collab:move:<name>:<x>:<y>:<z>`, `collab:say:<text>`, `collab:follow`, `collab:lock`,
     /// `collab:save`, `collab:undo`, `collab:redo`, `collab:delete:<name>`, `collab:leave`, `collab:look:<x>:<y>:<z>:<yaw>:<pitch>[:<height>]`, `collab:asks` (waits for a question),
-    /// `collab:answer:mine` or `theirs`. `false` = not yet.
+    /// `collab:answer:mine` or `theirs`, `collab:type:<text>`. `false` = not yet.
     fn collab_step(&mut self, step: &str, settings: &mut Settings, toasts: &mut Toasts) -> bool {
         let ctx = egui::Context::default();
         let mut parts = step.splitn(3, ':').skip(1);
@@ -347,6 +347,16 @@ impl Workspace {
                     }
                 };
                 deed = Some(Deed::Answer(answer));
+            }
+            // Unsaved text at the end of the file in front.
+            "type" => {
+                if let Some(path) = self.active_doc.clone()
+                    && let Some(doc) = self.docs.get_mut(&path)
+                {
+                    doc.text.push_str(rest);
+                    doc.text.push('\n');
+                    self.show_tab(super::Tab::Doc(path));
+                }
             }
             "asks" => return matches!(self.dialog, Some(Dialog::Collab(_))),
             "undo" => _ = self.handle(super::Action::SceneUndo, settings, toasts),

@@ -294,7 +294,11 @@ impl Collab {
                     live.invite = Some(Invite { address: format!("{host}:{port}"), key: Some(key), password }.to_string());
                 }
                 News::Joined { you, project } => {
-                    live.me = you;
+                    // Back after a lost connection with a new number: the old one is not somebody who left.
+                    let old = std::mem::replace(&mut live.me, you);
+                    if old != you {
+                        live.people.retain(|p| p.id != old);
+                    }
                     live.project = project;
                     live.shown = None;
                     // After a lost connection the documents are opened again.
