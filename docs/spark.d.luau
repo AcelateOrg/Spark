@@ -3699,7 +3699,7 @@ declare graphics: {
     -- megabytes of the GPU for clusters (default 512); what does not fit is drawn coarser
     virtual_memory: number,
     -- read-only counters of the last frame
-    read virtual_stats: VirtualStats,
+    virtual_stats: VirtualStats,
     shadows: boolean,
     shadow_distance: number,
     shadow_size: number,

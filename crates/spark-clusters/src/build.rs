@@ -97,7 +97,7 @@ impl Local {
                 cone: x | y << 8 | z << 16 | u32::from(shape.cone_cutoff_s8 as u8) << 24,
                 lod: from.lod.unwrap_or(bounds),
                 error: from.error,
-                made_from: from.group,
+                made_from: NONE,
                 level: from.level,
             }
         });
@@ -108,7 +108,6 @@ impl Local {
 struct Origin {
     lod: Option<[f32; 4]>,
     error: f32,
-    group: u32,
     level: u32,
 }
 
@@ -185,26 +184,24 @@ fn borders(places: &[u32], clusters: &[Cluster], groups: &[Vec<usize>]) -> Vec<b
     shared
 }
 
-struct Level {
-    group: Group,
-    /// The clusters of its simplified version.
-    next: Vec<Cluster>,
+enum Outcome {
+    /// The group and the clusters of its simplified version.
+    Simpler(Group, Vec<Cluster>),
+    /// Not enough came off. These clusters try again with other neighbours.
+    Stuck(Vec<Cluster>),
 }
 
-fn level(mesh: &MeshData, places: &[u32], shared: &[bool], members: Vec<Cluster>, number: (u32, u32)) -> Result<Level, String> {
-    let (group, level) = number;
-    let lod = merge(members.iter().map(|c| c.lod));
-    let inherited = members.iter().map(|c| c.error).fold(0.0, f32::max);
-    let last = |clusters| Ok(Level { group: Group { clusters, lod, error: NO_PARENT, level }, next: Vec::new() });
+fn level(mesh: &MeshData, places: &[u32], shared: &[bool], members: Vec<Cluster>, level: u32) -> Result<Outcome, String> {
     if members.len() < 2 {
-        return last(members);
+        return Ok(Outcome::Stuck(members));
     }
     let local = Local::new(mesh, members.iter().flat_map(|c| &c.indices).copied());
     let locks: Vec<bool> = local.global.iter().map(|&i| shared[places[i as usize] as usize]).collect();
-    let Some((coarse, error)) = simplify(&local, &locks) else { return last(members) };
-    let error = inherited.max(error);
-    let next = local.split(&coarse, &Origin { lod: Some(lod), error, group, level: level + 1 })?;
-    Ok(Level { group: Group { clusters: members, lod, error, level }, next })
+    let Some((coarse, error)) = simplify(&local, &locks) else { return Ok(Outcome::Stuck(members)) };
+    let error = members.iter().map(|c| c.error).fold(error, f32::max);
+    let lod = merge(members.iter().map(|c| c.lod));
+    let next = local.split(&coarse, &Origin { lod: Some(lod), error, level: level + 1 })?;
+    Ok(Outcome::Simpler(Group { clusters: members, lod, error, level }, next))
 }
 
 pub(crate) fn build(mesh: &MeshData, streams: Streams<'_>, options: Options, cancel: &dyn Fn() -> bool) -> Result<Built, String> {
@@ -219,9 +216,10 @@ pub(crate) fn build(mesh: &MeshData, streams: Streams<'_>, options: Options, can
         return Err("most triangles of the mesh have no area".into());
     }
     let whole = Local { vertices: mesh.vertices.clone(), global: (0..mesh.vertices.len() as u32).collect(), indices: Vec::new() };
-    let mut pending = whole.split(&all, &Origin { lod: None, error: 0.0, group: NONE, level: 0 })?;
+    let mut pending = whole.split(&all, &Origin { lod: None, error: 0.0, level: 0 })?;
     drop(whole);
     let mut groups: Vec<Group> = Vec::new();
+    let mut number = 0;
     while !pending.is_empty() {
         if cancel() {
             return Err("cancelled".into());
@@ -229,23 +227,27 @@ pub(crate) fn build(mesh: &MeshData, streams: Streams<'_>, options: Options, can
         let parts = partition(mesh, &places, &pending)?;
         let shared = borders(&places, &pending, &parts);
         let mut slots: Vec<Option<Cluster>> = pending.into_iter().map(Some).collect();
-        let number = pending_level(&groups);
-        let work: Vec<(u32, Vec<Cluster>)> = parts
-            .into_iter()
-            .enumerate()
-            .map(|(g, part)| ((groups.len() + g) as u32, part.into_iter().filter_map(|c| slots[c].take()).collect()))
-            .collect();
-        let made: Vec<Level> =
-            work.into_par_iter().map(|(id, members)| level(mesh, &places, &shared, members, (id, number))).collect::<Result<_, _>>()?;
+        let work: Vec<Vec<Cluster>> = parts.into_iter().map(|part| part.into_iter().filter_map(|c| slots[c].take()).collect()).collect();
+        let made: Vec<Outcome> =
+            work.into_par_iter().map(|members| level(mesh, &places, &shared, members, number)).collect::<Result<_, _>>()?;
+        number += 1;
+        // Nothing got simpler: this is the coarse end.
+        let last = made.iter().all(|one| matches!(one, Outcome::Stuck(_)));
         pending = Vec::new();
         for one in made {
-            groups.push(one.group);
-            pending.extend(one.next);
+            match one {
+                Outcome::Simpler(group, mut next) => {
+                    next.iter_mut().for_each(|c| c.made_from = groups.len() as u32);
+                    groups.push(group);
+                    pending.append(&mut next);
+                }
+                Outcome::Stuck(clusters) if last => {
+                    let lod = merge(clusters.iter().map(|c| c.lod));
+                    groups.push(Group { clusters, lod, error: NO_PARENT, level: number - 1 });
+                }
+                Outcome::Stuck(mut clusters) => pending.append(&mut clusters),
+            }
         }
     }
     crate::pages::assemble(mesh, streams, options, groups)
-}
-
-fn pending_level(groups: &[Group]) -> u32 {
-    groups.last().map_or(0, |g| g.level + 1)
 }

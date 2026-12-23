@@ -298,6 +298,19 @@ impl Pool {
                 slot.rank = if slot.used == frame { slot.rank.max(rank) } else { rank };
                 slot.used = frame;
             }
+            // The coarser version can be out of sight where the finer one is not. It has to come first all the same.
+            let absent = |s: &Slot| s.state == State::Absent && s.used == frame;
+            let mut open: Vec<usize> = mesh.pages.iter().enumerate().filter(|(_, s)| absent(s)).map(|(i, _)| i).collect();
+            while let Some(page) = open.pop() {
+                let rank = mesh.pages[page].rank;
+                for &parent in &mesh.source.table.pages[page].parents {
+                    let slot = &mut mesh.pages[parent as usize];
+                    if slot.state == State::Absent && (slot.used != frame || slot.rank < rank) {
+                        (slot.rank, slot.used) = (rank, frame);
+                        open.push(parent as usize);
+                    }
+                }
+            }
         }
     }
 

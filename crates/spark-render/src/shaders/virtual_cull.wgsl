@@ -237,9 +237,6 @@ fn place(@builtin(global_invocation_id) id: vec3<u32>) {
         ),
         vec4<u32>(low, bitcast<u32>(scale), word, 0u),
     );
-    if ((item.more.x & CAMERA) != 0u) {
-        atomicAdd(&state[COUNTERS + 5u], 1u);
-    }
     visit(copy, item.mesh.z, 0u);
 }
 
@@ -305,7 +302,8 @@ fn cull(@builtin(global_invocation_id) id: vec3<u32>) {
             let cone = unpack4x8snorm(pages[at + 2u].y);
             let axis = vec3<f32>(dot(c.rows[0].xyz, cone.xyz), dot(c.rows[1].xyz, cone.xyz), dot(c.rows[2].xyz, cone.xyz));
             let to = center - views[view].eye.xyz;
-            if (dot(to, axis) >= (cone.w * length(to) + radius) * length(axis)) {
+            // Where the normals point everywhere the axis is zero, and nothing may pass.
+            if (dot(to, axis) > (cone.w * length(to) + radius) * bitcast<f32>(c.info.y)) {
                 return;
             }
         }

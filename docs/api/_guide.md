@@ -1506,7 +1506,7 @@ graphics.post = { vhs }                            -- chain of full-screen passe
     needed first; imported models read them from the import cache or the pack. The coarsest level is always there, so a
     scene that needs more than the budget is drawn coarser, never with holes.
   - Built-in materials, custom shaders, normal maps, `alpha_cutoff`, all shadows, outlines, TAA, split screen and moving
-    or scaled objects work as with any mesh. The coarse stand-in is used for physics on `collider = "mesh"`, ray casts,
+    or scaled objects work as with any mesh. The coarse stand-in is used for physics shapes, ray casts,
     blended materials, baked light, reflection probes, skinned and cloth meshes, and on devices that cannot do it (the
     browser, GPUs without enough storage buffers). `virtualize({ fallback = n })` sets its triangles (default 32768).
   - `graphics.debug_view = "clusters"` or `"cluster_levels"` shows the choice, `graphics.virtual_stats` and the debug

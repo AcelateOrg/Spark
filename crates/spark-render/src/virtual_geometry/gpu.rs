@@ -51,7 +51,6 @@ pub(super) struct Counters {
     pub(super) camera: [u32; 2],
     pub(super) shadows: [u32; 2],
     pub(super) late: u32,
-    pub(super) copies: u32,
 }
 
 impl Counters {
@@ -65,7 +64,6 @@ impl Counters {
             camera: [w(8), w(9)],
             shadows: [w(10), w(11)],
             late: w(12),
-            copies: w(13),
         }
     }
 }
