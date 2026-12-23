@@ -15,8 +15,9 @@
 //! use slots `0..links - 1`, and the internal stages of effects use the slots after them, so a frame
 //! that turns an effect off does not shift the targets of the others.
 
+use spark_core::render::Upscale;
 use spark_core::shader::PostFxKind;
-use spark_core::{Layer, PassSize, ShaderKind, TextureFilter, World};
+use spark_core::{Layer, PassSize, ShaderKind, World};
 
 use crate::consts::*;
 use crate::gpu_util::*;
@@ -37,6 +38,7 @@ const VARIANT_MOTION: u16 = 0x8006;
 const VARIANT_TAA_REACTIVE: u16 = 0x8007;
 const VARIANT_FLARE_BRIGHT: u16 = 0x8008;
 const VARIANT_FLARE_GHOSTS: u16 = 0x8009;
+const VARIANT_UPSCALE_EDGES: u16 = 0x800a;
 const REACTIVE_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::R8Unorm;
 
 /// A source or destination image of a post stage.
@@ -81,6 +83,8 @@ pub(crate) enum StageEntry {
     FlareBright,
     /// `lens_flare.wgsl`: ghosts and halo at quarter resolution.
     FlareGhosts,
+    /// `upscale.wgsl`: the image at the output size, rebuilt along its edges.
+    UpscaleEdges,
 }
 
 impl StageEntry {
@@ -94,6 +98,7 @@ impl StageEntry {
             Self::TaaSharpen => "sharpen_fs",
             Self::FlareBright => "flare_bright",
             Self::FlareGhosts => "flare_ghosts",
+            Self::UpscaleEdges => "easu_fs",
         }
     }
 
@@ -108,6 +113,7 @@ impl StageEntry {
             Self::TaaSharpen => VARIANT_TAA_SHARPEN,
             Self::FlareBright => VARIANT_FLARE_BRIGHT,
             Self::FlareGhosts => VARIANT_FLARE_GHOSTS,
+            Self::UpscaleEdges => VARIANT_UPSCALE_EDGES,
         }
     }
 }
@@ -268,6 +274,22 @@ impl Plan {
                     stages.push(stage(StageEntry::FlareBright, half, prev, None, TexRef::Pool(bright)));
                     stages.push(stage(StageEntry::FlareGhosts, half, TexRef::Pool(bright), None, TexRef::Pool(ghosts)));
                     stages.push(stage(StageEntry::Spark, size, TexRef::Pool(ghosts), Some(prev), out));
+                }
+                ShaderRef::Fx(PostFxKind::Upscale) => {
+                    let rebuilt = pool_slot(&mut pool, &mut targets, size);
+                    let stage = |entry, input, output| Stage {
+                        shader,
+                        entry,
+                        link: i,
+                        link_end: entry == StageEntry::Spark,
+                        size,
+                        input,
+                        aux_view: None,
+                        output,
+                        aux: [0.0; 4],
+                    };
+                    stages.push(stage(StageEntry::UpscaleEdges, prev, TexRef::Pool(rebuilt)));
+                    stages.push(stage(StageEntry::Spark, TexRef::Pool(rebuilt), out));
                 }
                 ShaderRef::Fx(PostFxKind::Ssao) => {
                     let half = half_size(size);
@@ -444,7 +466,19 @@ impl Renderer {
         }
         // The temporal pass is read back as history: it never draws to the output itself.
         if chain.last().is_none_or(|l| l.1 != output || l.0 == taa) {
-            chain.push((ShaderRef::Copy, output));
+            let from = chain.last().map_or(effect_size, |l| if l.0 == taa { effect_size } else { l.1 });
+            let edges = world.render.upscale == Upscale::Fsr
+                && !debug_view
+                && self.gpu_profile != GpuProfile::Downlevel
+                && from.0 < output.0
+                && from.1 < output.1
+                && self.pass_enabled("fx:upscale");
+            if edges {
+                passes.push((PostFxKind::Upscale, vec![("sharpness", vec![world.render.sharpness])]));
+                chain.push((ShaderRef::Fx(PostFxKind::Upscale), output));
+            } else {
+                chain.push((ShaderRef::Copy, output));
+            }
         }
         // Pipelines: intermediate passes render to the scene format, the last one to `format`.
         let mut keep = Vec::with_capacity(chain.len());
@@ -476,6 +510,9 @@ impl Renderer {
         if let Some(velocity) = plan.velocity {
             self.prepare_taa(&mut passes, effect_size, scene_size, world.time.frame, velocity);
         }
+        if let Some((_, params)) = passes.iter_mut().find(|p| p.0 == PostFxKind::Taa) {
+            params.push(("sharpness", vec![world.render.sharpness]));
+        }
         self.tune_postfx_for_profile(&mut passes);
         self.update_postfx_params(&passes);
         self.bind_lut();
@@ -493,8 +530,8 @@ impl Renderer {
         let game_passes = chain.iter().filter(|c| c.0 != ShaderRef::Copy).count() as u32;
 
         let sampler = match world.render.upscale {
-            TextureFilter::Nearest => self.texture_samplers[2].clone(),
-            TextureFilter::Linear => self.texture_samplers[3].clone(),
+            Upscale::Nearest => self.texture_samplers[2].clone(),
+            Upscale::Linear | Upscale::Fsr => self.texture_samplers[3].clone(),
         };
         let Some((scene_view, depth_view)) = self.scene_target.as_ref().map(|t| (t.color_view.clone(), t.depth_view.clone())) else {
             return 0;
@@ -768,6 +805,10 @@ impl Renderer {
             ShaderRef::Fx(PostFxKind::LensFlare) => [StageEntry::FlareBright, StageEntry::FlareGhosts]
                 .into_iter()
                 .all(|e| self.ensure_named_pipeline(PostFxKind::LensFlare, (face, e.variant(), 1), e.name())),
+            ShaderRef::Fx(PostFxKind::Upscale) => {
+                let edges = StageEntry::UpscaleEdges;
+                self.ensure_named_pipeline(PostFxKind::Upscale, (face, edges.variant(), 1), edges.name())
+            }
             ShaderRef::Fx(PostFxKind::Ssao) => {
                 self.ensure_named_pipeline(PostFxKind::Ssao, (face, StageEntry::SsaoAo.variant(), 1), StageEntry::SsaoAo.name())
             }

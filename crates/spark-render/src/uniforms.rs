@@ -29,13 +29,13 @@ pub(crate) struct FrameUniform {
     pub(crate) shadow: [f32; 4],
     pub(crate) prev_view_proj: [[f32; 4]; 4],
     /// x,y = clip-space translation that turns `prev_view_proj` into the matrix the history image and depth were drawn
-    /// with (the difference between last frame's and this frame's TAA jitter). z,w unused.
+    /// with (the difference between last frame's and this frame's TAA jitter). z,w = this frame's jitter.
     pub(crate) history_shift: [f32; 4],
     pub(crate) sky_top: [f32; 4],
     pub(crate) sky_bottom: [f32; 4],
     /// enabled, cubemap blend, lighting strength, cubemap mip count
     pub(crate) sky: [f32; 4],
-    /// Lamp shadow maps: enabled, -, soft, -
+    /// Lamp shadow maps: enabled, size of a texture footprint (below 1 when the image is upscaled), soft, -
     pub(crate) light_shadow: [f32; 4],
     pub(crate) shadow_cascades: [[[f32; 4]; 4]; MAX_CASCADES],
     pub(crate) shadow_splits: [f32; 4],

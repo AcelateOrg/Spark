@@ -265,6 +265,7 @@ const RENDER_KEYS: &[&str] = &[
     "scale",
     "render_scale",
     "upscale",
+    "sharpness",
     "msaa",
     "meshlet_lod",
     "shadows",
@@ -365,11 +366,21 @@ impl UserData for LuaRender {
                 Ok(())
             })
         });
-        f.add_field_method_get("upscale", |lua, _| with(lua, |w| Ok(filter_name(w.render.upscale))));
+        f.add_field_method_get("upscale", |lua, _| with(lua, |w| Ok(w.render.upscale.name())));
         f.add_field_method_set("upscale", |lua, _, v: Value| {
-            let f = to_filter(&v, "graphics.upscale")?;
+            let name = to_str(&v, "graphics.upscale")?.to_ascii_lowercase();
+            let Some(f) = spark_core::render::Upscale::from_name(&name) else {
+                return Err(rt(format!("graphics.upscale: unknown mode '{name}' (use \"linear\", \"nearest\" or \"fsr\")")));
+            };
             with(lua, |w| {
                 w.render.upscale = f;
+                Ok(())
+            })
+        });
+        f.add_field_method_get("sharpness", |lua, _| with(lua, |w| Ok(w.render.sharpness)));
+        f.add_field_method_set("sharpness", |lua, _, Num(v): Num| {
+            with(lua, |w| {
+                w.render.sharpness = v.clamp(0.0, 1.0);
                 Ok(())
             })
         });

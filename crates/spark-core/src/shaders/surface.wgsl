@@ -856,8 +856,8 @@ fn pbr_lighting(world_pos: vec3<f32>, normal: vec3<f32>, base: vec3<f32>, metall
 fn spark_sheen_maps(f: Fragment) -> vec4<f32> {
     let flags = u32(object.pbr.w + 0.5);
     let uv = select(f.uv.xyxy, f.custom, (flags & 64u) != 0u);
-    let dx = dpdx(uv);
-    let dy = dpdy(uv);
+    let dx = dpdx(uv) * frame.light_shadow.y;
+    let dy = dpdy(uv) * frame.light_shadow.y;
     var tint = vec3<f32>(1.0);
     var roughness = 1.0;
     if ((flags & 16u) != 0u) {
@@ -1355,7 +1355,7 @@ fn terrain_atlas_uv(dims: vec2<f32>, tile: u32, uv: vec2<f32>, level: f32) -> ve
 // level from the unwrapped coordinate instead.
 fn terrain_lod(dims: vec2<f32>, uv: vec2<f32>) -> f32 {
     let footprint = max(length(dpdx(uv) * dims), length(dpdy(uv) * dims));
-    return max(0.0, log2(max(footprint, 1e-6)));
+    return max(0.0, log2(max(footprint * frame.light_shadow.y, 1e-6)));
 }
 
 // Trilinear sample of one layer at a level we chose: a level's uv grid only lines up with its own
@@ -1537,15 +1537,16 @@ fn default_fragment(input: Fragment) -> vec4<f32> {
     var base_in: vec4<f32>;
     var n: vec3<f32>;
     // Taken before the relief moves the coordinates: it must not change which mip is read.
-    let uv_dx = dpdx(f.uv);
-    let uv_dy = dpdy(f.uv);
+    let footprint = frame.light_shadow.y;
+    let uv_dx = dpdx(f.uv) * footprint;
+    let uv_dy = dpdy(f.uv) * footprint;
     let grad = vec4<f32>(uv_dx, uv_dy);
     var grad2 = grad;
     if (SPARK_UV_MAPS) {
-        grad2 = vec4<f32>(dpdx(f.uv2), dpdy(f.uv2));
+        grad2 = vec4<f32>(dpdx(f.uv2), dpdy(f.uv2)) * footprint;
     }
-    let pos_dx = dpdx(f.world_pos);
-    let pos_dy = dpdy(f.world_pos);
+    let pos_dx = dpdx(f.world_pos) * footprint;
+    let pos_dy = dpdy(f.world_pos) * footprint;
     if (object.relief.x > 0.0) {
         let axes = spark_uv_frame(normalize(f.normal), pos_dx, pos_dy, uv_dx, uv_dy);
         f.uv = spark_parallax(f.uv, normalize(frame.camera_pos.xyz - f.world_pos), axes, uv_dx, uv_dy);

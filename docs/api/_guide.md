@@ -1425,7 +1425,7 @@ Plain lit rendering by default; post effects (below) are off and the rest is you
 
 ```lua
 graphics.height = 240                -- render the 3D scene 240 px tall (width keeps the aspect), nil = native
-graphics.upscale = "nearest"         -- how the small image is stretched to the window: "linear" (default) | "nearest"
+graphics.upscale = "nearest"         -- how the small image is stretched to the window: "linear" (default) | "nearest" | "fsr"
 graphics.filter = "nearest"          -- texture sampling: "linear" (default) | "nearest"
 
 local toon = Shader.load("shaders/toon.wgsl")    -- surface shader: has `fn fragment(...)` and/or `fn vertex(...)`
@@ -1440,13 +1440,19 @@ graphics.post = { vhs }                            -- chain of full-screen passe
 ```
 
 - `graphics.height` (nil or pixels), `graphics.scale` (0.05..2, multiplies the internal resolution), `graphics.upscale`, `graphics.filter`
+- `graphics.upscale = "fsr"` stretches a smaller image (`graphics.scale` below 1) along its edges and sharpens it: AMD FSR 1.
+  It needs one frame only, so it leaves no trails, but it invents no detail either: thin things still shimmer. With
+  `graphics.taa` on prefer `graphics.render_scale`. It works in the finished picture: turn `graphics.tonemap` on.
+- `graphics.sharpness` (0..1, default 0.5): how much `"fsr"` and `graphics.render_scale` sharpen. 0 turns it off.
 - `graphics.texture_budget` (megabytes, default 1024): video memory for textures. What does not fit is kept at a lower
   resolution, far textures first; details arrive as the camera comes closer. 0 uploads everything in full. Only video memory
   is saved: the images themselves stay in main memory.
 - `graphics.render_scale` (0.5..1, default 1): temporal upscaling. With `graphics.taa` on, the 3D scene renders at this
-  fraction of the window and TAA reconstructs it at full size (Catmull-Rom history + a light sharpen). 0.67 renders about
-  45% of the pixels and looks close to native; 0.5 is the softest usable setting. It is the same knob as `graphics.scale`
-  in that range; below 0.5 (`graphics.scale` pixel-art path) TAA does not run the reconstruction. The reconstruction is
+  fraction of the window and TAA puts the full image together from the samples of many frames, then sharpens it. Textures
+  are read as sharp as at full size. 0.67 renders about 45% of the pixels and is hard to tell from native; 0.5 renders a
+  quarter of them: a still picture keeps its detail, a moving one is softer. It is the same knob as `graphics.scale` in
+  that range; below 0.5 (`graphics.scale` pixel-art path) TAA does not run the reconstruction. It is the engine's own code
+  and works on any card: the closed libraries of the card makers (DLSS, XeSS) are not part of Spark. The reconstruction is
   not free: measured at 1280x720 (GTX 1660 SUPER) a shading-bound frame costs 3.62 ms of GPU time at 1.0 and 2.25 ms at
   0.67, while a scene where the post chain dominates pays about 0.2 ms more than native.
 - `graphics.msaa` = 1 / 2 / 4 (default) / 8 or true/false - anti-aliasing of the 3D scene (falls back to what the GPU supports)

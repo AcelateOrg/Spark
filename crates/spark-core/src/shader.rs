@@ -562,6 +562,9 @@ pub const LUT_POST: &str = include_str!("shaders/postfx/lut.wgsl");
 /// Lens flare: ghosts and halo of the bright parts.
 pub const LENS_FLARE_POST: &str = include_str!("shaders/postfx/lens_flare.wgsl");
 
+/// Spatial upscale of the finished image (`graphics.upscale = "fsr"`).
+pub const UPSCALE_POST: &str = include_str!("shaders/postfx/upscale.wgsl");
+
 /// All built-in post effect shader sources, indexed by [`PostFxKind`].
 pub const ALL_POSTFX: [(&str, &str); PostFxKind::COUNT] = [
     ("spark tonemap", TONEMAP_POST),
@@ -578,6 +581,7 @@ pub const ALL_POSTFX: [(&str, &str); PostFxKind::COUNT] = [
     ("spark auto exposure", AUTO_EXPOSURE_POST),
     ("spark lut", LUT_POST),
     ("spark lens flare", LENS_FLARE_POST),
+    ("spark upscale fsr", UPSCALE_POST),
 ];
 
 /// Identifies a built-in post-processing effect.
@@ -597,10 +601,12 @@ pub enum PostFxKind {
     AutoExposure = 11,
     Lut = 12,
     LensFlare = 13,
+    /// Not an effect of its own: the last stage of the chain with `graphics.upscale = "fsr"`.
+    Upscale = 14,
 }
 
 impl PostFxKind {
-    pub const COUNT: usize = 14;
+    pub const COUNT: usize = 15;
     pub const ALL: [Self; Self::COUNT] = [
         Self::Tonemap,
         Self::Bloom,
@@ -616,6 +622,7 @@ impl PostFxKind {
         Self::AutoExposure,
         Self::Lut,
         Self::LensFlare,
+        Self::Upscale,
     ];
 
     pub fn shader_source(self) -> &'static str {

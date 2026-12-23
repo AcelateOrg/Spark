@@ -3506,7 +3506,9 @@ declare graphics: {
     scale: number,
     -- temporal upscale ratio 0.5..1: TAA reconstructs a smaller 3D image at window resolution (same knob as scale)
     render_scale: number,
-    upscale: "linear" | "nearest",
+    -- how a smaller 3D image is stretched to the window ("fsr" = along its edges, then sharpened)
+    upscale: "linear" | "nearest" | "fsr",
+    sharpness: number, -- of upscale = "fsr" and render_scale, 0..1 (0.5)
     filter: "linear" | "nearest",
     msaa: number,
     -- GPU culling and mixed detail within terrain and static glTF meshes (default false; falls back to whole meshes).

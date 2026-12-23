@@ -27,6 +27,34 @@ impl TextureFilter {
     }
 }
 
+/// How the 3D image gets to the size of the window.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum Upscale {
+    /// Sharp pixels.
+    Nearest,
+    /// Smooth.
+    #[default]
+    Linear,
+    /// Along the edges, then sharpened (FSR 1).
+    Fsr,
+}
+
+impl Upscale {
+    pub const ALL: [(&'static str, Self); 3] = [("linear", Self::Linear), ("nearest", Self::Nearest), ("fsr", Self::Fsr)];
+
+    pub fn from_name(name: &str) -> Option<Self> {
+        match name {
+            "pixel" => Some(Self::Nearest),
+            "smooth" => Some(Self::Linear),
+            _ => Self::ALL.iter().find(|(n, _)| *n == name).map(|(_, u)| *u),
+        }
+    }
+
+    pub fn name(self) -> &'static str {
+        Self::ALL.iter().find(|(_, u)| *u == self).map_or("linear", |(n, _)| n)
+    }
+}
+
 /// Resolution a post pass renders at.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 pub enum PassSize {
@@ -191,7 +219,9 @@ pub struct RenderSettings {
     /// Follow the GPU's load with the internal resolution (`None` = always `scale`). Not used with a fixed `height`.
     pub dynamic_resolution: Option<DynamicResolution>,
     /// How the internal image is sampled when it is stretched to the window (and by post passes).
-    pub upscale: TextureFilter,
+    pub upscale: Upscale,
+    /// Sharpening after an upscale (`Upscale::Fsr` and the temporal one), 0..1.
+    pub sharpness: f32,
     /// How mesh textures are sampled.
     pub filter: TextureFilter,
     /// Surface shader for every material that has none of its own. `None` = the engine default.
@@ -355,7 +385,8 @@ impl Default for RenderSettings {
             scale: 1.0,
             viewport: None,
             dynamic_resolution: None,
-            upscale: TextureFilter::Linear,
+            upscale: Upscale::Linear,
+            sharpness: 0.5,
             filter: TextureFilter::Linear,
             shader: None,
             post: Vec::new(),

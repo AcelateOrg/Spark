@@ -43,7 +43,7 @@ enum ScenePhase {
 }
 
 /// Moves the image by a part of a pixel (clip space).
-fn taa_shift(frame: u64, size: (u32, u32)) -> Mat4 {
+fn taa_shift(frame: u64, size: (u32, u32), output: (u32, u32)) -> Mat4 {
     let halton = |mut i: u64, base: u64| {
         let (mut f, mut r) = (1.0, 0.0);
         while i > 0 {
@@ -53,7 +53,9 @@ fn taa_shift(frame: u64, size: (u32, u32)) -> Mat4 {
         }
         r - 0.5
     };
-    let i = frame % 8 + 1;
+    // Eight samples for each pixel of the finished image, however few of them one frame has.
+    let per_sample = (output.0 as f32 * output.1 as f32) / (size.0 as f32 * size.1 as f32).max(1.0);
+    let i = frame % (8.0 * per_sample.clamp(1.0, 4.0)).ceil() as u64 + 1;
     let offset = Vec3::new(halton(i, 2) * 2.0 / size.0 as f32, halton(i, 3) * 2.0 / size.1 as f32, 0.0);
     Mat4::from_translation(offset)
 }
@@ -272,7 +274,8 @@ impl Renderer {
             self.skin_models(encoder, world, capturing);
         }
         // Temporal antialiasing: a sub-pixel shift that changes every frame (Halton points).
-        let shift = if taa { taa_shift(world.time.frame, internal) } else { Mat4::IDENTITY };
+        let output = self.taa_output_size.unwrap_or(internal);
+        let shift = if taa { taa_shift(world.time.frame, internal, output) } else { Mat4::IDENTITY };
         let proj = shift * plain_proj;
         let view_proj = proj * view;
         let planes = frustum_planes(&view_proj);
@@ -492,6 +495,8 @@ impl Renderer {
         // reproject into the history exactly. (Two full history matrices would not fit the frame block's budget.)
         let prev_uniform = shift * self.prev_view_proj;
         let history_shift = (self.history_view_proj * prev_uniform.inverse()).w_axis.truncate();
+        // A temporal upscale needs the textures of the full size: that is what the samples add up to.
+        let footprint = internal.0 as f32 / output.0.max(internal.0).max(1) as f32;
         let mut frame = FrameUniform {
             view_proj: view_proj.to_cols_array_2d(),
             view: view.to_cols_array_2d(),
@@ -512,7 +517,7 @@ impl Renderer {
             // With the shift of this frame: the difference to `view_proj` is the motion alone.
             prev_view_proj: prev_uniform.to_cols_array_2d(),
             // Back to the matrix the history was actually rendered with: its jitter, not this frame's.
-            history_shift: history_shift.extend(0.0).to_array(),
+            history_shift: [history_shift.x, history_shift.y, shift.w_axis.x, shift.w_axis.y],
             sky_top: sky.map_or([0.0; 4], |s| s.top.to_linear()),
             sky_bottom: sky.map_or([0.0; 4], |s| s.bottom.to_linear()),
             sky: match sky {
@@ -524,7 +529,7 @@ impl Renderer {
                 ],
                 None => [0.0; 4],
             },
-            light_shadow: [flag(self.lamp_shadows.active()), 0.0, flag(rs.light_shadow_soft), 0.0],
+            light_shadow: [flag(self.lamp_shadows.active()), footprint, flag(rs.light_shadow_soft), 0.0],
             shadow_cascades: std::array::from_fn(|i| cascade(i).0.to_cols_array_2d()),
             shadow_splits: std::array::from_fn(|i| cascade(i).1),
             shadow_offsets: std::array::from_fn(|i| cascade(i).2 * 1.5),

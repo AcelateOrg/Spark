@@ -15639,8 +15639,15 @@
         {
           "Field": {
             "name": "upscale",
-            "ty": "\"linear\" | \"nearest\"",
-            "doc": ""
+            "ty": "\"linear\" | \"nearest\" | \"fsr\"",
+            "doc": "how a smaller 3D image is stretched to the window (\"fsr\" = along its edges, then sharpened)"
+          }
+        },
+        {
+          "Field": {
+            "name": "sharpness",
+            "ty": "number",
+            "doc": "of upscale = \"fsr\" and render_scale, 0..1 (0.5)"
           }
         },
         {
