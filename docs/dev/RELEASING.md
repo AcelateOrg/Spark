@@ -22,7 +22,9 @@ The unsigned packaging workflow does not replace the offline QA kit or hardware 
   devices and both graphics backends, and finish signing.
 - **Linux x64:** development and functional checks. Desktop support requires a native GUI, hardware
   Vulkan, audio and input on the target system. A software adapter is not a hardware result.
-- **macOS** is deferred. Android, iOS and Web are outside this desktop release.
+- **macOS (Apple Silicon):** built and packaged by the workflow, which also starts the examples without a window. The same
+  native checks as on Linux are open. The app is signed without a certificate until the project has one.
+- **Browsers:** the workflow builds the engine once and puts it into every package. Android and iOS are outside this release.
 
 Read the [open risks](ROADMAP.md#open-risks) and [desktop requirements](ROADMAP.md#desktop-10-acceptance)
 before selecting a candidate. Keep the report, revision, archive, installer kit and hashes together.

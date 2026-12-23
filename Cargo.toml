@@ -85,8 +85,9 @@ debug = false
 lto = "thin"
 codegen-units = 1
 
-# The engine of `spark build --web`: players download it, so no names of functions and no debug info.
+# The engine of `spark build --web`: players download it. `wasm-opt` takes the names of functions out; a full `strip`
+# would also take the list of features that `wasm-bindgen` reads.
 [profile.web]
 inherits = "release"
 opt-level = 2
-strip = true
+strip = "debuginfo"

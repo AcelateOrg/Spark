@@ -29,7 +29,7 @@ unverified build stable or to hold the preview for work on unrelated platforms.
 | Agent workflow | Verify the installed CLI, generated documentation, starter scenarios and packaging. Independent model scoring is optional research. |
 | Multiplayer | Verify ownership, leave/rejoin and continued play under latency and loss, then repeat multi-process play across native hosts. A localhost run does not cover routing, sleep or device migration. |
 | Extensions | Version the editor/import/export data contract. Verify edited settings, diagnostics and failure without modifying unrelated artifacts. Native in-process code is not part of this contract. |
-| Desktop portability | Before shipping a Linux desktop, pass its locked gate with real graphics, input and sound. The development CLI is not a desktop release. macOS is deferred and does not gate this preview. |
+| Desktop portability | Before shipping a Linux desktop, pass its locked gate with real graphics, input and sound. The development CLI is not a desktop release. The same holds for macOS, which does not gate this preview. |
 
 ## 1. Architecture and tooling (now)
 
@@ -101,7 +101,7 @@ must activate it in a running game, and undo, replacement and reload must preser
 
 | ID | Risk | Closes when |
 |---|---|---|
-| XPLAT-01 | Linux desktop remains unverified; macOS is postponed | Native desktop, filesystem, hardware graphics, audio and input checks pass on each platform before shipping it |
+| XPLAT-01 | Linux and macOS desktops are built but remain unverified on hardware | Native desktop, filesystem, hardware graphics, audio and input checks pass on each platform before shipping it |
 | NET-03 | Local socket tests cannot establish replication order or reconnect across desktop hosts | Run the [ADR 0010](adr/0010-replication-ordering.md) matrix on native targets |
 | PKG-01 | Package installs are untested against power loss | Fault-injection plan passes on each OS |
 | FUZZ-01 | Coverage-guided fuzzing cannot link on Windows | Every target runs 1 h on a Linux/macOS host |

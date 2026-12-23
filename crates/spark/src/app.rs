@@ -585,8 +585,49 @@ fn install_native_hook() {
     unsafe { SetUnhandledExceptionFilter(Some(crashed)) };
 }
 
+/// A crash below Rust (a driver, a native library) leaves a report too.
+#[cfg(unix)]
+#[allow(unsafe_code)]
+fn install_native_hook() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    static SEEN: AtomicBool = AtomicBool::new(false);
+    const SIGNALS: [(libc::c_int, &str); 5] = [
+        (libc::SIGSEGV, "SIGSEGV (bad memory access)"),
+        (libc::SIGBUS, "SIGBUS (bad memory access)"),
+        (libc::SIGILL, "SIGILL (bad instruction)"),
+        (libc::SIGFPE, "SIGFPE (bad arithmetic)"),
+        (libc::SIGABRT, "SIGABRT (a library gave up)"),
+    ];
+
+    extern "C" fn crashed(signal: libc::c_int) {
+        // SAFETY: both calls are allowed in a signal handler. After this the signal ends the program, as it would have.
+        unsafe { libc::signal(signal, libc::SIG_DFL) };
+        if !SEEN.swap(true, Ordering::SeqCst) {
+            // The report needs memory and files, and the crash may have left a lock of theirs behind: the alarm ends a
+            // program that waits for one. It has nothing left to lose.
+            // SAFETY: as above.
+            unsafe { libc::alarm(10) };
+            let name = SIGNALS.iter().find(|(s, _)| *s == signal).map_or("a signal", |(_, name)| *name);
+            report_fatal(&format!("native crash: {name}"), &call_stack(), true);
+        }
+        // SAFETY: as above.
+        unsafe { libc::raise(signal) };
+    }
+
+    for (signal, _) in SIGNALS {
+        // SAFETY: a zeroed `sigaction` is an empty one, and the handler is a function of this program. The other stack is
+        // the one Rust made for its own handler, so an overflow of the first is reported as well.
+        unsafe {
+            let mut action: libc::sigaction = std::mem::zeroed();
+            action.sa_sigaction = crashed as extern "C" fn(libc::c_int) as libc::sighandler_t;
+            action.sa_flags = libc::SA_ONSTACK;
+            libc::sigaction(signal, &action, std::ptr::null_mut());
+        }
+    }
+}
+
 fn install_panic_hook(interactive: bool) {
-    #[cfg(windows)]
+    #[cfg(any(windows, unix))]
     if interactive {
         install_native_hook();
     }

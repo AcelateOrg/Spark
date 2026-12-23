@@ -23,6 +23,11 @@
         <Component Id="License" Guid="*"><File Source="LICENSE" /></Component>
         <Component Id="ThirdParty" Guid="*"><File Source="THIRD_PARTY_LICENSES.md" /></Component>
         <Component Id="Guide" Guid="*"><File Source="tools\distribution\README.md" /></Component>
+        <Directory Id="WebEngine" Name="web">
+          <Component Id="WebGlue" Guid="*"><File Source="target\release\web\spark_web.js" /></Component>
+          <Component Id="WebModule" Guid="*"><File Source="target\release\web\spark_web_bg.wasm.gz" /></Component>
+          <Component Id="WebStamp" Guid="*"><File Source="target\release\web\engine.json" /></Component>
+        </Directory>
       </Directory>
     </StandardDirectory>
     <Feature Id="Desktop" Title="Spark Editor" Level="1">
@@ -31,6 +36,9 @@
       <ComponentRef Id="License" />
       <ComponentRef Id="ThirdParty" />
       <ComponentRef Id="Guide" />
+      <ComponentRef Id="WebGlue" />
+      <ComponentRef Id="WebModule" />
+      <ComponentRef Id="WebStamp" />
     </Feature>
   </Package>
 </Wix>

@@ -104,7 +104,13 @@ pub fn compile(folder: &Path) -> Result<u64, String> {
 fn shrink(sdk: &Path, wasm: &Path) -> PathBuf {
     let tool = sdk.join("upstream/bin/wasm-opt").with_extension(std::env::consts::EXE_EXTENSION);
     let small = wasm.with_file_name("spark_web_small.wasm");
-    match Command::new(&tool).args(["-O2", "--all-features", "--disable-custom-descriptors"]).arg(wasm).arg("-o").arg(&small).status() {
+    match Command::new(&tool)
+        .args(["-O2", "--all-features", "--disable-custom-descriptors", "--strip-debug", "--strip-producers"])
+        .arg(wasm)
+        .arg("-o")
+        .arg(&small)
+        .status()
+    {
         Ok(status) if status.success() => small,
         Ok(status) => {
             eprintln!("spark build --web: warning: wasm-opt failed ({status}); the engine is larger than it could be");

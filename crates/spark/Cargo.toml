@@ -29,5 +29,9 @@ image.workspace = true
 sys-locale = "0.3"
 accesskit_winit = "0.32"
 
+[target.'cfg(unix)'.dependencies]
+# A crash below Rust is reported from the signal the system sends.
+libc = "0.2"
+
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61", features = ["Win32_UI_WindowsAndMessaging", "Win32_System_Console", "Win32_System_Diagnostics_Debug", "Win32_System_Kernel", "Win32_System_LibraryLoader", "Win32_Foundation"] }

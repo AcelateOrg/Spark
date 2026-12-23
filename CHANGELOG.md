@@ -10,6 +10,16 @@ they report, then raise `spark = "..."` in `game.toml`. Moving from an early pre
 
 ### Added
 
+**Platforms**
+
+- Games in the browser: `spark build --web` makes a folder for a site, `spark web` (Build for the browser in the editor)
+  also opens it. The engine comes with Spark, so nothing is compiled. Rendering, physics, scripts, sound, saves, gamepads,
+  `http`, `dialogs`, the clipboard and the microphone work as on the desktop.
+- Players in a browser can join a network game: `net.host({ web = true })`, then `net.join` in the browser.
+- `spark build --for windows|linux|macos` makes a build for another system.
+- macOS on Apple Silicon: Spark Editor as an app in a disk image, the command line tools as an archive.
+- Crashes below Rust (a driver, a native library) leave a report on Linux and macOS too.
+
 **Rendering**
 
 - Baked light: `spark bake-light` computes bounced light for everything that stands still, `graphics.lightmap` shows it
@@ -116,6 +126,8 @@ they report, then raise `spark = "..."` in `game.toml`. Moving from an early pre
 
 ### Fixed
 
+- Skies and textures with light above white (`.hdr`, `.exr`) lost their smaller copies: rough reflections and distant
+  surfaces read empty ones.
 - Normal and height maps on meshes without tangents were mirrored.
 - The picture no longer turns white with bloom or TAA on some settings, and a screenshot the graphics card refused is
   an error instead of a wrong picture.

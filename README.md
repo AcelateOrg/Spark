@@ -36,8 +36,9 @@ your game and its assets inside. Players don't need Spark or Rust installed.
   as JSON or [connect a coding agent](docs/MCP.md) to the same tools.
 
 **Spark 1.0.1 is a preview.** The desktop target is Windows 10/11 x64
-(Vulkan and Direct3D 12). Linux x64 (Vulkan) is for development until
-graphics, sound and input are verified on hardware. macOS is deferred.
+(Vulkan and Direct3D 12). Linux x64 (Vulkan) and macOS on Apple Silicon (Metal) are
+built from the same sources and are for development until graphics, sound and
+input are verified on hardware. Games also run in [browsers with WebGPU](docs/api/save-misc.md#web).
 
 ## Your first scene
 
