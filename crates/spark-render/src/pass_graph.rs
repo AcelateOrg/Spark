@@ -81,6 +81,8 @@ impl std::fmt::Display for Resource {
 /// A 3D / scene-phase pass executed by `scene.rs`.
 #[derive(Clone, Copy, Debug)]
 pub(crate) enum ScenePassKind {
+    /// Compute: every view chooses its clusters of virtual geometry.
+    VirtualSelect,
     /// One depth-only pass per sun cascade.
     SunShadow,
     /// Six depth-only passes per light shadow cube.
@@ -152,6 +154,8 @@ pub(crate) struct ScenePasses {
     pub(crate) transmission: bool,
     /// See-through surfaces are kept as layers and put together after them. Needs `transmission`.
     pub(crate) layers: bool,
+    /// Something is drawn from clusters.
+    pub(crate) virtual_geometry: bool,
     /// Clouds darken the ground.
     pub(crate) cloud_shadow: bool,
     /// The camera sees the clouds. The color pass splits for them like for glass.
@@ -203,6 +207,9 @@ impl FrameGraph {
     /// Declares the 3D passes of the frame, in the order they run today.
     pub(crate) fn scene(facts: ScenePasses) -> Self {
         let mut g = Self::new();
+        if facts.virtual_geometry {
+            g.push(Pass::new("virtual_geometry", PassKind::Scene(ScenePassKind::VirtualSelect), Vec::new(), Vec::new()));
+        }
         if facts.shadows {
             g.push(Pass::new("sun_shadow", PassKind::Scene(ScenePassKind::SunShadow), Vec::new(), vec![Resource::SunShadow]));
         }

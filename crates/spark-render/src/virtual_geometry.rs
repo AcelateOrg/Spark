@@ -253,7 +253,7 @@ impl VirtualGeometry {
                 self.strain = (self.strain * 1.25).min(256.0);
                 if !std::mem::replace(&mut self.warned, true) {
                     log::warn!(
-                        "virtual geometry: more clusters than one frame can hold; everything is drawn coarser than graphics.virtual_error"
+                        "virtual geometry: more clusters than one frame can hold; everything is drawn coarser than graphics.virtual_error ({need:?})"
                     );
                 }
             } else if self.strain > 1.0 && self.gpu.relaxed(&need) {
@@ -284,8 +284,8 @@ impl Renderer {
         self.virtual_geometry = Some(tool);
     }
 
-    /// Decides what every view looks at and lets the GPU choose the clusters for the first time around.
-    pub(crate) fn plan_virtual(&mut self, encoder: &mut wgpu::CommandEncoder, world: &World, views: &Views) {
+    /// Decides what every view looks at and makes everything ready for [`Self::select_virtual`].
+    pub(crate) fn plan_virtual(&mut self, world: &World, views: &Views) {
         let mut plan = std::mem::take(&mut self.virtual_plan);
         let Some(mut tool) = self.virtual_geometry.take() else {
             plan.begin(0);
@@ -295,7 +295,7 @@ impl Renderer {
         plan.begin(tool.gpu.most_copies());
         self.collect_virtual(&mut plan, &mut tool, world, views);
         if !plan.is_empty() {
-            self.select_virtual(&mut plan, &mut tool, encoder, world, views);
+            self.prepare_virtual(&mut plan, &mut tool, world, views);
         }
         self.virtual_plan = plan;
         self.virtual_geometry = Some(tool);
@@ -309,8 +309,8 @@ impl Renderer {
         plan.twice = diagnostic == 0 && (self.shot.extra || self.occlusion_enabled());
         let error = rs.virtual_error * tool.strain;
         plan.views.push(view_record(&views.view_proj, &views.plain, views.eye, views.near, views.height, error));
-        // A shadow never looks rougher than its own pixels.
-        let shade = rs.virtual_error.min(1.0) * tool.strain;
+        // The filter of the shadows is wider than two texels, so nobody sees an error of that size.
+        let shade = 2.0 * rs.virtual_error.min(1.0) * tool.strain;
         for vp in &views.cascades {
             plan.views.push(view_record(vp, vp, Vec3::ZERO, 1.0, views.shadow_size, shade));
         }
@@ -412,14 +412,7 @@ impl Renderer {
         if diagnostic == 0 && camera.ortho.is_none() && even && plain && !self.shader(c.shader).moves { CONES } else { 0 }
     }
 
-    fn select_virtual(
-        &mut self,
-        plan: &mut Plan,
-        tool: &mut VirtualGeometry,
-        encoder: &mut wgpu::CommandEncoder,
-        world: &World,
-        views: &Views,
-    ) {
+    fn prepare_virtual(&mut self, plan: &mut Plan, tool: &mut VirtualGeometry, world: &World, views: &Views) {
         let (device, queue) = (&self.device, &self.queue);
         let shape = plan.shape();
         tool.gpu.upload(device, queue, &plan.items, &plan.views);
@@ -458,7 +451,6 @@ impl Renderer {
         }
         params.pyramid[3] = flag(before.is_some());
         tool.gpu.prepare(device, queue, &shape, params);
-        tool.gpu.select(device, encoder, &shape, &tool.tables(), pyramid.map(|p| &p.whole), objects);
         if plan.batches.iter().any(|b| b.moving) {
             self.ensure_virtual_motion(tool);
         }
@@ -475,6 +467,14 @@ impl Renderer {
             layout: &layouts.group,
             entries: &entries,
         }));
+    }
+
+    /// The GPU chooses the clusters of every view for the first time around.
+    pub(crate) fn select_virtual(&self, encoder: &mut wgpu::CommandEncoder) {
+        let (Some(tool), plan) = (&self.virtual_geometry, &self.virtual_plan) else { return };
+        let pyramid = self.depth_pyramid.as_ref().filter(|_| plan.twice).map(|p| &p.whole);
+        let objects = [&self.object_buffer, &self.object_visible_buffer, &self.instance_store.buffer];
+        tool.gpu.select(&self.device, encoder, &plan.shape(), &tool.tables(), pyramid, Some(objects));
     }
 
     /// The pipeline that draws moving clusters into the velocities of temporal antialiasing (`motion.rs`).

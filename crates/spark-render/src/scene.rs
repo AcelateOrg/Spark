@@ -1397,7 +1397,6 @@ impl Renderer {
             indices.upload(|at, bytes| self.queue.write_buffer(&self.object_visible_buffer, at as u64, bytes));
         self.compacted_bytes = if compact { scene_count * size_of::<u32>() } else { 0 };
         self.plan_virtual(
-            encoder,
             world,
             &crate::virtual_geometry::Views {
                 view_proj,
@@ -1455,6 +1454,7 @@ impl Renderer {
             occlusion: !geometry && self.occlusion_enabled(),
             transmission: transmission_on,
             layers: layered,
+            virtual_geometry: !self.virtual_plan.is_empty(),
             cloud_shadow: cloud_shadow.map[3] > 0.0,
             clouds: self.cloud_view.seen,
         });
@@ -1473,6 +1473,7 @@ impl Renderer {
         for (index, name, kind) in self.graph.scene_passes() {
             self.graph_pass_begin(encoder, index);
             match kind {
+                ScenePassKind::VirtualSelect => self.select_virtual(encoder),
                 ScenePassKind::SunShadow => {
                     self.draw_sun_shadows(encoder, shadows, &self.shadow_batches, &self.cascade_batches, &self.set_batches, nearest)
                 }

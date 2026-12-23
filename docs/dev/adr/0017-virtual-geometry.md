@@ -42,7 +42,7 @@ clusters that a view asked for are in its memory.
    pages, and the pixel stage is the same.
 2. Compute, for all views at once (camera, sun cascades, tiles of the lamp atlas): copies are placed, the trees are walked
    level by level, clusters are tested against the frustum, the cone of their normals and the depth pyramid of the last
-   frame. Each view has its own allowed error: `graphics.virtual_error` pixels for the camera, one texel for a shadow map.
+   frame. Each view has its own allowed error: `graphics.virtual_error` pixels for the camera, two texels for a shadow map, which is less than its filter.
    What is left is written into one index buffer, one run and one indirect draw per batch.
 3. Shadow maps and the first half of the picture are drawn.
 4. A new depth pyramid is made of that half. What the old one had hidden is tested again and drawn in the second half, so
