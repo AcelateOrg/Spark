@@ -45,6 +45,15 @@ impl Platform {
         }
     }
 
+    /// How folders of native libraries call it.
+    pub(crate) const fn system(self) -> &'static str {
+        match self {
+            Self::Windows => "windows",
+            Self::Linux => "linux",
+            Self::MacOs => "macos",
+        }
+    }
+
     pub(crate) fn exe_name(self, name: &str) -> String {
         if self == Self::Windows { format!("{name}.exe") } else { name.into() }
     }

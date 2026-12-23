@@ -411,6 +411,7 @@ impl World {
         crate::label::update(self);
         self.update_terrains();
         sync(self);
+        crate::hair::sync(self);
         crate::blocks::build::sync(self);
         crate::solid::sync(self);
         crate::instances::update(self);

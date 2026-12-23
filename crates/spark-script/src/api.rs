@@ -1174,6 +1174,7 @@ pub(crate) fn install(lua: &Lua) -> LuaResult<()> {
     crate::cloth::install(lua, &g)?;
     crate::soft::install(lua, &g)?;
     crate::trail::install(lua, &g)?;
+    crate::hair::install(lua, &g)?;
     crate::spline::install(lua, &g)?;
     crate::blocks::install(lua, &g)?;
     crate::solid::install(lua, &g)?;
@@ -1190,6 +1191,7 @@ pub(crate) fn install(lua: &Lua) -> LuaResult<()> {
     crate::progress::install(lua, &g)?;
     crate::mods::install(lua, &g)?;
     crate::native::install(lua, &g)?;
+    crate::middleware::install(lua, &g)?;
     crate::net::install(lua, &g)?;
     crate::voice::install(lua, &g)?;
     crate::nav::install(lua, &g)?;

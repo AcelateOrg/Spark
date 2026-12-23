@@ -42,6 +42,7 @@ use crate::cloth::Cloth;
 use crate::decal::DecalComponent;
 use crate::destruction::DestructibleOptions;
 use crate::doc::{Environment, MAX_DEPTH, PrefabInstance, asset_path};
+use crate::hair::HairComponent;
 use crate::material::{MATERIAL_ASSETS, Material};
 use crate::mesh::Aabb;
 use crate::mesh_source::MeshSource;
@@ -241,6 +242,8 @@ pub struct NodeDoc {
     pub reflection_probe: Option<ReflectionProbeComponent>,
     pub water: Option<WaterComponent>,
     pub foliage: Option<FoliageComponent>,
+    /// Hair or fur on the mesh.
+    pub hair: Option<Box<HairComponent>>,
     pub camera_rig: Option<CameraRigComponent>,
     pub destructible: Option<DestructibleOptions>,
     pub terrain_spec: Option<TerrainComponent>,
@@ -285,6 +288,7 @@ impl Clone for NodeDoc {
             reflection_probe: n.reflection_probe,
             water: n.water,
             foliage: n.foliage.clone(),
+            hair: n.hair.clone(),
             camera_rig: n.camera_rig,
             destructible: n.destructible.clone(),
             terrain_spec: n.terrain_spec.clone(),
@@ -334,6 +338,7 @@ impl Default for NodeDoc {
             reflection_probe: None,
             water: None,
             foliage: None,
+            hair: None,
             camera_rig: None,
             destructible: None,
             terrain_spec: None,
@@ -418,6 +423,7 @@ pub enum ComponentState {
     Sequence(Option<Sequence>),
     Sound(Option<SoundEmitter>),
     SoftBody(Option<SoftBody>),
+    Hair(Option<Box<crate::hair::HairComponent>>),
     Blocks(Option<Blocks>),
     Solid(Option<Solid>),
     NavObstacle(Option<NavObstacle>),
@@ -449,6 +455,7 @@ impl ComponentState {
             ComponentState::ReflectionProbe(_) => "reflection_probe",
             ComponentState::Water(_) => "water",
             ComponentState::Foliage(_) => "foliage",
+            ComponentState::Hair(_) => "hair",
             ComponentState::CameraRig(_) => "camera_rig",
             ComponentState::Destructible(_) => "destructible",
             ComponentState::Terrain(_) => "terrain",
@@ -730,6 +737,7 @@ impl World {
         o.reflection_probe = n.reflection_probe;
         o.water = n.water;
         o.foliage = n.foliage.clone();
+        o.hair = n.hair.clone();
         o.camera_rig = n.camera_rig;
         o.destructible = n.destructible.clone();
         o.nav_agent = n.nav_agent.clone();
@@ -839,6 +847,7 @@ impl World {
                 reflection_probe: ob.reflection_probe,
                 water: ob.water,
                 foliage: ob.foliage.clone(),
+                hair: ob.hair.clone(),
                 camera_rig: ob.camera_rig,
                 destructible: ob.destructible.clone(),
                 terrain_spec: ob.terrain_spec.clone(),
@@ -1146,6 +1155,7 @@ impl World {
             "reflection_probe" => ComponentState::ReflectionProbe(o.reflection_probe),
             "water" => ComponentState::Water(o.water),
             "foliage" => ComponentState::Foliage(o.foliage.clone()),
+            "hair" => ComponentState::Hair(o.hair.clone()),
             "camera_rig" => ComponentState::CameraRig(o.camera_rig),
             "destructible" => ComponentState::Destructible(o.destructible.clone()),
             "terrain" => ComponentState::Terrain(o.terrain_spec.clone()),
@@ -1188,6 +1198,7 @@ impl World {
             ComponentState::ReflectionProbe(p) => self.scene[oid].reflection_probe = p,
             ComponentState::Water(p) => self.scene[oid].water = p,
             ComponentState::Foliage(p) => self.scene[oid].foliage = p,
+            ComponentState::Hair(h) => self.scene[oid].hair = h,
             ComponentState::CameraRig(r) => self.scene[oid].camera_rig = r,
             ComponentState::Destructible(d) => self.scene[oid].destructible = d,
             ComponentState::Terrain(t) => self.stage_terrain(oid, t)?,

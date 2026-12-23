@@ -159,6 +159,8 @@ pub struct Renderer {
     pub(crate) mip_gen: crate::mips::MipGen,
     pub(crate) skinning: Option<crate::skinning::Skinning>,
     pub(crate) particle_compute: Option<crate::particle_compute::ParticleCompute>,
+    /// Strands of hair and fur; made with the first of them.
+    pub(crate) hair: Option<Box<crate::hair::HairPass>>,
 
     pub(crate) canvas_buffer: wgpu::Buffer,
     /// Occluder segments as `vec4` (ax, ay, bx, by), read by the canvas shadow compute shader.

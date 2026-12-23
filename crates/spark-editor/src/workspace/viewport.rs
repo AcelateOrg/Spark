@@ -692,10 +692,14 @@ impl Viewport {
                 // Key-up events while paused are handled by the fly camera, not the game.
                 if let Some(session) = &mut self.session {
                     session.world.input.release_all();
+                    session.world.audio.middleware.set_halted(true);
                 }
             }
             Mode::Pause => {
                 self.mode = Mode::Play;
+                if let Some(session) = &mut self.session {
+                    session.world.audio.middleware.set_halted(false);
+                }
                 self.focus_next = true;
                 self.reset_timing();
             }

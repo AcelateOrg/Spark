@@ -68,7 +68,7 @@ does not break anything that points at it.
 ## Components
 
 A component is a sub-table of the node: `[node.transform]`, `[node.mesh]`, `[node.material]`, `[node.body]`, `[node.body2d]`,
-`[node.terrain]`, `[node.vehicle]`, `[node.cloth]`, `[node.soft_body]`, `[node.trail]`, `[node.spline]`, `[node.light]`, `[node.camera]`, `[node.particles]`,
+`[node.terrain]`, `[node.vehicle]`, `[node.cloth]`, `[node.hair]`, `[node.soft_body]`, `[node.trail]`, `[node.spline]`, `[node.light]`, `[node.camera]`, `[node.particles]`,
 `[node.animator]`, `[node.reflection_probe]`, `[node.nav_agent]`, `[node.nav_obstacle]` and `[node.script]`. A missing
 component means the node does not have it; a missing field means the default. `transform` and `material` are always
 there, so writing them is only needed to change something.
@@ -197,6 +197,17 @@ gravity_scale = 0.9
   `cloth.of(obj)`, and the particles are never written.
 
 ### Soft bodies
+
+`[node.hair]` grows hair or fur on the node's mesh. Its keys are those of `HairSpec` in the script API; a node may have one.
+
+```toml
+[node.hair]
+count = 30000
+guides = 200        # simulated strands; 0 is fur
+length = 0.35
+density_map = "textures/scalp.png"
+color = "#2b1a10"
+```
 
 `[node.soft_body]` makes the node's mesh bend and spring back. It takes the place of a body.
 

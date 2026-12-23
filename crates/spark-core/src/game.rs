@@ -168,6 +168,7 @@ fn run_frame_after_advance<G: Game + ?Sized>(game: &mut G, world: &mut World) {
     crate::lips::update(world, dt);
     crate::animation::update(world, dt);
     crate::garment::update(world, dt);
+    crate::hair::update(world, dt);
     crate::crowd::update(world, dt);
     // Skinning and IK have written the final bone transforms, including frames with no fixed step.
     crate::cloth::sync_pins(world);

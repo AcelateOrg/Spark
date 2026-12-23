@@ -209,6 +209,11 @@ fn resolve(w: &World, colliders: &[ColliderSpec], what: &str) -> LuaResult<Vec<C
     colliders.iter().enumerate().map(one).collect()
 }
 
+/// The `colliders` of anything that hangs on an object: objects and `{ center, radius }`.
+pub(crate) fn collider_list(w: &World, v: &Value, what: &str) -> LuaResult<Vec<ClothCollider>> {
+    resolve(w, &colliders(v, &format!("{what}.colliders"))?, what)
+}
+
 fn attach(lua: &Lua, (obj, opts): (Value, Table)) -> LuaResult<LuaCloth> {
     let id = object(&obj, "cloth.attach")?;
     let spec = parse(&opts, "cloth.attach")?;

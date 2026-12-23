@@ -10,7 +10,7 @@
 //! - the scene: every slot with its generation (so an [`ObjectId`] taken before the snapshot resolves again and one
 //!   taken after it does not), each object's name, transform, bounds, visibility, tags, script (path and props), node
 //!   id, parent link, child order, root order, mesh and LOD list, material, body, 2D body, light, particle emitter spec, animator
-//!   state machine, camera component, vehicle, spline, decal, reflection probe, water, foliage, camera rig, fracture and
+//!   state machine, camera component, vehicle, spline, decal, reflection probe, water, foliage, hair, camera rig, fracture and
 //!   navigation components, interpolation state and the transient flag; the free list; the script order
 //!   (`scripted`, `script_seq`, `script_epoch`) and the camera node order; and the scene camera, sun, ambient,
 //!   background, fog and sky;
@@ -1159,7 +1159,7 @@ struct ParticleSnap {
 /// Fields of an emitter that a snapshot keeps as values, when they are not at their defaults.
 const EMITTER_VALUES: [&str; 8] = ["size_curve", "colors", "style", "lit", "forces", "collide", "children", "light"];
 /// Components that a snapshot keeps as values.
-const VALUE_COMPONENTS: [&str; 15] = [
+const VALUE_COMPONENTS: [&str; 16] = [
     "sequence",
     "sound",
     "soft_body",
@@ -1171,6 +1171,7 @@ const VALUE_COMPONENTS: [&str; 15] = [
     "reflection_probe",
     "water",
     "foliage",
+    "hair",
     "camera_rig",
     "destructible",
     "nav_agent",

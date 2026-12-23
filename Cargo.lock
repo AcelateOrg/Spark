@@ -4529,6 +4529,7 @@ dependencies = [
  "spark",
  "spark-api",
  "spark-devtools",
+ "spark-middleware",
  "spark-native",
  "spark-project",
  "spark-scene",
@@ -4643,6 +4644,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "spark-middleware"
+version = "1.0.2"
+dependencies = [
+ "libloading",
+ "log",
+ "spark-core",
+]
+
+[[package]]
 name = "spark-native"
 version = "1.0.2"
 dependencies = [
@@ -4753,6 +4763,7 @@ dependencies = [
  "spark-devtools",
  "spark-discord",
  "spark-luau-debug",
+ "spark-middleware",
  "spark-native",
  "spark-net",
  "spark-reflect",

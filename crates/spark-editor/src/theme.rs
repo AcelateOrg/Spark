@@ -195,6 +195,7 @@ pub mod icon {
     pub const TERRAIN: &str = p::MOUNTAINS;
     pub const WATER: &str = p::WAVES;
     pub const FOLIAGE: &str = p::PLANT;
+    pub const HAIR: &str = p::FEATHER;
     pub const DESTRUCTIBLE: &str = p::WALL;
     pub const TRAIL: &str = p::WIND;
     pub const SPLINE: &str = p::BEZIER_CURVE;
@@ -226,6 +227,7 @@ pub fn component_icon(name: &str) -> &'static str {
         "reflection_probe" => icon::PROBE,
         "water" => icon::WATER,
         "foliage" => icon::FOLIAGE,
+        "hair" => icon::HAIR,
         "terrain" => icon::TERRAIN,
         "destructible" => icon::DESTRUCTIBLE,
         "trail" => icon::TRAIL,
@@ -243,7 +245,7 @@ pub fn component_icon(name: &str) -> &'static str {
 pub fn component_color(name: &str) -> Color32 {
     match name {
         "transform" => Color32::from_rgb(0xe0, 0x8a, 0x4a),
-        "mesh" | "material" | "particles" | "cloth" | "decal" | "reflection_probe" | "water" | "foliage" | "terrain" => {
+        "mesh" | "material" | "particles" | "cloth" | "decal" | "reflection_probe" | "water" | "foliage" | "hair" | "terrain" => {
             Color32::from_rgb(0xd8, 0x7a, 0xd0)
         }
         "body" | "body2d" | "soft_body" | "vehicle" | "destructible" | "nav_agent" | "nav_obstacle" => INFO,

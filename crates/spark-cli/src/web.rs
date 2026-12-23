@@ -177,7 +177,14 @@ fn build(args: &[String]) -> Result<Report, String> {
     let out_root = prepare_output_root(&out_root)?;
     check_web_target(&dir, &out_root, &name)?;
 
-    let (files, links) = packages.files(&dir, &manifest, &out_root)?;
+    let (files, links) = packages.files(&dir, &manifest, &out_root, "web")?;
+    if let Some(settings) = &manifest.middleware {
+        return Err(format!(
+            "[middleware] in game.toml: {} does not run in the browser, so the game would be without its sound. Take the table out \
+             for the web build and play its sounds with `sound`",
+            settings.engine.code()
+        ));
+    }
     if !skip_check {
         let (mut assets, dependencies) = spark_project::assets::validate::validate_for_export(&dir)?;
         dependencies.check(&files, &mut assets);

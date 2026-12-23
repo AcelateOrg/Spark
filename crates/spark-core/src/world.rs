@@ -203,6 +203,8 @@ pub struct World {
     pub crowds: crate::crowd::Crowds,
     /// Clothes that hang and swing on characters (see [`crate::garment`]).
     pub garments: crate::garment::Garments,
+    /// Hair and fur that grow on meshes (see [`crate::hair`]).
+    pub hairs: crate::hair::Hairs,
     /// The drawn surfaces of water volumes (see [`crate::water`]).
     pub waters: crate::water::Surfaces,
     /// What `water` and `foliage` components made (see [`crate::scenery`]).
@@ -692,6 +694,7 @@ impl World {
         self.instances.clear();
         self.crowds.clear();
         self.garments.clear();
+        self.hairs.clear();
         self.waters.clear();
         self.scenery.clear();
         self.blocks.clear();

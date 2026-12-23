@@ -1359,7 +1359,7 @@ pub(crate) fn cpu_vertices(base: &MeshData, prim: &Primitive, morph_weights: &[f
     vertices
 }
 
-fn cpu_vertex(i: usize, v: &mut Vertex, prim: &Primitive, morph_weights: &[f32], joints: Option<&[Mat4]>) {
+pub(crate) fn cpu_vertex(i: usize, v: &mut Vertex, prim: &Primitive, morph_weights: &[f32], joints: Option<&[Mat4]>) {
     for (target, weight) in prim.morph_targets.iter().zip(morph_weights) {
         if let Some(delta) = target.positions.get(i) {
             v.position = (Vec3::from_array(v.position) + Vec3::from_array(*delta) * *weight).to_array();

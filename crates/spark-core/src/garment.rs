@@ -84,7 +84,7 @@ pub struct BodyCapsule {
 
 /// One drawn mesh of the garment.
 #[derive(Clone, Debug)]
-struct Piece {
+pub(crate) struct Piece {
     part: SkinnedPart,
     /// Point of the cloth behind each vertex: seams of the texture split vertices, not the cloth.
     points: Vec<u32>,
@@ -352,7 +352,7 @@ fn bind_place(model: &crate::model::ModelData, node: usize) -> Mat4 {
 }
 
 /// From the nearest point of the segment to `p`.
-fn segment(p: Vec3, a: Vec3, b: Vec3) -> Vec3 {
+pub(crate) fn segment(p: Vec3, a: Vec3, b: Vec3) -> Vec3 {
     let ab = b - a;
     let t = ((p - a).dot(ab) / ab.length_squared().max(1e-12)).clamp(0.0, 1.0);
     p - (a + ab * t)
@@ -417,7 +417,7 @@ fn ties(bind: &[Vec3], edges: &[Edge], mask: &[f32]) -> Vec<Tie> {
 }
 
 /// Capsules around the bones, from the points of the character that hang on them (as modelled).
-fn body(world: &World, root: ObjectId, pieces: &[Piece], mask: &[f32]) -> Vec<BodyCapsule> {
+pub(crate) fn body(world: &World, root: ObjectId, pieces: &[Piece], mask: &[f32]) -> Vec<BodyCapsule> {
     let inst = &world.animator.instances[&root];
     let Some(model) = world.assets.model(inst.model) else { return Vec::new() };
     let mut on: BTreeMap<usize, Vec<Vec3>> = BTreeMap::new();
@@ -718,7 +718,7 @@ fn fits(world: &World, g: &Garment) -> bool {
     })
 }
 
-fn spheres(scene: &Scene, colliders: &[ClothCollider]) -> Vec<(Vec3, f32)> {
+pub(crate) fn spheres(scene: &Scene, colliders: &[ClothCollider]) -> Vec<(Vec3, f32)> {
     let one = |c: &ClothCollider| match *c {
         ClothCollider::Sphere { center, radius } => Some((center, radius)),
         ClothCollider::Object { object, radius } => scene.contains(object).then(|| (scene.world_position(object), radius)),

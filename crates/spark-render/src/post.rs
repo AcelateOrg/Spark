@@ -706,6 +706,9 @@ impl Renderer {
                     && let Some(motion) = self.try_pipeline(taa, (target_format, VARIANT_MOTION, 1))
                 {
                     h.motion.draw(self, &mut pass, world.time.frame, motion);
+                    if h.usable {
+                        self.draw_hair_motion(&mut pass, world.time.frame);
+                    }
                 }
                 if st.output == TexRef::Output && !self.shot.defer_ui && !outlines {
                     // 2D "ui" layer: crisp, at full output resolution.
@@ -764,7 +767,7 @@ impl Renderer {
         }
     }
 
-    fn velocity_format(&self) -> wgpu::TextureFormat {
+    pub(crate) fn velocity_format(&self) -> wgpu::TextureFormat {
         if self.scene_format == HDR_FORMAT { HDR_FORMAT } else { DATA_FORMAT }
     }
 

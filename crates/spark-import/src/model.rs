@@ -1277,7 +1277,7 @@ fn smooth_normals(positions: &[[f32; 3]], indices: &[u32]) -> Vec<[f32; 3]> {
 }
 
 /// Reads an external file or a `data:...;base64,` URI.
-fn read_uri(owner: &Path, uri: &str, dependencies: &mut BTreeMap<String, [u8; 32]>) -> Result<Vec<u8>, String> {
+pub(crate) fn read_uri(owner: &Path, uri: &str, dependencies: &mut BTreeMap<String, [u8; 32]>) -> Result<Vec<u8>, String> {
     if uri.starts_with("data:") {
         return decode_data_uri(uri);
     }

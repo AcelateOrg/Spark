@@ -226,6 +226,29 @@ pub fn skybox_source() -> String {
     format!("{COMMON}{SKY}{SKYBOX}")
 }
 
+const HAIR_STRAND: &str = include_str!("shaders/hair/strand.wgsl");
+const HAIR_SHADOW: &str = include_str!("shaders/hair/shadow.wgsl");
+const HAIR_MOTION: &str = include_str!("shaders/hair/motion.wgsl");
+const HAIR_COLOR: &str = include_str!("shaders/hair/color.wgsl");
+/// The compute pass that puts the strands of hair in place (`hair_pose`).
+pub const HAIR_POSE: &str = include_str!("shaders/hair/pose.wgsl");
+
+/// Full WGSL of the color pass of hair (`hair_vs`, `hair_fs`, `hair_flat_fs`).
+pub fn hair_source() -> String {
+    format!("{}{}{HAIR_COLOR}", compose("", ShaderKind::Surface), HAIR_STRAND.replace("HAIR_GROUP", "1"))
+}
+
+/// Full WGSL of the shadow pass of hair (`hair_shadow_vs`).
+pub fn hair_shadow_source() -> String {
+    format!("{}{HAIR_SHADOW}", HAIR_STRAND.replace("HAIR_GROUP", "0"))
+}
+
+/// Full WGSL that writes the motion of hair for temporal antialiasing (`hair_motion_vs`, `hair_motion_fs`). `taa` is the
+/// source of that effect.
+pub fn hair_motion_source(taa: &str) -> String {
+    format!("{taa}{}{HAIR_MOTION}", HAIR_STRAND.replace("HAIR_GROUP", "2"))
+}
+
 /// Full WGSL of the passes that draw the clouds (`cloud_fs`, `cloud_over_fs`).
 pub fn clouds_source() -> String {
     format!("{COMMON}{SKY}{CLOUDS_DENSITY}{CLOUDS}")

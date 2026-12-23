@@ -119,6 +119,7 @@ fn restore(node: &NodeId, state: &ComponentState) -> Option<Vec<Json>> {
         ComponentState::ReflectionProbe(p) => optional(node, "reflection_probe", p.as_ref()),
         ComponentState::Water(w) => optional(node, "water", w.as_ref()),
         ComponentState::Foliage(f) => optional(node, "foliage", f.as_ref()),
+        ComponentState::Hair(h) => optional(node, "hair", h.as_deref()),
         ComponentState::CameraRig(r) => optional(node, "camera_rig", r.as_ref()),
         ComponentState::Destructible(d) => optional(node, "destructible", d.as_ref()),
         ComponentState::Terrain(t) => optional(node, "terrain", t.as_ref()),
