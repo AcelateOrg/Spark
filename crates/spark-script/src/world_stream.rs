@@ -187,6 +187,9 @@ struct WorldStream {
 // The stream is discovered by directory and coordinate, not by an authored reference to each cell.
 // Missing packed cells must stay empty, even when a loose world from another game sits beside the executable.
 fn has_stream_file(root: &Path, path: &str) -> bool {
+    if vfs::jail(root, path).is_ok_and(|full| vfs::in_mod(&full)) {
+        return true;
+    }
     if let Some(pack) = vfs::mounted_pack(root) {
         return pack.contains(path);
     }
@@ -217,10 +220,10 @@ impl WorldStream {
             return Err("world.stream: background cell loading requires a desktop player".into());
         }
         let packed = vfs::mounted_pack(root);
-        if !packed.map_or_else(|| dir.is_dir(), |pack| pack.contains_dir(&folder)) {
+        if !vfs::mod_has_dir(&folder) && !packed.map_or_else(|| dir.is_dir(), |pack| pack.contains_dir(&folder)) {
             return Err(format!("world.stream: '{folder}' is not a folder in the game"));
         }
-        let manifest = if packed.is_some_and(|pack| !pack.contains(&format!("{folder}/{}", spark_scene::WORLD_MANIFEST_FILE))) {
+        let manifest = if packed.is_some() && !has_stream_file(root, &format!("{folder}/{}", spark_scene::WORLD_MANIFEST_FILE)) {
             WorldManifest::default()
         } else {
             WorldManifest::load(&dir).map_err(|e| format!("world.stream: {e}"))?

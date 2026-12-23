@@ -24,6 +24,8 @@ log.workspace = true
 env_logger.workspace = true
 arboard = { version = "3.6.1", default-features = false }
 accesskit = "0.24"
+image.workspace = true
+sys-locale = "0.3"
 accesskit_winit = "0.32"
 
 [target.'cfg(windows)'.dependencies]

@@ -4772,6 +4772,34 @@ declare storage: {
     remove: (name: string) -> Loading,
 }
 
+export type ModInfo = {
+    id: string,
+    name: string,
+    version: string,
+    author: string,
+    description: string,
+    -- its files inside the game: "mods/<id>"
+    folder: string,
+    -- for require: its init.luau; nil when it has none or is not loaded
+    main: string?,
+    -- the player's choice, from the next start on
+    enabled: boolean,
+    -- part of this run
+    loaded: boolean,
+    -- why an enabled mod is not loaded
+    problem: string?,
+}
+
+-- Mods the player added (mods = true in game.toml).
+declare mods: {
+    -- in the order they were loaded
+    list: () -> { ModInfo },
+    -- turns a mod on or off from the next start; false when there is no such mod
+    enable: (id: string, on: boolean?) -> boolean,
+    -- where the player puts mods on this computer
+    folder: () -> string?,
+}
+
 -- Reports of crashes of the engine on this computer. Nothing is sent by itself: ask the player, then use http.post.
 declare crashes: {
     -- the newest report (time = unix time, seconds), nil when there is none

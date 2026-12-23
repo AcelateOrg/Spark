@@ -16,7 +16,7 @@ pub const FILE: &str = "game.toml";
 /// Largest window width / height (a bigger one is a typo, and no GPU makes such a window).
 pub const MAX_SIZE: u32 = 16384;
 const KEYS: &str = "title, name, width, height, fullscreen, vsync, icon, show_fps, splash, save_name, build_name, exclude, \
-                    spark, registry, http_hosts, asset_memory_limit_kib, [dependencies]";
+                    spark, registry, http_hosts, asset_memory_limit_kib, mods, [dependencies]";
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Manifest {
@@ -43,6 +43,8 @@ pub struct Manifest {
     pub registry: Option<String>,
     /// Exact public HTTPS hostnames allowed by jobs.fetch.
     pub http_hosts: Vec<String>,
+    /// Players may add mods (see `spark_core::mods`).
+    pub mods: bool,
     /// Maximum decoded CPU bytes for any imported texture, model or cubemap, in KiB.
     pub asset_memory_limit_kib: Option<u64>,
 }
@@ -64,6 +66,7 @@ impl Default for Manifest {
             spark: None,
             registry: None,
             http_hosts: Vec::new(),
+            mods: false,
             asset_memory_limit_kib: None,
         }
     }
@@ -124,6 +127,7 @@ impl Manifest {
                 "vsync" => m.vsync = boolean(val)?,
                 "icon" => m.icon = Some(string(val)?),
                 "show_fps" => m.show_fps = Some(boolean(val)?),
+                "mods" => m.mods = boolean(val)?,
                 "splash" => m.splash = boolean(val)?,
                 "save_name" => m.save_name = Some(string(val)?),
                 "build_name" => m.build_name = Some(string(val)?),

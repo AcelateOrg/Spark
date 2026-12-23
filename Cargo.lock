@@ -4422,6 +4422,7 @@ dependencies = [
  "accesskit_winit",
  "arboard",
  "env_logger",
+ "image",
  "log",
  "serde_json",
  "spark-audio",
@@ -4432,6 +4433,7 @@ dependencies = [
  "spark-render",
  "spark-script",
  "spark-window",
+ "sys-locale",
  "windows-sys 0.61.2",
 ]
 

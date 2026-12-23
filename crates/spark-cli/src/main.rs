@@ -45,6 +45,7 @@ mod mcp_scene;
 mod migrate;
 mod names_check;
 mod new;
+mod pack_cmd;
 mod packages;
 mod profile;
 mod replay;
@@ -124,6 +125,7 @@ const USAGE: &str = "Usage:
   spark import [path/to/game]             offline texture and glTF preparation [--asset PATH] [--bc3 | --bc7] [--bc5 | --no-bc5] [--lod] [--force | --check] [--json]
   spark migrate <path>...                 bring .scene / .prefab files (or a folder of them) to the current format
                 [--check]                 write nothing; exit 1 when a file needs migration   [--json]
+  spark pack <folder> [--out FILE] [--json]  pack a mod (a folder with mod.toml) into one .sparkmod file
   spark world split <scene>               split a scene into streamed cells + world.toml around a streamed world
                 [--cell METERS]           side of one cell (default 64)   [--out DIR] (default: <scene dir>/world)   [--json]
   spark serve <path> [--port N] [--public] [--input FILE] run the game as a dedicated server (no window or GPU)
@@ -159,6 +161,7 @@ fn is_self_update(args: &[String]) -> bool {
 }
 
 fn main() {
+    engine::show_crash_report();
     // A player build: the game is packed inside this executable.
     if let Some(pack) = engine::vfs::Pack::embedded() {
         run_packed(pack);
@@ -217,6 +220,7 @@ fn main() {
             return;
         }
         Some("migrate") => std::process::exit(migrate::run(rest)),
+        Some("pack") => std::process::exit(pack_cmd::run(&rest)),
         Some("world") => std::process::exit(world_cmd::run(rest)),
         Some("assets") => std::process::exit(assets_cmd::run(rest)),
         Some("import") => std::process::exit(import_cmd::run(rest)),
@@ -369,6 +373,12 @@ fn run(app: App, path: PathBuf, dir: PathBuf, packed: bool) {
         }
     }
     let game_name = manifest.save_name.as_deref().unwrap_or(&title).to_string();
+    if manifest.mods {
+        let own = engine::mods::folder(&game_name).filter(|_| !headless);
+        let choice = own.as_ref().map(|d| d.with_file_name("mods-off.txt"));
+        let folders: Vec<PathBuf> = [Some(dir.join("mods")), own].into_iter().flatten().collect();
+        engine::mods::mount(&dir, &folders, choice);
+    }
     let game = ScriptGame::new(path);
     let game = if let Some(file) = &app.args().save_file {
         game.isolated_save_path(file.clone())

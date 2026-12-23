@@ -147,6 +147,45 @@ Kinds: `text`, `number`, `integer`, `switch`, `choice` (with `options`), `color`
 holds several in a cell. An empty cell has the `default` of its column. Rows are read-only. A file saved while the game runs changes
 the rows a script already holds, and the event `data_changed` names it.
 
+## Mods
+
+With `mods = true` in `game.toml` a finished game takes files that were not there when it was built: mods of players, or
+add-ons of your own. A mod is a folder with a `mod.toml`, or that folder packed into one file with
+`spark pack my-mod` (`my-mod.sparkmod`). It lies in `mods/` next to the game or in the player's own folder
+(`mods.folder()`), which survives an update of the game.
+
+```toml
+# mod.toml
+id = "night-city"        # small letters, digits, - and _
+name = "Night City"
+version = "1.2"
+author = "Ann"
+description = "Lights and rain"
+requires = ["lamp-pack"] # not loaded without them
+load_after = ["base-fix"] # only the order
+```
+
+- Its files are seen as `mods/<id>/...`: `Texture.load("mods/night-city/sign.png")`, `scene.load("mods/night-city/map.scene")`.
+- What lies under `replace/` stands in for the game's file of the same name: `replace/assets/hero.png` is loaded wherever
+  the game asks for `assets/hero.png`. A later mod wins. `game.toml` cannot be replaced, so a mod reaches no host the
+  game does not name.
+- Nothing of a mod runs by itself. The game decides when, and what it gives the mods to work with:
+
+```lua
+for _, mod in mods.list() do
+    if mod.main then
+        local ok, result = pcall(require, mod.main) -- init.luau of the mod
+        if not ok then print(`mod {mod.name}: {result}`) end
+    end
+end
+mods.enable("night-city", false) -- from the next start on; for a list of mods in the menu
+```
+
+A script of a mod may do what a script of the game may, saves included: tell players to take mods only from people they
+trust. A broken mod is written to the log and left out. Files in a mod folder reload while the game runs, as the game's
+own do; `spark build` leaves the `mods/` folder out. In a network game compare `id` and `version` of the lists when a
+player joins. Checks and tests run without mods. Not in the browser.
+
 ## Console
 
 Press the key left of 1 for the console: it shows what the game prints and takes commands. `help` lists them, Tab completes, up and
@@ -325,6 +364,37 @@ crashes.note(key: string, value: string?)
 - `last`: the newest report (time = unix time, seconds), nil when there is none
 - `clear`: deletes the reports, after they were sent or refused
 - `note`: a line for the next report: the level, the quest, the number of players; nil removes it
+
+### `mods` (table)
+
+Mods the player added (mods = true in game.toml).
+
+```luau
+mods.list() -> { ModInfo }
+mods.enable(id: string, on: boolean?) -> boolean
+mods.folder() -> string?
+```
+
+- `list`: in the order they were loaded
+- `enable`: turns a mod on or off from the next start; false when there is no such mod
+- `folder`: where the player puts mods on this computer
+
+### `ModInfo` (type)
+
+```luau
+type ModInfo = { id: string, name: string, version: string, author: string, description: string, folder: string, main: string?, enabled: boolean, loaded: boolean, problem: string?, }
+```
+
+- `id`: `string`
+- `name`: `string`
+- `version`: `string`
+- `author`: `string`
+- `description`: `string`
+- `folder`: `string` - its files inside the game: "mods/<id>"
+- `main`: `string?` - for require: its init.luau; nil when it has none or is not loaded
+- `enabled`: `boolean` - the player's choice, from the next start on
+- `loaded`: `boolean` - part of this run
+- `problem`: `string?` - why an enabled mod is not loaded
 
 ### `debug` (table)
 

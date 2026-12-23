@@ -51,6 +51,7 @@ pub mod mesh_source;
 pub use spark_anim::motion;
 pub use spark_import::model;
 pub use spark_import::model_import;
+pub mod mods;
 pub mod names;
 pub mod nav;
 pub mod node_id;

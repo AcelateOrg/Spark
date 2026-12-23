@@ -114,6 +114,11 @@ pub struct RunArgs {
 }
 
 impl RunArgs {
+    /// Somebody sits in front of this run.
+    fn interactive(&self) -> bool {
+        !self.headless && !self.serve && self.frames.is_none() && self.timeout.is_none()
+    }
+
     /// The `math.random` seed for this run: `--seed` if given, else 0 for headless runs (reproducible checks),
     /// else `None` (windowed games stay random).
     pub fn effective_seed(&self) -> Option<u64> {
@@ -316,12 +321,14 @@ pub struct App {
     icon: Option<ImageData>,
     fps_in_title: bool,
     splash: bool,
+    dialog: bool,
     args: RunArgs,
 }
 
 impl App {
     /// Creates the app, sets up logging and reads command-line flags (`--help` lists them).
     pub fn new(title: impl Into<String>) -> Self {
+        crate::crash_window::run_if_asked();
         init_logging();
         let args = match RunArgs::parse(std::env::args().skip(1)) {
             Ok(a) => a,
@@ -343,7 +350,7 @@ impl App {
         if spark_core::vfs::is_packed() && args.devtools.take().is_some() {
             log::debug!("--devtools ignored: this is a packed game");
         }
-        install_panic_hook(!args.headless && !args.serve);
+        install_panic_hook(args.interactive());
         Self {
             title: title.into(),
             width: 1280,
@@ -354,6 +361,7 @@ impl App {
             icon: None,
             fps_in_title: true,
             splash: false,
+            dialog: false,
             args,
         }
     }
@@ -405,6 +413,13 @@ impl App {
         self
     }
 
+    /// A window of the engine itself: dark, in front, without a game's overlay.
+    pub(crate) fn dialog(mut self) -> Self {
+        self.dialog = true;
+        self.args.mute = true;
+        self
+    }
+
     fn wants_splash(&self) -> bool {
         (self.splash || self.args.splash) && !self.args.no_splash
     }
@@ -418,7 +433,7 @@ impl App {
         if spark_core::paths::game_name().is_none() {
             spark_core::paths::set_game_name(&self.title);
         }
-        let interactive = !self.args.headless && !self.args.serve;
+        let interactive = self.args.interactive();
         let result = if self.args.serve {
             run_server(&self.args, game)
         } else if self.args.headless {
@@ -428,14 +443,16 @@ impl App {
         };
         if let Err(e) = result {
             log::error!("{e}");
-            report_fatal(&e.to_string(), "", interactive);
+            // The game showed an error of its scripts itself, on its red screen.
+            let shown = e.starts_with("script error");
+            report_fatal(&e.to_string(), "", interactive && !shown);
             std::process::exit(1);
         }
     }
 }
 
-/// Writes `spark-crash.log`. Windowed Windows players without a console also show
-/// the error, but headless runs and servers must never wait for a dialog.
+/// Writes `spark-crash.log` and opens the crash window (`crash_window`); when that is not possible, Windows players without
+/// a console get a message box. Headless runs, servers and runs of a set length must never wait for a window.
 /// Not packed: next to the executable first (the exe folder may be read-only, e.g. Program Files);
 /// packed games, and when that fails: the per-user logs folder (`spark_core::paths::log_dir`).
 #[allow(unsafe_code)] // Win32 GetConsoleWindow / MessageBoxW, see the SAFETY comments
@@ -446,8 +463,11 @@ fn report_fatal(msg: &str, stack: &str, interactive: bool) {
     let text = format!("Spark {VERSION} stopped with an error:\n\n{msg}\n");
     let report = spark_core::crash::report(msg, stack);
     let written = spark_core::paths::write_log(&dirs, "spark-crash.log", &report);
-    if interactive && let Some(logs) = &logs {
-        spark_core::crash::save(logs, &report);
+    if interactive && !crate::crash_window::is_this() {
+        let saved = logs.as_deref().and_then(|logs| spark_core::crash::save(logs, &report));
+        if saved.as_ref().or(written.as_ref()).is_some_and(|file| crate::crash_window::open(file)) {
+            return;
+        }
     }
     #[cfg(windows)]
     let text = match &written {
@@ -479,6 +499,14 @@ fn report_fatal(msg: &str, stack: &str, interactive: bool) {
 #[allow(unsafe_code)]
 fn call_stack() -> String {
     let names = std::backtrace::Backtrace::force_capture().to_string();
+    // The machinery of the panic itself says nothing: begin with the code that called it.
+    let names = names
+        .rfind("core::panicking::panic")
+        .and_then(|i| {
+            let rest = &names[i..];
+            rest.match_indices('\n').map(|(at, _)| &rest[at + 1..]).find(|l| !l.trim_start().starts_with("at "))
+        })
+        .map_or(names.clone(), str::to_string);
     #[cfg(windows)]
     {
         use windows_sys::Win32::System::Diagnostics::Debug::RtlCaptureStackBackTrace;
@@ -533,8 +561,9 @@ fn install_native_hook() {
             let record = (*info).ExceptionRecord;
             if record.is_null() { (0, std::ptr::null_mut()) } else { ((*record).ExceptionCode, (*record).ExceptionAddress) }
         };
+        const END_PROCESS: i32 = 1;
         report_fatal(&format!("native exception {:#010x} in {}", code as u32, place(address)), &call_stack(), true);
-        CONTINUE_SEARCH
+        END_PROCESS
     }
 
     // SAFETY: the filter is a function of this program that lives as long as it does.
@@ -1914,6 +1943,7 @@ impl<G: Game> ApplicationHandler<accesskit_winit::Event> for Runner<G> {
             // Logical size: the same window size on 100 % and 200 % (HiDPI / Retina) displays.
             .with_inner_size(winit::dpi::LogicalSize::new(w, h))
             .with_window_icon(icon)
+            .with_theme(self.app.dialog.then_some(winit::window::Theme::Dark))
             .with_fullscreen(fullscreen.then_some(Fullscreen::Borderless(None)));
         let window = match event_loop.create_window(attributes) {
             Ok(w) => Arc::new(w),
@@ -1921,6 +1951,9 @@ impl<G: Game> ApplicationHandler<accesskit_winit::Event> for Runner<G> {
         };
         self.accessibility = Some(accesskit_winit::Adapter::with_event_loop_proxy(event_loop, &window, self.access_proxy.clone()));
         window.set_visible(true);
+        if self.app.dialog {
+            window.focus_window();
+        }
         let size = window.inner_size();
         let vsync = self.world.window.vsync && !self.app.args.no_vsync;
         match Renderer::new_windowed(window.clone(), size.width.max(1), size.height.max(1), vsync) {

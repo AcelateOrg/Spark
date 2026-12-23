@@ -45,6 +45,7 @@ mod light;
 mod loading;
 mod locale;
 mod model;
+mod mods;
 mod modules;
 mod music;
 mod names;

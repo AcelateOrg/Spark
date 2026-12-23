@@ -6309,6 +6309,63 @@
           "doc": "called after the value changed"
         }
       ]
+    },
+    {
+      "name": "ModInfo",
+      "def": "{ id: string, name: string, version: string, author: string, description: string, folder: string, main: string?, enabled: boolean, loaded: boolean, problem: string?, }",
+      "doc": "",
+      "fields": [
+        {
+          "name": "id",
+          "ty": "string",
+          "doc": ""
+        },
+        {
+          "name": "name",
+          "ty": "string",
+          "doc": ""
+        },
+        {
+          "name": "version",
+          "ty": "string",
+          "doc": ""
+        },
+        {
+          "name": "author",
+          "ty": "string",
+          "doc": ""
+        },
+        {
+          "name": "description",
+          "ty": "string",
+          "doc": ""
+        },
+        {
+          "name": "folder",
+          "ty": "string",
+          "doc": "its files inside the game: \"mods/<id>\""
+        },
+        {
+          "name": "main",
+          "ty": "string?",
+          "doc": "for require: its init.luau; nil when it has none or is not loaded"
+        },
+        {
+          "name": "enabled",
+          "ty": "boolean",
+          "doc": "the player's choice, from the next start on"
+        },
+        {
+          "name": "loaded",
+          "ty": "boolean",
+          "doc": "part of this run"
+        },
+        {
+          "name": "problem",
+          "ty": "string?",
+          "doc": "why an enabled mod is not loaded"
+        }
+      ]
     }
   ],
   "classes": [
@@ -21845,6 +21902,50 @@
         }
       ],
       "doc": ""
+    },
+    {
+      "name": "mods",
+      "members": [
+        {
+          "Function": {
+            "name": "list",
+            "generics": "",
+            "params": [],
+            "ret": "{ ModInfo }",
+            "doc": "in the order they were loaded"
+          }
+        },
+        {
+          "Function": {
+            "name": "enable",
+            "generics": "",
+            "params": [
+              {
+                "name": "id",
+                "ty": "string",
+                "optional": false
+              },
+              {
+                "name": "on",
+                "ty": "boolean?",
+                "optional": true
+              }
+            ],
+            "ret": "boolean",
+            "doc": "turns a mod on or off from the next start; false when there is no such mod"
+          }
+        },
+        {
+          "Function": {
+            "name": "folder",
+            "generics": "",
+            "params": [],
+            "ret": "string?",
+            "doc": "where the player puts mods on this computer"
+          }
+        }
+      ],
+      "doc": "Mods the player added (mods = true in game.toml)."
     },
     {
       "name": "crashes",

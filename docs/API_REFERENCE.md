@@ -508,6 +508,8 @@ Generated from `docs/spark.d.luau` for Spark 1.0.2; edit it and run `SPARK_BLESS
 - `window` (table)
 - `storage` (table)
 - `crashes` (table) - Reports of crashes of the engine on this computer. Nothing is sent by itself: ask the player, then use http.post.
+- `mods` (table) - Mods the player added (mods = true in game.toml).
+- `ModInfo` (type)
 - `debug` (table) - Spark's debug overlay merged with the standard Luau debug library.
 - `quit()` - global function
 - `restart()` - global function

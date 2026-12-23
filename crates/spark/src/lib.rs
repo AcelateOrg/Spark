@@ -23,11 +23,13 @@
 mod accessibility;
 mod app;
 pub mod bench;
+mod crash_window;
 mod debug_host;
 mod devtools;
 pub mod input_script;
 
 pub use app::{App, HELP, RunArgs, THIRD_PARTY_LICENSES, with_sim_state};
+pub use crash_window::run_if_asked as show_crash_report;
 /// `graphics.debug_view` values (the `spark_core::render` module is shadowed here by the renderer crate).
 pub use spark_core::render::DebugView;
 pub use spark_core::*;

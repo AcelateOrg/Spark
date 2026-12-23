@@ -69,6 +69,7 @@ show_fps = false         # fps in the title bar (default: only when there is no 
 save_name = "MyGame"     # folder for save data (default: title)
 build_name = "MyGame"    # exe / folder / zip name of `spark build` (default: title)
 exclude = ["notes"]      # extra files / folders `spark build` leaves out
+mods = false             # players may add mods (see "Mods")
 splash = false           # show the "POWERED BY SPARK" splash before start() (default: off)
 
 [dependencies]           # packages (see "Packages"); the only table of game.toml
@@ -113,9 +114,15 @@ the files can be extracted from the exe.
 
 A script error pauses the game and shows a red error screen with the message and line (also written to
 `error.log` next to `main.luau`); save the file to reload. Engine crashes write `spark-crash.log` next to the
-executable and show a message box when there is no console.
+executable.
 
-A crash of a game in a window also leaves a report for its next start, in the player's `logs` folder: the message, the
+When a game in a window crashes, Spark's own crash window opens: the error, the call stack, the system and the log, with
+buttons to copy the report, show its file, close, or restart the game as it was started. It speaks English or Russian,
+after the language of the system. It is a program of its own, so it also opens when the game died inside a graphics
+driver. Runs without a window, servers and runs with `--frames` or `--timeout` never open it, and a script error stays on
+the red error screen.
+
+The crash also leaves a report for the next start of the game, in the player's `logs` folder: the message, the
 call stack, the system, the graphics card and driver, the last 200 lines of the log and the notes of the game. The home
 folder is cut out of the paths. Nothing leaves the computer by itself; the game asks the player and sends it where the
 studio collects such reports (the host must be in `http_hosts`):

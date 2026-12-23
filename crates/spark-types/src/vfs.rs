@@ -13,7 +13,7 @@ use std::collections::HashMap;
 use std::fs::File;
 use std::io::{Read, Seek, SeekFrom};
 use std::path::{Component, Path, PathBuf};
-use std::sync::{Mutex, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError, RwLock};
 
 use crate::clock::SystemTime;
 
@@ -69,6 +69,106 @@ fn from_web(path: &Path) -> Option<Vec<u8>> {
 fn web_contains(path: &Path) -> bool {
     let files = WEB_FILES.lock().unwrap_or_else(|p| p.into_inner());
     files.as_ref().is_some_and(|f| f.contains_key(&key_of(path)))
+}
+
+/// The files of a mod: a folder on disk or one packed file.
+pub enum ModFiles {
+    Pack(Pack),
+    /// Lower-case name ('/' separated) and where the file is.
+    Folder(HashMap<String, PathBuf>),
+}
+
+impl ModFiles {
+    /// The files under `dir` as they are now; links are not followed.
+    pub fn folder(dir: &Path) -> Self {
+        fn walk(dir: &Path, prefix: &str, out: &mut HashMap<String, PathBuf>) {
+            for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+                let Ok(kind) = entry.file_type() else { continue };
+                let name = format!("{prefix}{}", entry.file_name().to_string_lossy().to_lowercase());
+                if kind.is_dir() {
+                    walk(&entry.path(), &format!("{name}/"), out);
+                } else if kind.is_file() {
+                    out.insert(name, entry.path());
+                }
+            }
+        }
+        let mut files = HashMap::new();
+        walk(dir, "", &mut files);
+        Self::Folder(files)
+    }
+
+    pub fn contains(&self, name: &str) -> bool {
+        match self {
+            Self::Pack(p) => p.contains(name),
+            Self::Folder(f) => f.contains_key(name),
+        }
+    }
+
+    pub fn read(&self, name: &str) -> Option<Result<Vec<u8>, String>> {
+        match self {
+            Self::Pack(p) => p.read(name),
+            Self::Folder(f) => f.get(name).map(|path| read_disk(path)),
+        }
+    }
+
+    fn any_under(&self, prefix: &str) -> bool {
+        match self {
+            Self::Pack(p) => p.entries.keys().any(|k| k.starts_with(prefix)),
+            Self::Folder(f) => f.keys().any(|k| k.starts_with(prefix)),
+        }
+    }
+}
+
+struct Addon {
+    root_key: String,
+    /// `mods/<id>/`: where its files are seen.
+    prefix: String,
+    files: ModFiles,
+}
+
+/// Mods in the order they were mounted: a later one wins.
+static MODS: RwLock<Vec<Arc<Addon>>> = RwLock::new(Vec::new());
+
+/// Files of a mod under this folder stand in for the game's own.
+const REPLACE: &str = "replace/";
+/// The game keeps these whatever a mod brings: they say what the game may do.
+const KEPT: &[&str] = &["game.toml"];
+
+/// Makes the files of a mod part of the game at `root`: as `mods/<id>/...`, and those under `replace/` in place of the
+/// game's. `id` is a plain folder name in small letters.
+pub fn mount_mod(root: &Path, id: &str, files: ModFiles) {
+    let addon = Addon { root_key: key_of(root), prefix: format!("mods/{id}/"), files };
+    MODS.write().unwrap_or_else(PoisonError::into_inner).push(Arc::new(addon));
+}
+
+/// The mod that serves `path`, its number and the name of the file in it.
+fn from_mod(path: &Path) -> Option<(usize, Arc<Addon>, String)> {
+    let mods = MODS.read().unwrap_or_else(PoisonError::into_inner);
+    let root = &mods.first()?.root_key;
+    let key = key_of(path);
+    let name = if path.is_relative() { key.as_str() } else { key.strip_prefix(root.as_str())?.strip_prefix('/')? };
+    mods.iter().enumerate().rev().find_map(|(i, m)| {
+        let inside = match name.strip_prefix(&m.prefix) {
+            Some(own) => own.to_string(),
+            None if KEPT.contains(&name) => return None,
+            None => format!("{REPLACE}{name}"),
+        };
+        m.files.contains(&inside).then(|| (i, m.clone(), inside))
+    })
+}
+
+/// True when a mod serves the file at `path`.
+pub fn in_mod(path: &Path) -> bool {
+    from_mod(path).is_some()
+}
+
+/// True when a mod has files in the folder `name` (relative to the game).
+pub fn mod_has_dir(name: &str) -> bool {
+    let name = format!("{}/", name.trim_end_matches('/').to_lowercase());
+    MODS.read().unwrap_or_else(PoisonError::into_inner).iter().any(|m| match name.strip_prefix(&m.prefix) {
+        Some(own) => m.files.any_under(own),
+        None => m.files.any_under(&format!("{REPLACE}{name}")),
+    })
 }
 
 impl Pack {
@@ -429,6 +529,12 @@ pub fn jail(root: &Path, path: &str) -> Result<PathBuf, String> {
 pub fn read_cache(root: &Path, relative: &str, limit: u64) -> Result<Option<Vec<u8>>, String> {
     let name = game_relative(relative)?;
     let limit = limit.min(MAX_FILE_BYTES);
+    if let Some((_, m, name)) = from_mod(&root.join(&name)) {
+        return match m.files.read(&name) {
+            Some(Ok(bytes)) if bytes.len() as u64 > limit => Err(format!("'{name}' exceeds the {limit}-byte asset limit")),
+            other => other.transpose(),
+        };
+    }
     if let Some(pack) = mounted_pack(root) {
         return pack.read_bounded(&name, limit).transpose();
     }
@@ -483,9 +589,18 @@ pub fn read(path: &Path) -> Result<Vec<u8>, String> {
     if let Some(bytes) = from_web(path) {
         return Ok(bytes);
     }
+    if let Some((_, m, name)) = from_mod(path)
+        && let Some(r) = m.files.read(&name)
+    {
+        return r;
+    }
     if let Some(r) = from_pack(path) {
         return r;
     }
+    read_disk(path)
+}
+
+fn read_disk(path: &Path) -> Result<Vec<u8>, String> {
     let err = |e: std::io::Error| format!("cannot read '{}': {e}", path.display());
     let len = std::fs::metadata(path).map_err(err)?.len();
     if len > MAX_FILE_BYTES {
@@ -507,6 +622,7 @@ pub fn read_string(path: &Path) -> Result<String, String> {
 #[derive(PartialEq, Eq)]
 enum Layer {
     Web,
+    Mod(usize),
     Pack,
     Disk,
 }
@@ -515,6 +631,9 @@ enum Layer {
 fn layer(path: &Path) -> Layer {
     if web_contains(path) {
         return Layer::Web;
+    }
+    if let Some((i, ..)) = from_mod(path) {
+        return Layer::Mod(i);
     }
     if let Some(m) = MOUNTED.get()
         && pack_name(m, path).is_some_and(|n| m.pack.contains(&n))
@@ -555,6 +674,12 @@ pub fn is_file(path: &Path) -> bool {
 
 /// Modification time on disk; `None` for packed and browser files (they never change, so no hot reload).
 pub fn modified(path: &Path) -> Option<SystemTime> {
+    #[cfg(not(target_arch = "wasm32"))]
+    if let Some((_, m, name)) = from_mod(path)
+        && let ModFiles::Folder(files) = &m.files
+    {
+        return files.get(&name).and_then(|p| std::fs::metadata(p).ok()).and_then(|m| m.modified().ok());
+    }
     if layer(path) != Layer::Disk {
         return None;
     }
@@ -577,6 +702,12 @@ pub fn size(path: &Path) -> Option<u64> {
         if let Some(n) = files.as_ref().and_then(|f| f.get(&key_of(path))) {
             return Some(n.len() as u64);
         }
+    }
+    if let Some((_, m, name)) = from_mod(path) {
+        return match &m.files {
+            ModFiles::Pack(p) => p.entries.get(&name).map(|e| e.stored),
+            ModFiles::Folder(f) => f.get(&name).and_then(|p| std::fs::metadata(p).ok()).map(|m| m.len()),
+        };
     }
     if let Some(m) = MOUNTED.get()
         && let Some(n) = pack_name(m, path)

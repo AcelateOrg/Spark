@@ -474,6 +474,12 @@ Fullscreen, title, size, resize and minimum size.
 
 [Read Saving, window and platform](api/save-misc.md#window).
 
+## Mods
+
+What players add to a finished game: folders and `.sparkmod` files.
+
+[Read Saving, window and platform](api/save-misc.md#mods).
+
 ## Console
 
 Commands and settings to type into the running game.

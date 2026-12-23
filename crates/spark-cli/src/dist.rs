@@ -1001,6 +1001,9 @@ fn skipped(rel: &Path, is_dir: bool, m: &Manifest) -> bool {
     if name.starts_with('.') {
         return true;
     }
+    if is_dir && m.mods && rel == Path::new("mods") {
+        return true;
+    }
     if is_dir && rel.components().count() == 1 && SKIP_DIRS.contains(&name.as_str()) {
         return true;
     }
