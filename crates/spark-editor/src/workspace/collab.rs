@@ -212,7 +212,7 @@ impl Workspace {
                     return Some(AppAction::SettingsChanged);
                 }
             }
-            Deed::Leave => self.leave_session(),
+            Deed::Leave | Deed::Answer(Answer::Leave) => self.leave_session(),
             Deed::CopyInvite => {
                 self.clipboard_text = self.collab.invite_text().map(str::to_owned);
                 toasts.success(t("collab.copied"));
@@ -277,7 +277,7 @@ impl Workspace {
     /// Screenshot steps: `collab`, `collab:host:<name>:<port>:<password>`, `collab:join:<name>:<invite>`,
     /// `collab:people:<count>`, `collab:node:<name>` and `collab:gone:<name>` (wait for them), `collab:wait:<seconds>`,
     /// `collab:select:<name>`, `collab:move:<name>:<x>:<y>:<z>`, `collab:say:<text>`, `collab:follow`, `collab:lock`,
-    /// `collab:save`, `collab:undo`, `collab:redo`, `collab:delete:<name>`, `collab:leave`, `collab:look:<x>:<y>:<z>:<yaw>:<pitch>`, `collab:asks` (waits for a question),
+    /// `collab:save`, `collab:undo`, `collab:redo`, `collab:delete:<name>`, `collab:leave`, `collab:look:<x>:<y>:<z>:<yaw>:<pitch>[:<height>]`, `collab:asks` (waits for a question),
     /// `collab:answer:mine` or `theirs`. `false` = not yet.
     fn collab_step(&mut self, step: &str, settings: &mut Settings, toasts: &mut Toasts) -> bool {
         let ctx = egui::Context::default();
@@ -329,8 +329,9 @@ impl Workspace {
             }
             "look" => {
                 let at: Vec<f32> = rest.split(':').filter_map(|n| n.parse().ok()).collect();
-                if let [x, y, z, yaw, pitch] = at[..] {
-                    self.scene_view.go_to_person(&spark_collab::Camera { pos: [x, y, z], yaw, pitch, roll: 0.0, ortho: None });
+                if let [x, y, z, yaw, pitch, ref flat @ ..] = at[..] {
+                    let ortho = flat.first().copied();
+                    self.scene_view.go_to_person(&spark_collab::Camera { pos: [x, y, z], yaw, pitch, roll: 0.0, ortho });
                 }
             }
             "answer" => {

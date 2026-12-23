@@ -107,13 +107,18 @@ impl Pipe {
         self.files.queue.push_back(message);
     }
 
-    /// The next file can be read from disk.
+    /// The next file can be read from disk: what waits would go out in one go.
     pub fn wants_file(&self) -> bool {
-        self.files.queue.is_empty()
+        self.files.queue.len() < 64 && self.files.queue.iter().map(Vec::len).sum::<usize>() < AHEAD
     }
 
     pub fn is_idle(&self) -> bool {
         self.messages.queue.is_empty() && self.files.queue.is_empty() && self.ahead.is_empty()
+    }
+
+    /// A file is on its way in either direction.
+    pub fn is_busy(&self) -> bool {
+        !self.files.queue.is_empty() || !self.file.is_empty() || self.in_flight > FRAME
     }
 
     /// Bytes of a file that is just arriving.

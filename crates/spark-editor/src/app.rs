@@ -337,7 +337,11 @@ impl EditorApp {
             }
         }
         // Wait for the requested content, not a placeholder or the first isolated timing sample.
-        let waiting = matches!(&self.screen, Screen::Workspace(ws) if ws.shot_waiting(shot.frame < 600)) && shot.frame < 60 * 600;
+        let waiting = shot.frame < 60 * 600
+            && match &self.screen {
+                Screen::Workspace(ws) => ws.shot_waiting(shot.frame < 600),
+                Screen::Welcome(hub) => hub.shot_waiting(),
+            };
         if waiting {
             shot.ready = None;
             ctx.request_repaint_after(std::time::Duration::from_millis(50));

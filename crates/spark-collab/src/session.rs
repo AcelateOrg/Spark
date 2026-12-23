@@ -2,7 +2,7 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::path::PathBuf;
-use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
+use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, TryRecvError, channel};
 use std::time::Duration;
 
 use spark_core::NodeId;
@@ -229,8 +229,19 @@ impl Line {
         }
     }
 
-    /// Waits a moment for the editor. `Err` = it left.
-    fn listen(&self) -> Result<Vec<Ask>, ()> {
+    /// Waits a moment for the editor, a shorter one while much is on its way. `Err` = it left.
+    fn listen(&self, busy: bool) -> Result<Vec<Ask>, ()> {
+        if busy {
+            // A wait on the channel takes a whole tick of the system clock, 16 ms on Windows. The speed of a transfer
+            // depends on how soon the packets are answered.
+            std::thread::sleep(Duration::from_millis(1));
+            let first = match self.asked.try_recv() {
+                Ok(ask) => ask,
+                Err(TryRecvError::Empty) => return Ok(Vec::new()),
+                Err(TryRecvError::Disconnected) => return Err(()),
+            };
+            return Ok(std::iter::once(first).chain(self.asked.try_iter()).collect());
+        }
         let first = match self.asked.recv_timeout(TICK) {
             Ok(ask) => ask,
             Err(RecvTimeoutError::Timeout) => return Ok(Vec::new()),
@@ -311,7 +322,7 @@ fn host(options: &HostOptions, mut line: Line) {
     let mut early = Vec::new();
     while !scan.step(&mut files, Duration::from_millis(30)) {
         line.state(State::Reading { files: scan.found.len() });
-        match line.listen() {
+        match line.listen(false) {
             Ok(asks) => early.extend(asks),
             Err(()) => return,
         }
@@ -335,8 +346,7 @@ fn host(options: &HostOptions, mut line: Line) {
     let mut guests = Guests { net, pipes: BTreeMap::new(), needs: HashMap::new(), since: HashMap::new() };
     let mut beacon = Beacon::new();
     let mut looking: Option<Scan> = None;
-    loop {
-        let Ok(asks) = line.listen() else { break };
+    while let Ok(asks) = line.listen(guests.pipes.values().any(Pipe::is_busy)) {
         for ask in early.drain(..).chain(asks).collect::<Vec<_>>() {
             match ask {
                 Ask::Presence(presence) => beacon.now = presence,
@@ -472,7 +482,7 @@ impl Guests {
             }
         }
         for (id, pipe) in &mut self.pipes {
-            if pipe.wants_file()
+            while pipe.wants_file()
                 && let Some(path) = self.needs.get_mut(id).and_then(VecDeque::pop_front)
             {
                 match files::read(server.files().root(), &path) {
@@ -566,7 +576,7 @@ impl Guest {
     fn run(mut self) {
         let mut step = Step::Reading(Scan::new(&self.options.root));
         loop {
-            let asks = self.line.listen();
+            let asks = self.line.listen(self.pipe.is_busy() || self.client.progress().is_some());
             let left = asks.is_err();
             for ask in asks.unwrap_or_default() {
                 self.heard(ask, matches!(step, Step::In(_)));
@@ -708,7 +718,7 @@ impl Guest {
         }
         let inside = self.greeted;
         if inside {
-            if self.pipe.wants_file()
+            while self.pipe.wants_file()
                 && let Some(blob) = self.client.upload()
             {
                 self.pipe.send_file(wire::encode(&blob));

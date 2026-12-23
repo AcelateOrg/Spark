@@ -350,7 +350,7 @@ impl Server {
             let read = files::read(self.files.root(), path).ok().flatten();
             if let Some(bytes) = read {
                 self.known.insert(path.to_owned(), Entry { hash: Revision::of(&bytes), size: bytes.len() as u64 });
-                self.into_document(HOST, path, &bytes);
+                self.document_takes(HOST, path, &bytes);
                 self.all(&Down::Changed { path: path.to_owned(), entry: self.known.get(path).copied(), by: HOST });
                 return;
             }
@@ -360,7 +360,7 @@ impl Server {
 
     /// A new version of the file of an open document: its edits go into the document, which is saved then, so that the
     /// document and the file do not drift apart.
-    fn into_document(&mut self, by: u32, path: &str, bytes: &[u8]) -> bool {
+    fn document_takes(&mut self, by: u32, path: &str, bytes: &[u8]) -> bool {
         let Some(live) = self.live.get(path) else { return false };
         let parsed = std::str::from_utf8(bytes).ok().and_then(|text| spark_scene::parse(text).ok());
         let Some(loaded) = parsed else {
@@ -426,7 +426,7 @@ impl Server {
         if now.is_some_and(|n| n.hash == new) {
             return self.taken(who, path, false);
         }
-        if self.live.contains_key(path) && (blob.mine == Some(false) || self.into_document(who, path, &blob.bytes)) {
+        if self.live.contains_key(path) && (blob.mine == Some(false) || self.document_takes(who, path, &blob.bytes)) {
             return self.taken(who, path, false);
         }
         let straight = match now {

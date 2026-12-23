@@ -114,12 +114,27 @@ impl WelcomeScreen {
         match step {
             "new_project" => self.start(settings),
             "join" => self.joining = Some(Box::default()),
+            // `join:<folder>|<name>|<invite>` receives a project.
+            step if step.starts_with("join:") => {
+                let mut fields = step["join:".len()..].split('|');
+                let mut next = || fields.next().unwrap_or_default();
+                let (folder, name, invite) = (next(), next(), next());
+                let mut collab = crate::collab::Collab::default();
+                collab.prepare(name, "", "", Some(invite), settings);
+                collab.receive_into(folder, &mut settings.clone(), &egui::Context::default());
+                self.joining = Some(Box::new(collab));
+            }
             "preferences" => self.preferences = Some(Box::new(Preferences::new(settings))),
             _ => {}
         }
     }
     fn start(&mut self, settings: &Settings) {
         self.new_project = Some(create::NewProject::new(settings));
+    }
+
+    /// A project is on its way, for the screenshot mode.
+    pub(crate) fn shot_waiting(&self) -> bool {
+        self.joining.as_ref().is_some_and(|collab| collab.is_on())
     }
 
     pub(crate) fn take_collab(&mut self) -> Option<crate::collab::Collab> {
@@ -140,8 +155,10 @@ impl WelcomeScreen {
             let sheet = question.sheet().mandatory(true);
             if let Some(Some(answer)) = sheet.show(ctx, egui::Id::new("hub-collab-question"), |ui| question.ui(ui)) {
                 collab.questions.pop_front();
-                if let crate::collab::Answer::Files(list) = answer {
-                    collab.ask(spark_collab::Ask::Decide(list));
+                match answer {
+                    crate::collab::Answer::Files(list) => collab.ask(spark_collab::Ask::Decide(list)),
+                    crate::collab::Answer::Leave => collab.leave(),
+                    crate::collab::Answer::Offline(_) => {}
                 }
             }
             return None;

@@ -5,6 +5,7 @@
 //! the world: a value that comes back from the world a little rounded is then not taken for an edit.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
+use std::hash::{BuildHasher, RandomState};
 use std::sync::Arc;
 
 use spark_core::command::ComponentState;
@@ -38,6 +39,11 @@ pub struct Mirror {
     /// Shown, but the last change could not be: tried again later.
     behind: HashSet<NodeId>,
     salt: u64,
+}
+
+/// Another number for every mirror, so that two people do not make the same keys for siblings.
+fn chance() -> u64 {
+    RandomState::new().hash_one(0)
 }
 
 /// The node of the document an object belongs to: itself, or the instance it came with.
@@ -94,10 +100,10 @@ fn piece(kind: FileKind, nodes: impl IntoIterator<Item = FileNode>) -> SceneFile
     file
 }
 
-/// The place of an open document, for prefabs that would contain themselves.
+/// The open document. Its name is for prefabs that would contain themselves.
 #[derive(Clone, Copy)]
 struct Home<'a> {
-    kind: FileKind,
+    model: &'a Model,
     name: &'a str,
 }
 
@@ -146,17 +152,17 @@ fn field_commands(old: &FileNode, new: &FileNode, world: &mut World) -> Result<V
 impl Mirror {
     /// Follows a world that already shows `model`.
     pub fn new(world: &mut World, source: &mut dyn PrefabSource, model: &Model) -> Self {
-        let mut mirror = Self { salt: std::process::id().into(), ..Self::default() };
+        let mut mirror = Self { salt: chance(), ..Self::default() };
         mirror.look_again(world, source, model);
         mirror
     }
 
     /// Builds the whole document in an empty world. What cannot be shown yet is left for [`Mirror::retry`].
     pub fn open(world: &mut World, source: &mut dyn PrefabSource, model: &Model, name: &str) -> Self {
-        let mut mirror = Self { salt: std::process::id().into(), ..Self::default() };
+        let mut mirror = Self { salt: chance(), ..Self::default() };
         let file = model.to_file();
-        let whole = expanded(world, Home { kind: file.kind, name }, &file, source)
-            .and_then(|nodes| instantiate(&nodes, world).map_err(|e| e.to_string()));
+        let whole =
+            expanded(world, Home { model, name }, &file, source).and_then(|nodes| instantiate(&nodes, world).map_err(|e| e.to_string()));
         if let Err(why) = whole {
             log::warn!("{name}: {why}; what can be shown is shown");
             mirror.absent.extend(file.nodes.iter().map(|n| n.id.clone()));
@@ -309,7 +315,7 @@ impl Mirror {
     /// Shows in the world what changed in the document. `before` has the nodes as the world shows them.
     pub fn write(&mut self, world: &mut World, source: &mut dyn PrefabSource, model: &Model, before: &Rollback, name: &str) -> Written {
         let mut out = Written::default();
-        let home = Home { kind: model.header().kind, name };
+        let home = Home { model, name };
         if before.header().is_some_and(|old| old != model.header()) {
             self.apply_header(world, model, &mut out);
         }
@@ -340,7 +346,7 @@ impl Mirror {
             }
             if world.find_node(id).is_none() || self.absent.contains(id) {
                 let new = |i: &Item| before.items().get(&i.node.id).is_some_and(Option::is_none);
-                self.build(world, source, model, home, (id, &new), &mut fresh, &mut out);
+                self.build(world, source, home, (id, &new), &mut fresh, &mut out);
             } else {
                 self.put(world, model, id, &mut out);
                 fresh.insert(id.clone());
@@ -360,7 +366,7 @@ impl Mirror {
                 continue;
             }
             let old = before.items().get(id).and_then(Option::as_ref);
-            self.refresh(world, source, model, home, (id, old.map(|i| &i.node)), &mut touched, &mut out);
+            self.refresh(world, source, home, (id, old.map(|i| &i.node)), &mut touched, &mut out);
         }
         self.reread(world, source, touched);
         out
@@ -370,11 +376,11 @@ impl Mirror {
     pub fn retry(&mut self, world: &mut World, source: &mut dyn PrefabSource, model: &Model, name: &str) -> Written {
         let mut out = Written::default();
         self.build_absent(world, source, model, name, &mut out);
-        let home = Home { kind: model.header().kind, name };
+        let home = Home { model, name };
         let mut touched = HashSet::new();
         for id in std::mem::take(&mut self.behind) {
             if world.find_node(&id).is_some() {
-                self.refresh(world, source, model, home, (&id, None), &mut touched, &mut out);
+                self.refresh(world, source, home, (&id, None), &mut touched, &mut out);
             }
         }
         self.reread(world, source, touched);
@@ -411,14 +417,14 @@ impl Mirror {
     }
 
     fn build_absent(&mut self, world: &mut World, source: &mut dyn PrefabSource, model: &Model, name: &str, out: &mut Written) {
-        let home = Home { kind: model.header().kind, name };
+        let home = Home { model, name };
         let mut waiting: Vec<NodeId> = self.absent.iter().filter(|id| model.item(id).is_some()).cloned().collect();
         waiting.sort_by_cached_key(|id| (model.depth(id), std::cmp::Reverse(model.item(id).map(|i| i.order.clone()))));
         let mut fresh = HashSet::new();
         for id in waiting {
             if !fresh.contains(&id) && world.find_node(&id).is_none() {
                 // One by one: a single broken node must not hide the others.
-                self.build(world, source, model, home, (&id, &|_: &Item| false), &mut fresh, out);
+                self.build(world, source, home, (&id, &|_: &Item| false), &mut fresh, out);
             }
         }
         self.reread(world, source, fresh);
@@ -440,12 +446,12 @@ impl Mirror {
         &mut self,
         world: &mut World,
         source: &mut dyn PrefabSource,
-        model: &Model,
         home: Home<'_>,
         (top, with): (&NodeId, &dyn Fn(&Item) -> bool),
         fresh: &mut HashSet<NodeId>,
         out: &mut Written,
     ) {
+        let model = home.model;
         let mut inside: HashSet<&NodeId> = HashSet::from([top]);
         let mut nodes: Vec<FileNode> = Vec::new();
         for item in model.branch(top) {
@@ -459,7 +465,7 @@ impl Mirror {
         let Some(first) = nodes.first().cloned() else { return };
         let ids: Vec<NodeId> = nodes.iter().map(|n| n.id.clone()).collect();
         let result = holder(world, &first).map_err(|()| "its parent is not there".to_owned()).and_then(|parent| {
-            let file = expanded(world, home, &piece(home.kind, nodes), source)?;
+            let file = expanded(world, home, &piece(home.model.header().kind, nodes), source)?;
             let index = self.index(world, model, top, parent.as_ref());
             instantiate_replacing_at(&file, world, &[], parent.as_ref(), index).map_err(|e| e.to_string())?;
             let object = world.find_node(top).ok_or("nothing was created")?;
@@ -477,11 +483,11 @@ impl Mirror {
                 self.absent.extend(ids.iter().cloned());
                 if ids.len() > 1 {
                     // The rest may still be fine.
-                    self.build(world, source, model, home, (top, &|_: &Item| false), fresh, out);
+                    self.build(world, source, home, (top, &|_: &Item| false), fresh, out);
                     let below: Vec<NodeId> = ids.into_iter().skip(1).filter(|id| world.find_node(id).is_none()).collect();
                     if world.find_node(top).is_some() {
                         for id in below {
-                            self.build(world, source, model, home, (&id, &|_: &Item| false), fresh, out);
+                            self.build(world, source, home, (&id, &|_: &Item| false), fresh, out);
                         }
                     }
                 }
@@ -531,22 +537,22 @@ impl Mirror {
         &mut self,
         world: &mut World,
         source: &mut dyn PrefabSource,
-        model: &Model,
         home: Home<'_>,
         (id, old): (&NodeId, Option<&FileNode>),
         touched: &mut HashSet<NodeId>,
         out: &mut Written,
     ) {
+        let model = home.model;
         let Some(item) = model.item(id) else { return };
         let seen = self.seen.get(id).cloned();
         let Some(old) = old.filter(|_| !self.behind.contains(id)).or(seen.as_deref()) else { return };
         touched.insert(id.clone());
         let result = if old.prefab != item.node.prefab {
-            self.rebuild(world, source, model, home, id, touched, out)
+            self.rebuild(world, source, home, id, touched, out)
         } else if item.node.prefab.is_some() {
             match self.patch_instance(world, source, home, &item.node, out) {
                 Ok(true) => Ok(()),
-                Ok(false) => self.rebuild(world, source, model, home, id, touched, out),
+                Ok(false) => self.rebuild(world, source, home, id, touched, out),
                 Err(why) => Err(why),
             }
         } else {
@@ -571,7 +577,7 @@ impl Mirror {
         out: &mut Written,
     ) -> Result<bool, String> {
         let Some(instance) = world.prefab_instance(&node.id).cloned() else { return Ok(false) };
-        let new = expanded(world, home, &piece(home.kind, [node.clone()]), source)?;
+        let new = expanded(world, home, &piece(home.model.header().kind, [node.clone()]), source)?;
         let objects: Vec<ObjectId> = instance.members.iter().filter_map(|(_, id)| world.find_node(id)).collect();
         let live: HashMap<NodeId, FileNode> = capture_nodes(world, &objects).nodes.into_iter().map(|n| (n.id.clone(), n)).collect();
         let same_tree = live.len() == new.nodes.len()
@@ -599,15 +605,15 @@ impl Mirror {
         &mut self,
         world: &mut World,
         source: &mut dyn PrefabSource,
-        model: &Model,
         home: Home<'_>,
         id: &NodeId,
         touched: &mut HashSet<NodeId>,
         out: &mut Written,
     ) -> Result<(), String> {
+        let model = home.model;
         let all: Vec<FileNode> = model.branch(id).into_iter().map(|i| i.node.clone()).collect();
         let mut left_out = Vec::new();
-        let file = expanded(world, home, &piece(home.kind, all.clone()), source).or_else(|_| {
+        let file = expanded(world, home, &piece(home.model.header().kind, all.clone()), source).or_else(|_| {
             // What hangs inside a prefab may have lost its place there.
             let mut kept: HashSet<NodeId> = HashSet::new();
             let mut nodes = Vec::new();
@@ -619,7 +625,7 @@ impl Mirror {
                     left_out.push(node.id);
                 }
             }
-            expanded(world, home, &piece(home.kind, nodes), source)
+            expanded(world, home, &piece(home.model.header().kind, nodes), source)
         })?;
         instantiate_replacing_in_place(&file, world).map_err(|e| e.to_string())?;
         if let Some(object) = world.find_node(id) {
@@ -637,7 +643,7 @@ impl Mirror {
         let mut again = HashSet::new();
         for lost in left_out {
             self.absent.insert(lost.clone());
-            self.build(world, source, model, home, (&lost, &|_: &Item| false), &mut again, out);
+            self.build(world, source, home, (&lost, &|_: &Item| false), &mut again, out);
         }
         Ok(())
     }

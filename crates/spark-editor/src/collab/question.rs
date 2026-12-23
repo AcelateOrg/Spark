@@ -3,7 +3,7 @@
 use eframe::egui::{self, RichText};
 use spark_collab::Difference;
 
-use crate::i18n::{t, tf};
+use crate::i18n::t;
 use crate::theme::dialog::{self, Actions, Choice, Sheet};
 use crate::theme::{self, icon};
 
@@ -13,6 +13,8 @@ pub enum Answer {
     Files(Vec<(String, bool)>),
     /// Edits made without a connection: `true` = they are sent.
     Offline(bool),
+    /// Rather not join.
+    Leave,
 }
 
 pub(crate) enum Question {
@@ -70,8 +72,11 @@ impl Question {
                         });
                     }
                 });
-                (Actions::new(t("collab.apply")).show(ui) == Choice::Primary)
-                    .then(|| Answer::Files(list.iter().map(|(file, mine)| (file.path.clone(), *mine)).collect()))
+                match Actions::new(t("collab.apply")).show(ui) {
+                    Choice::Primary => Some(Answer::Files(list.iter().map(|(file, mine)| (file.path.clone(), *mine)).collect())),
+                    Choice::Cancel => Some(Answer::Leave),
+                    _ => None,
+                }
             }
             Self::Clash(path) => {
                 dialog::body(ui, 240.0, |ui| {
@@ -79,7 +84,7 @@ impl Question {
                     ui.add_space(4.0);
                     ui.add(egui::Label::new(t("collab.clash_body")).wrap());
                 });
-                match Actions::new(t("collab.keep_mine")).discard(t("collab.take_theirs")).show(ui) {
+                match Actions::new(t("collab.keep_mine")).discard(t("collab.take_theirs")).required().show(ui) {
                     Choice::Primary => Some(Answer::Files(vec![(path.clone(), true)])),
                     Choice::Secondary => Some(Answer::Files(vec![(path.clone(), false)])),
                     _ => None,
@@ -87,9 +92,9 @@ impl Question {
             }
             Self::Offline => {
                 dialog::body(ui, 240.0, |ui| {
-                    ui.add(egui::Label::new(tf("collab.offline_body", &[])).wrap());
+                    ui.add(egui::Label::new(t("collab.offline_body")).wrap());
                 });
-                match Actions::new(t("collab.offline_send")).discard(t("collab.offline_drop")).show(ui) {
+                match Actions::new(t("collab.offline_send")).discard(t("collab.offline_drop")).required().show(ui) {
                     Choice::Primary => Some(Answer::Offline(true)),
                     Choice::Secondary => Some(Answer::Offline(false)),
                     _ => None,

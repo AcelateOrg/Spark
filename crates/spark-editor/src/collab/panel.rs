@@ -215,12 +215,14 @@ impl Collab {
                     ui.add(egui::TextEdit::singleline(&mut self.form.invite).desired_width(f32::INFINITY).hint_text("spark-collab://…"));
                 });
                 theme::form_row(ui, t("collab.folder"), |ui| {
-                    if theme::icon_button(ui, icon::FOLDER_OPEN, false, t("collab.choose_folder")).clicked()
-                        && let Some(dir) = rfd::FileDialog::new().set_directory(settings.projects_dir()).pick_folder()
-                    {
-                        self.form.folder = dir.display().to_string();
-                    }
-                    ui.add(egui::TextEdit::singleline(&mut self.form.folder).desired_width(f32::INFINITY));
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if theme::icon_button(ui, icon::FOLDER_OPEN, false, t("collab.choose_folder")).clicked()
+                            && let Some(dir) = rfd::FileDialog::new().set_directory(settings.projects_dir()).pick_folder()
+                        {
+                            self.form.folder = dir.display().to_string();
+                        }
+                        ui.add(egui::TextEdit::singleline(&mut self.form.folder).desired_width(f32::INFINITY));
+                    });
                 });
             });
             if let Some(live) = &self.live {
@@ -241,6 +243,12 @@ impl Collab {
 
     pub(crate) fn invite_text(&self) -> Option<&str> {
         self.live.as_ref()?.invite.as_deref()
+    }
+
+    /// For the screenshot mode.
+    pub(crate) fn receive_into(&mut self, folder: &str, settings: &mut Settings, ctx: &egui::Context) {
+        self.form.folder = folder.to_owned();
+        self.receive(settings, ctx);
     }
 
     /// Joins from the welcome screen.

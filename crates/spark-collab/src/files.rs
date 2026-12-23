@@ -1,6 +1,7 @@
 //! The files of a project: which ones are shared, safe paths, and careful writing.
 
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
@@ -82,6 +83,14 @@ pub fn read(root: &Path, path: &str) -> Result<Option<Vec<u8>>, String> {
 /// Replaces a file if it still is what `expected` says.
 pub fn write(root: &Path, path: &str, expected: Option<Revision>, bytes: &[u8]) -> Result<(), String> {
     let file = place(root, path)?;
+    if expected.is_none() {
+        // A project may bring thousands of new files: nothing can be lost here, so none waits for the disk.
+        let done = file.parent().map_or(Ok(()), std::fs::create_dir_all).and_then(|()| {
+            let mut new = std::fs::OpenOptions::new().write(true).create_new(true).open(&file)?;
+            new.write_all(bytes).inspect_err(|_| _ = std::fs::remove_file(&file))
+        });
+        return done.map_err(|e| e.to_string());
+    }
     file_tx::save(&file, expected, bytes).map(|_| ()).map_err(|e| e.to_string())
 }
 

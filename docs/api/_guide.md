@@ -4079,14 +4079,16 @@ is refused with a message that names both.
 - **The open scene** is one document for everyone who has it open. Moving, creating, deleting, reparenting, components and prefabs
   appear at the others at once. Two changes of the same property: the later one stays. An object that was deleted stays deleted.
 - **Undo** (Ctrl+Z) takes back your own steps only, and leaves a value alone that someone else changed after you.
-- **Saving** saves for everyone. When the last person closes a scene, or the session ends, the host saves what was not saved.
+- **Saving** saves for everyone. When the last person closes a scene, the host saves what was not saved.
 - **Who is where**: selections are outlined in the colour of the person, cameras are drawn as frames with a name, and the hierarchy
   has a dot for each. The eye in the panel looks along with someone, also into another scene, until you move the view.
   **Lock the selection** keeps the selected objects from being changed by anyone else until you unlock them or leave.
 - **Other files** (scripts, materials, textures, terrain) are sent when they are saved, whichever program wrote them. If two people
   changed one text file, both changes are merged; where they collide, the person whose save came second is asked.
 - **Without a connection** you can go on. Your edits are sent when it is back; if others changed the same things, you are asked.
-- **When the host leaves**, the session is over and everyone keeps the files as they are.
+- **When the host leaves**, the session is over. Everyone keeps the files, and a scene that is open stays open with what was not
+  saved yet. A scene only others had open is saved in the project of the host.
+- Parts of a prefab stay in their instance while a session runs: the scene file has no place for a part that was moved out.
 
 Not shared: hidden files and folders such as `.git` and `.spark`, build output, links, files above 256 MB. Paths that lead out of
 the project are refused. Received scripts are files like any other: the game runs them when you press Play. Editor extensions run
