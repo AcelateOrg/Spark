@@ -1,6 +1,7 @@
-//! Visual editing for a finite orthogonal Tiled map. The code tab owns the
+//! Visual editing for a Tiled map of any orientation. The code tab owns the
 //! original document, drafts, conflicts and save. Patch only the edited number tokens.
 
+pub(super) mod create;
 mod objects;
 
 use objects::{Movement, ObjectLayer, Selection, Target};
@@ -12,6 +13,7 @@ use std::{
 };
 
 use eframe::egui::{self, Color32, Pos2, Rect, Vec2};
+use engine::tilegrid::{self, TileCell, TileGrid, TileLayout};
 use serde::Deserialize;
 use serde_json::{Value, value::RawValue};
 
@@ -28,7 +30,7 @@ fn is_tileset(path: &Path) -> bool {
     path.extension().is_some_and(|e| e.eq_ignore_ascii_case("tsj"))
 }
 
-const ID: u32 = 0x0fff_ffff;
+const ID: u32 = tilegrid::TILE_ID;
 const CELL_LIMIT: usize = 262_144;
 const HISTORY_LIMIT: usize = 64;
 const MAX_TILESET_BYTES: u64 = 8 << 20;
@@ -39,6 +41,11 @@ const PALETTE_BYTES: u64 = 96 << 20;
 #[derive(Deserialize)]
 struct Source<'a> {
     orientation: String,
+    staggeraxis: Option<String>,
+    staggerindex: Option<String>,
+    #[serde(default)]
+    hexsidelength: f32,
+    renderorder: Option<String>,
     #[serde(default)]
     infinite: bool,
     width: usize,
@@ -77,10 +84,23 @@ struct SourceLayer<'a> {
     properties: Option<Value>,
     #[serde(borrow)]
     data: Option<&'a RawValue>,
+    #[serde(borrow)]
+    chunks: Option<Vec<SourceChunk<'a>>>,
     #[serde(default, borrow)]
     objects: Vec<&'a RawValue>,
     #[serde(borrow)]
     layers: Option<Vec<SourceLayer<'a>>>,
+}
+
+/// A piece of a layer of an infinite map.
+#[derive(Deserialize)]
+struct SourceChunk<'a> {
+    x: i64,
+    y: i64,
+    width: usize,
+    height: usize,
+    #[serde(borrow)]
+    data: &'a RawValue,
 }
 
 #[derive(Clone, Deserialize)]
@@ -154,7 +174,8 @@ struct Layer {
     locked: bool,
     markers: bool,
     cells: Vec<u32>,
-    // Byte ranges in the immutable source, never in the growing/shrinking edited text.
+    // Byte ranges in the immutable source, never in the growing/shrinking edited text. Empty where an infinite map has no
+    // chunk: there is no number to change.
     spans: Vec<std::ops::Range<usize>>,
     tint: Color32,
 }
@@ -268,8 +289,29 @@ impl Preserved {
     }
 }
 
+/// The geometry of the engine in points of egui.
+fn at(p: engine::Vec2) -> Vec2 {
+    egui::vec2(p.x, p.y)
+}
+
+fn glam(p: Vec2) -> engine::Vec2 {
+    engine::Vec2::new(p.x, p.y)
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Tool {
+    Brush,
+    Fill,
+    Rect,
+}
+
 struct Board {
-    tile: Vec2,
+    grid: TileGrid,
+    /// Cell of the upper left corner of the arrays: not (0, 0) on an infinite map.
+    first: TileCell,
+    /// Square maps can be drawn from any corner.
+    from_right: bool,
+    from_below: bool,
     preserved: Preserved,
     bounds: Rect,
     object_layers: Vec<ObjectLayer>,
@@ -285,45 +327,90 @@ struct Board {
 }
 
 impl Board {
-    fn grid_size(&self) -> Vec2 {
-        egui::vec2(self.width as f32, self.height as f32) * self.tile
+    /// The box around all cells.
+    fn area(&self) -> Rect {
+        let last = (self.first.0 + self.width as i64 - 1, self.first.1 + self.height as i64 - 1);
+        let (lo, hi) = self.grid.span(self.first, last);
+        Rect::from_min_max(at(lo).to_pos2(), at(hi).to_pos2())
+    }
+
+    fn cell(&self, index: usize) -> TileCell {
+        (self.first.0 + (index % self.width) as i64, self.first.1 + (index / self.width) as i64)
+    }
+
+    fn index(&self, (c, r): TileCell) -> Option<usize> {
+        let x = usize::try_from(c - self.first.0).ok().filter(|&x| x < self.width)?;
+        let y = usize::try_from(r - self.first.1).ok().filter(|&y| y < self.height)?;
+        Some(y * self.width + x)
+    }
+
+    /// The indices of the cells whose pictures may touch a part of the map, from the back to the front.
+    fn visible(&self, part: Rect) -> Vec<usize> {
+        let tile = self.grid.tile();
+        let (lo, hi) = self.atlases.0.iter().fold((engine::Vec2::ZERO, tile), |(lo, hi), set| {
+            let (min, max) = self.grid.reach_of(set.size(), set.offset());
+            (lo.min(min), hi.max(max))
+        });
+        let last = (self.first.0 + self.width as i64 - 1, self.first.1 + self.height as i64 - 1);
+        let mut runs = self.grid.visible(glam(part.min.to_vec2()) - hi + tile, glam(part.max.to_vec2()) - lo, Some((self.first, last)));
+        let square = self.grid.layout() == TileLayout::Orthogonal;
+        if square && self.from_below {
+            runs.reverse();
+        }
+        let mut out = Vec::with_capacity(runs.iter().map(|run| run.count as usize).sum());
+        for run in runs {
+            let start = out.len();
+            out.extend(run.cells().filter_map(|c| self.index(c)));
+            if square && self.from_right {
+                out[start..].reverse();
+            }
+        }
+        out
+    }
+
+    /// The outline of a cell in pixels of the map.
+    fn outline(&self, index: usize) -> Vec<Vec2> {
+        self.grid.outline(self.cell(index)).into_iter().map(at).collect()
     }
 
     fn update_bounds(&mut self) {
-        let size = self.grid_size();
-        let mut bounds = Rect::from_min_size(Pos2::ZERO, size);
+        let area = self.area();
+        let mut bounds = area;
         // An off-map object archived on a hidden layer must not shrink the visible map.
         for layer in self.layers.iter().filter(|l| !l.hidden()) {
-            bounds = bounds.union(Rect::from_min_size(layer.offset.to_pos2(), size));
+            bounds = bounds.union(area.translate(layer.offset));
         }
-        self.bounds = self.object_layers.iter().filter(|l| !l.hidden()).fold(bounds, |rect, layer| layer.extend(rect));
+        self.bounds = self.object_layers.iter().filter(|l| !l.hidden()).fold(bounds, |rect, layer| layer.extend(rect, &self.grid));
     }
 
     fn view_bounds(&self, solo: Option<Target>) -> Rect {
-        let grid = Rect::from_min_size(Pos2::ZERO, self.grid_size());
+        let grid = self.area();
         match solo {
             None => self.bounds,
             Some(Target::Tiles(i)) => grid.union(grid.translate(self.layers[i].offset)),
-            Some(Target::Objects(i)) => self.object_layers[i].extend(grid),
+            Some(Target::Objects(i)) => self.object_layers[i].extend(grid, &self.grid),
         }
     }
 
     /// The editor labels the zero-based Tiled cell; the script wants one-based coordinates
     /// and looks up the first matching layer. Never offer code that would read a different layer.
-    fn lookup(&self, layer: usize, x: usize, y: usize) -> Option<String> {
+    fn lookup(&self, layer: usize, (c, r): TileCell) -> Option<String> {
         let name = &self.layers[layer].name;
         if name.chars().any(char::is_control) || self.layers[..layer].iter().any(|prior| prior.name == *name) {
             return None;
         }
         let key = serde_json::to_string(name).ok()?;
-        Some(format!("map:get({}, {}, {key})", x + 1, y + 1))
+        Some(format!("map:get({}, {}, {key})", c + 1, r + 1))
     }
 
     fn parse(text: &str, path: &Path, root: &Path) -> Result<Self, String> {
         let map: Source<'_> = serde_json::from_str(text).map_err(|e| e.to_string())?;
         let unsupported = t("tiles.unsupported");
-        let count = map.width.saturating_mul(map.height);
-        if map.orientation != "orthogonal" || map.infinite || !(1..=CELL_LIMIT).contains(&count) {
+        // The size an infinite map names is only where an isometric one begins; its cells are where its chunks are.
+        let (first, width, height) =
+            if map.infinite { chunk_bounds(&map.layers).ok_or(unsupported)? } else { ((0, 0), map.width, map.height) };
+        let count = width.saturating_mul(height);
+        if !(1..=CELL_LIMIT).contains(&count) {
             return Err(unsupported.into());
         }
         let sets = map.tilesets.into_iter().map(|set| Atlas::read(set, path, root)).collect::<Result<Vec<_>, _>>()?;
@@ -332,7 +419,16 @@ impl Board {
             return Err(unsupported.into());
         }
         // Object-only maps have a pixel grid, but don't need a dummy image.
-        let atlases = if sets.is_empty() { Atlases(sets) } else { Atlases::checked(sets, map.tilewidth, map.tileheight)? };
+        let atlases = if sets.is_empty() { Atlases(sets) } else { Atlases::checked(sets)? };
+        let grid = TileGrid::from_tiled(
+            Some(&map.orientation),
+            glam(tile),
+            map.height,
+            map.staggeraxis.as_deref(),
+            map.staggerindex.as_deref(),
+            map.hexsidelength,
+        )?;
+        let order = map.renderorder.as_deref().unwrap_or("right-down");
         let mut layers = Vec::new();
         let mut object_layers = Vec::new();
         let mut object_budget = 16_384usize;
@@ -365,37 +461,50 @@ impl Board {
                 continue;
             }
             // Hidden layers still participate in runtime get(), collisions and layer ordering.
-            if (layer.width, layer.height) != (map.width, map.height) || (layers.len() + 1) * count > CELL_LIMIT {
+            if !map.infinite && (layer.width, layer.height) != (map.width, map.height) || (layers.len() + 1) * count > CELL_LIMIT {
                 return Err(unsupported.into());
             }
-            let data = layer.data.ok_or(unsupported)?.get();
-            if !data.starts_with('[') {
-                return Err(unsupported.into());
-            }
+            let whole = [SourceChunk { x: 0, y: 0, width, height, data: layer.data.unwrap_or(RawValue::NULL) }];
+            let pieces = if map.infinite { layer.chunks.as_deref().ok_or(unsupported)? } else { &whole[..] };
             // Tiled can retain a blank starter layer before a tileset has been
             // chosen. Preserve it, but never offer a paint tool with no atlas.
             if atlases.0.is_empty() {
-                if !data[1..data.len() - 1].split(',').map(str::trim).eq(std::iter::repeat_n("0", count)) {
+                let blank = |piece: &SourceChunk<'_>| {
+                    let data = piece.data.get();
+                    data.starts_with('[')
+                        && data[1..data.len() - 1].split(',').map(str::trim).eq(std::iter::repeat_n("0", piece.width * piece.height))
+                };
+                if !pieces.iter().all(blank) {
                     return Err(unsupported.into());
                 }
                 continue;
             }
-            let mut cells = Vec::with_capacity(count);
-            let mut spans = Vec::with_capacity(count);
-            // RawValue borrows an already validated JSON array from text. Walk
-            // its unsigned integer tokens without parsing or rewriting other fields.
-            let offset = data.as_ptr() as usize - text.as_ptr() as usize;
-            for token in data[1..data.len() - 1].split(',').map(str::trim) {
-                let gid: u32 = token.parse().map_err(|_| unsupported)?;
-                if cells.len() >= count || !atlases.contains(gid) || (gid & 0x2000_0000 != 0 && map.tilewidth != map.tileheight) {
+            let mut cells = vec![0; count];
+            let mut spans = vec![0..0; count];
+            for piece in pieces {
+                let data = piece.data.get();
+                if !data.starts_with('[') {
                     return Err(unsupported.into());
                 }
-                let start = offset + (token.as_ptr() as usize - data.as_ptr() as usize);
-                spans.push(start..start + token.len());
-                cells.push(gid);
-            }
-            if cells.len() != count {
-                return Err(unsupported.into());
+                // RawValue borrows an already validated JSON array from text. Walk
+                // its unsigned integer tokens without parsing or rewriting other fields.
+                let offset = data.as_ptr() as usize - text.as_ptr() as usize;
+                let (left, top) = ((piece.x - first.0) as usize, (piece.y - first.1) as usize);
+                let mut n = 0;
+                for token in data[1..data.len() - 1].split(',').map(str::trim) {
+                    let gid: u32 = token.parse().map_err(|_| unsupported)?;
+                    if n >= piece.width * piece.height || !atlases.contains(gid) {
+                        return Err(unsupported.into());
+                    }
+                    let start = offset + (token.as_ptr() as usize - data.as_ptr() as usize);
+                    let i = (top + n / piece.width) * width + left + n % piece.width;
+                    spans[i] = start..start + token.len();
+                    cells[i] = gid;
+                    n += 1;
+                }
+                if n != piece.width * piece.height {
+                    return Err(unsupported.into());
+                }
             }
             layers.push(Layer { offset: style.offset, tint: style.tint, name, locked: style.locked, markers: style.markers, cells, spans });
         }
@@ -403,12 +512,15 @@ impl Board {
             return Err(unsupported.into());
         }
         let mut board = Self {
-            tile,
+            grid,
+            first,
+            from_right: order.starts_with("left"),
+            from_below: order.ends_with("up"),
             preserved,
             bounds: Rect::NOTHING,
             object_layers,
-            width: map.width,
-            height: map.height,
+            width,
+            height,
             atlases,
             layers,
             original: text.to_owned(),
@@ -464,17 +576,15 @@ impl Board {
         text.push_str(&self.original[start..]);
     }
 
-    fn paint(&mut self, layer: usize, from: (usize, usize), to: (usize, usize), brush: u32) -> bool {
+    /// Puts a tile on some cells as a part of the stroke.
+    fn put(&mut self, layer: usize, cells: impl IntoIterator<Item = usize>, brush: u32) -> bool {
         if self.layers[layer].read_only().is_some() {
             return false;
         }
-        let n = from.0.abs_diff(to.0).max(from.1.abs_diff(to.1)).max(1);
         let before = self.stroke.len();
-        for i in 0..=n {
-            let lerp = |a: usize, b: usize| (a * (n - i) + b * i + n / 2) / n;
-            let cell = lerp(from.1, to.1) * self.width + lerp(from.0, to.0);
+        for cell in cells {
             let old = self.layers[layer].cells[cell];
-            if old != brush {
+            if old != brush && !self.layers[layer].spans[cell].is_empty() {
                 let edit = Edit { layer, cell, old, new: brush };
                 self.set(edit, brush);
                 self.stroke.push(edit);
@@ -483,45 +593,44 @@ impl Board {
         self.stroke.len() != before
     }
 
-    /// Flood only edge-connected cells with the same GID and transform. Mark a
+    fn paint(&mut self, layer: usize, from: usize, to: usize, brush: u32) -> bool {
+        let line = self.grid.line(self.cell(from), self.cell(to));
+        let cells: Vec<usize> = line.into_iter().filter_map(|c| self.index(c)).collect();
+        self.put(layer, cells, brush)
+    }
+
+    /// The cells between two corners: a rectangle of columns and rows, which is a diamond on an isometric map.
+    fn block(&self, a: usize, b: usize) -> impl Iterator<Item = usize> + use<> {
+        let width = self.width;
+        let (x0, x1) = ((a % width).min(b % width), (a % width).max(b % width));
+        let (y0, y1) = ((a / width).min(b / width), (a / width).max(b / width));
+        (y0..=y1).flat_map(move |y| (x0..=x1).map(move |x| y * width + x))
+    }
+
+    /// Flood only cells joined by their sides with the same GID and transform. Mark a
     /// cell when queued so a large blank map cannot queue the same cell twice.
-    fn fill(&mut self, layer: usize, (x, y): (usize, usize), brush: u32) -> bool {
-        let start = y * self.width + x;
+    fn fill(&mut self, layer: usize, start: usize, brush: u32) -> bool {
         let old = self.layers[layer].cells[start];
-        if self.layers[layer].read_only().is_some() || old == brush {
+        if old == brush {
             return false;
         }
         self.finish();
-        let mut pending = vec![start];
-        self.layers[layer].cells[start] = brush;
-        while let Some(cell) = pending.pop() {
-            let edit = Edit { layer, cell, old, new: brush };
-            self.set(edit, brush);
-            self.stroke.push(edit);
-            let cells = &mut self.layers[layer].cells;
-            let width = self.width;
-            let height = self.height;
-            let mut queue = |i: usize| {
-                if cells[i] == old {
-                    cells[i] = brush;
-                    pending.push(i);
+        let mut found = vec![start];
+        let mut seen = vec![false; self.layers[layer].cells.len()];
+        seen[start] = true;
+        let mut next = 0;
+        while let Some(&cell) = found.get(next) {
+            next += 1;
+            for i in self.grid.neighbors(self.cell(cell)).into_iter().filter_map(|c| self.index(c)) {
+                if !seen[i] && self.layers[layer].cells[i] == old && !self.layers[layer].spans[i].is_empty() {
+                    seen[i] = true;
+                    found.push(i);
                 }
-            };
-            if !cell.is_multiple_of(width) {
-                queue(cell - 1);
-            }
-            if cell % width + 1 < width {
-                queue(cell + 1);
-            }
-            if cell >= width {
-                queue(cell - width);
-            }
-            if cell / width + 1 < height {
-                queue(cell + width);
             }
         }
+        let changed = self.put(layer, found, brush);
         self.finish();
-        true
+        changed
     }
 
     fn finish(&mut self) {
@@ -564,6 +673,29 @@ impl Board {
         }
         self.write_text(text);
     }
+}
+
+/// First cell and size of everything the chunks of an infinite map cover.
+fn chunk_bounds(layers: &[SourceLayer<'_>]) -> Option<(TileCell, usize, usize)> {
+    fn grow(layers: &[SourceLayer<'_>], bounds: &mut Option<[i64; 4]>, depth: usize) -> Option<()> {
+        for layer in layers {
+            if let Some(children) = layer.layers.as_deref().filter(|_| depth < 256) {
+                grow(children, bounds, depth + 1)?;
+            }
+            for chunk in layer.chunks.iter().flatten() {
+                let end = |at: i64, size: usize| at.checked_add(i64::try_from(size).ok()?);
+                let (x, y) = (end(chunk.x, chunk.width)?, end(chunk.y, chunk.height)?);
+                let [a, b, c, d] = bounds.unwrap_or([chunk.x, chunk.y, x, y]);
+                *bounds = Some([a.min(chunk.x), b.min(chunk.y), c.max(x), d.max(y)]);
+            }
+        }
+        Some(())
+    }
+    let mut bounds = None;
+    grow(layers, &mut bounds, 0)?;
+    // An infinite map without a tile still has its object layers.
+    let [a, b, c, d] = bounds.unwrap_or([0, 0, 16, 16]);
+    Some(((a, b), usize::try_from(c.checked_sub(a)?).ok()?, usize::try_from(d.checked_sub(b)?).ok()?))
 }
 
 // Use the runtime's path rules. Keep this spelling for watcher events:
@@ -619,20 +751,22 @@ impl Atlas {
         Ok(atlas)
     }
 
-    fn validate(&self, width: u32, height: u32) -> Result<(), String> {
-        if let Some(offset) = &self.tileoffset
-            && (offset.x != 0.0 || offset.y != 0.0)
-        {
-            return Err(tf("tiles.set_offset", &[("x", &offset.x), ("y", &offset.y)]));
-        }
+    fn size(&self) -> engine::Vec2 {
+        engine::Vec2::new(self.tilewidth as f32, self.tileheight as f32)
+    }
+
+    fn offset(&self) -> engine::Vec2 {
+        self.tileoffset.as_ref().map_or(engine::Vec2::ZERO, |o| engine::Vec2::new(o.x, o.y))
+    }
+
+    fn validate(&self) -> Result<(), String> {
         if self.firstgid == 0
             || self.columns == 0
             || self.tilecount == 0
             || self.firstgid.saturating_add(self.tilecount - 1) > ID
-            || self.tilewidth != width
-            || self.tileheight != height
-            || width == 0
-            || height == 0
+            || !(1..=4096).contains(&self.tilewidth)
+            || !(1..=4096).contains(&self.tileheight)
+            || !self.offset().is_finite()
         {
             return Err(t("tiles.unsupported").into());
         }
@@ -683,27 +817,33 @@ impl Atlas {
         Ok(())
     }
 
-    fn tile(&self, mesh: &mut egui::Mesh, size: Vec2, cell: Rect, gid: u32, color: Color32) {
+    /// The picture of a tile on its cell. `cell` is the corner of the box of the cell.
+    fn tile(&self, mesh: &mut egui::Mesh, size: Vec2, grid: &TileGrid, (cell, zoom): (Pos2, f32), gid: u32, color: Color32) {
+        let picture = grid.picture(self.size(), self.offset(), gid);
+        self.quad(mesh, size, picture.corners.map(|p| cell + at(p) * zoom), picture.parts, gid, color);
+    }
+
+    /// The picture alone, as large as fits into a box: the palette and the brush.
+    fn sample(&self, mesh: &mut egui::Mesh, size: Vec2, frame: Rect, grid: &TileGrid, gid: u32) {
+        let picture = grid.picture(self.size(), engine::Vec2::ZERO, gid);
+        let (lo, hi) = picture.corners.iter().fold((engine::Vec2::INFINITY, engine::Vec2::NEG_INFINITY), |(a, b), &p| (a.min(p), b.max(p)));
+        let zoom = (frame.size() / at(hi - lo)).min_elem();
+        let middle = (lo + hi) * 0.5;
+        self.quad(mesh, size, picture.corners.map(|p| frame.center() + at(p - middle) * zoom), picture.parts, gid, Color32::WHITE);
+    }
+
+    fn quad(&self, mesh: &mut egui::Mesh, size: Vec2, corners: [Pos2; 4], parts: [engine::Vec2; 4], gid: u32, color: Color32) {
         if gid & ID == 0 {
             return;
         }
         let id = (gid & ID) - self.firstgid;
         let offset = egui::vec2((id % self.columns) as f32, (id / self.columns) as f32);
-        let tile = egui::vec2(self.tilewidth as f32, self.tileheight as f32);
+        let tile = at(self.size());
         let origin = Vec2::splat(self.margin as f32) + offset * (tile + Vec2::splat(self.spacing as f32));
         let first = mesh.vertices.len() as u32;
-        for mut p in [Vec2::ZERO, Vec2::X, Vec2::splat(1.0), Vec2::Y] {
-            let pos = cell.min + p * cell.size();
-            if gid & 0x8000_0000 != 0 {
-                p.x = 1.0 - p.x;
-            }
-            if gid & 0x4000_0000 != 0 {
-                p.y = 1.0 - p.y;
-            }
-            if gid & 0x2000_0000 != 0 {
-                std::mem::swap(&mut p.x, &mut p.y);
-            }
-            let uv = ((origin + p * tile) / size).to_pos2();
+        for (pos, part) in corners.into_iter().zip(parts) {
+            // Half a texel inside, so that the next picture does not show at the edge.
+            let uv = ((origin + (at(part) * tile).clamp(egui::Vec2::splat(0.5), tile - egui::Vec2::splat(0.5))) / size).to_pos2();
             mesh.vertices.push(egui::epaint::Vertex { pos, uv, color });
         }
         mesh.indices.extend([first, first + 1, first + 2, first, first + 2, first + 3]);
@@ -715,13 +855,13 @@ impl Atlas {
 struct Atlases(Vec<Atlas>);
 
 impl Atlases {
-    fn checked(sets: Vec<Atlas>, width: u32, height: u32) -> Result<Self, String> {
+    fn checked(sets: Vec<Atlas>) -> Result<Self, String> {
         if sets.is_empty() {
             return Err(t("tiles.unsupported").into());
         }
         let mut next = 1;
         for set in &sets {
-            set.validate(width, height)?;
+            set.validate()?;
             if set.firstgid < next {
                 return Err(t("tiles.overlap").into());
             }
@@ -758,16 +898,15 @@ impl Atlases {
     }
 
     fn refresh(mut self, root: &Path) -> Result<Self, String> {
-        let Some(first) = self.0.first() else {
+        if self.0.is_empty() {
             return Ok(self);
-        };
-        let (w, h) = (first.tilewidth, first.tileheight);
+        }
         for set in &mut self.0 {
             if let Some(path) = &set.external {
                 *set = Atlas::read_external(path, set.firstgid, root)?;
             }
         }
-        Self::checked(self.0, w, h)
+        Self::checked(self.0)
     }
 }
 
@@ -788,11 +927,13 @@ struct Canvas {
     brush: u32,
     reveal_brush: bool,
     zoom: Option<f32>,
-    last: Option<(usize, usize)>,
-    cursor: Option<(usize, usize)>,
+    last: Option<usize>,
+    cursor: Option<usize>,
+    /// Where a rectangle was begun and whether it erases.
+    corner: Option<(usize, bool)>,
     solo: bool,
     sampling: bool,
-    fill: bool,
+    tool: Tool,
 }
 
 enum Load {
@@ -1073,8 +1214,9 @@ impl Canvas {
             last: None,
             cursor: None,
             solo: false,
+            corner: None,
             sampling: false,
-            fill: false,
+            tool: Tool::Brush,
         }
     }
 
@@ -1193,14 +1335,16 @@ impl Canvas {
             ui.label(format!("{}  {reason}", theme::icon::LOCK));
         }
         ui.horizontal_wrapped(|ui| {
-            if ui.selectable_value(&mut self.fill, false, t("tiles.brush")).clicked() {
+            if ui.selectable_value(&mut self.tool, Tool::Brush, t("tiles.brush")).clicked() {
                 self.sampling = false;
                 if self.brush == 0 {
                     self.brush = atlas.firstgid;
                 }
             }
-            if ui.selectable_value(&mut self.fill, true, t("tiles.fill")).clicked() {
-                self.sampling = false;
+            for (tool, label) in [(Tool::Rect, t("tile_shapes.rect")), (Tool::Fill, t("tiles.fill"))] {
+                if ui.selectable_value(&mut self.tool, tool, label).clicked() {
+                    self.sampling = false;
+                }
             }
             if let Some(set) = &atlas.external {
                 // Reuse the tool row, not another full line in the short inspector.
@@ -1218,7 +1362,7 @@ impl Canvas {
             preview.on_hover_text(board.atlases.tile_hint(self.brush));
             ui.painter().rect_filled(rect, 3.0, theme::SURFACE);
             let mut mesh = egui::Mesh::with_texture(image.id());
-            atlas.tile(&mut mesh, image.size_vec2(), rect.shrink(2.0), self.brush, Color32::WHITE);
+            atlas.sample(&mut mesh, image.size_vec2(), rect.shrink(2.0), &board.grid, self.brush);
             ui.painter().add(mesh);
             ui.vertical(|ui| {
                 if self.brush == 0 {
@@ -1226,8 +1370,9 @@ impl Canvas {
                 } else {
                     ui.strong(format!("#{}   ·   {}×{} px", self.brush & ID, atlas.tilewidth, atlas.tileheight));
                 }
-                if let Some((x, y)) = self.cursor {
-                    let gid = board.layers[self.layer].cells[y * board.width + x] & ID;
+                if let Some(cell) = self.cursor {
+                    let gid = board.layers[self.layer].cells[cell] & ID;
+                    let (x, y) = board.cell(cell);
                     ui.add(egui::Label::new(format!("Tiled {x}, {y}   ·   #{gid}")).truncate());
                 } else {
                     ui.add(egui::Label::new(&atlas.image).truncate()).on_hover_text(&atlas.image);
@@ -1235,7 +1380,14 @@ impl Canvas {
             });
         });
         ui.separator();
+        let grid = &board.grid;
+        let mut kind = format!("{} · {}×{} px", create::layout_name(grid.layout()), grid.tile().x, grid.tile().y);
+        if grid.layout().staggers() {
+            kind += &format!(" · {}", create::stagger_name(grid.columns_move(), grid.even_moves()));
+        }
+        ui.add(egui::Label::new(egui::RichText::new(kind).small()).wrap());
         ui.weak(t("tiles.controls"));
+        ui.weak(t("tile_shapes.keys"));
     }
 
     fn palette_ui(&mut self, ui: &mut egui::Ui) {
@@ -1298,7 +1450,7 @@ impl Canvas {
                         theme::BORDER
                     };
                     ui.painter().rect_stroke(r, 3.0, (1.5, border), egui::StrokeKind::Inside);
-                    atlas.tile(&mut mesh, image_size, r.shrink(3.0), gid, Color32::WHITE);
+                    atlas.sample(&mut mesh, image_size, r.shrink(3.0), &map.grid, gid);
                 }
                 ui.painter().add(mesh);
             });
@@ -1345,24 +1497,33 @@ impl Canvas {
                 theme::divider(ui);
                 let mut tool =
                     |glyph: &str, label: &str, active: bool| theme::command_button(ui, glyph, if wide { label } else { "" }, active, label);
-                if tool(theme::icon::BRUSH, t("tiles.brush"), !self.fill && !self.sampling && self.brush != 0).clicked() {
+                if tool(theme::icon::BRUSH, t("tiles.brush"), self.tool == Tool::Brush && !self.sampling && self.brush != 0).clicked() {
                     self.sampling = false;
-                    self.fill = false;
+                    self.tool = Tool::Brush;
                     if self.brush == 0 {
                         self.brush = map.atlases.0[self.palette].firstgid;
                     }
                 }
-                if tool(theme::icon::FILL, t("tiles.fill"), self.fill && !self.sampling).clicked() {
+                if tool(theme::icon::PLANE, t("tile_shapes.rect"), self.tool == Tool::Rect && !self.sampling).clicked() {
                     self.sampling = false;
-                    self.fill = true;
+                    self.tool = Tool::Rect;
+                }
+                if tool(theme::icon::FILL, t("tiles.fill"), self.tool == Tool::Fill && !self.sampling).clicked() {
+                    self.sampling = false;
+                    self.tool = Tool::Fill;
                 }
                 if tool(theme::icon::PICK, t("studio.sample_tile"), self.sampling).clicked() {
                     self.sampling = !self.sampling;
                 }
-                if tool(theme::icon::ERASER, t("tiles.erase"), self.brush == 0 && !self.sampling && !self.fill).clicked() {
+                if tool(theme::icon::ERASER, t("tiles.erase"), self.brush == 0 && !self.sampling).clicked() {
                     self.brush = 0;
                     self.sampling = false;
-                    self.fill = false;
+                }
+                if theme::icon_button(ui, theme::icon::ROTATE, false, t("tile_shapes.turn")).clicked() {
+                    self.brush = map.grid.turned(self.brush);
+                }
+                if theme::icon_button(ui, theme::icon::MIRROR, false, t("tile_shapes.mirror")).clicked() {
+                    self.brush = map.grid.mirrored(self.brush, false);
                 }
                 if self.sampling && ui.input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) {
                     self.sampling = false;
@@ -1434,7 +1595,6 @@ impl Canvas {
             self.palette_ui(ui);
         }
         let map = &mut self.board;
-        let tile = map.tile;
         let viewport = map.view_bounds(self.solo.then_some(selected));
         let full = viewport.size();
         let space = (ui.available_size() - Vec2::splat(4.0)).max(Vec2::splat(1.0));
@@ -1443,72 +1603,92 @@ impl Canvas {
             self.zoom = Some((self.zoom.unwrap_or(fit) * zoom_step).clamp(fit.min(0.1), 8.0));
         }
         let zoom = self.zoom.unwrap_or(fit);
-        let step = tile * zoom;
+        let step = at(map.grid.tile()) * zoom;
         let size = full * zoom;
         let mut current = None;
         let mut movement = None;
-        let filling = self.fill || ui.input(|i| i.modifiers.shift);
+        let tool = if ui.input(|i| i.modifiers.shift) { Tool::Fill } else { self.tool };
+        let mut block = None;
         egui::ScrollArea::both().id_salt("tile-board").auto_shrink([false, false]).show(ui, |ui| {
             let (bounds, response) = ui.allocate_exact_size(space.max(size), egui::Sense::click_and_drag());
             let origin = bounds.center() - viewport.center().to_vec2() * zoom;
-            let grid = |offset: Vec2| Rect::from_min_size(origin + offset * zoom, map.grid_size() * zoom);
-            let rect = grid(if self.objects.is_some() { Vec2::ZERO } else { map.layers[self.layer].offset });
+            let offset = if self.objects.is_some() { Vec2::ZERO } else { map.layers[self.layer].offset };
             let clip = ui.clip_rect().intersect(bounds);
-            let visible = |rect: Rect| {
-                let first = ((clip.min - rect.min) / step).floor();
-                let last = ((clip.max - rect.min) / step).ceil();
-                (first.y as usize..(last.y as usize).min(map.height), first.x as usize..(last.x as usize).min(map.width))
+            // The visible part of the map, seen from a layer.
+            let part = |offset: Vec2| {
+                let start = origin + offset * zoom;
+                Rect::from_min_max(((clip.min - start) / zoom).to_pos2(), ((clip.max - start) / zoom).to_pos2())
             };
-            let cell = |rect: Rect, x: usize, y: usize| Rect::from_min_size(rect.min + egui::vec2(x as f32, y as f32) * step, step);
-            ui.painter().rect_filled(grid(Vec2::ZERO), 0.0, Color32::from_rgb(28, 38, 53));
-            // Grid-aligned cells never overlap within a layer. Batch visible cells by atlas
-            // there, then submit that layer before drawing the next one (even for alpha).
+            let shape = |offset: Vec2, index: usize| -> Vec<Pos2> {
+                map.outline(index).into_iter().map(|p| origin + (offset + p) * zoom).collect()
+            };
+            let base = Color32::from_rgb(28, 38, 53);
+            if map.grid.layout() == TileLayout::Orthogonal {
+                ui.painter().rect_filled(
+                    Rect::from_min_size(origin + map.area().min.to_vec2() * zoom, map.area().size() * zoom),
+                    0.0,
+                    base,
+                );
+            } else {
+                for i in map.visible(part(Vec2::ZERO)) {
+                    ui.painter().add(egui::Shape::convex_polygon(shape(Vec2::ZERO, i), base, (1.0, base)));
+                }
+            }
             for (i, layer) in map.layers.iter().enumerate() {
                 if (self.solo && (self.objects.is_some() || i != self.layer)) || (!self.solo && layer.hidden()) {
                     continue;
                 }
-                let rect = grid(layer.offset);
-                let (rows, cols) = visible(rect);
                 let tint = if self.solo && layer.hidden() { Color32::WHITE } else { layer.tint };
-                let mut meshes = BTreeMap::new();
-                for y in rows {
-                    for x in cols.clone() {
-                        let gid = layer.cells[y * map.width + x];
-                        let Some(index) = map.atlases.index(gid) else { continue };
-                        let sheet = &self.sheets[index].image;
-                        // TextureHandle::size takes the texture-manager lock. Query once per batch, not per cell.
-                        let (mesh, pixels) =
-                            meshes.entry(index).or_insert_with(|| (egui::Mesh::with_texture(sheet.id()), sheet.size_vec2()));
-                        map.atlases.0[index].tile(mesh, *pixels, cell(rect, x, y), gid, tint);
-                    }
+                let start = origin + layer.offset * zoom;
+                // Pictures that stay in their cells can be batched by atlas in any order. Taller ones cover their
+                // neighbours, so a batch ends where the next tile comes from another image.
+                let apart = map.grid.layout() == TileLayout::Orthogonal
+                    && map.atlases.0.iter().all(|set| set.size() == map.grid.tile() && set.offset() == engine::Vec2::ZERO);
+                let mut meshes: Vec<(usize, egui::Mesh, Vec2)> = Vec::new();
+                for cell in map.visible(part(layer.offset)) {
+                    let gid = layer.cells[cell];
+                    let Some(index) = map.atlases.index(gid) else { continue };
+                    let from = if apart { 0 } else { meshes.len().saturating_sub(1) };
+                    let batch = match meshes[from..].iter().position(|m| m.0 == index) {
+                        Some(n) => from + n,
+                        None => {
+                            // TextureHandle::size takes the texture-manager lock. Query once per batch, not per cell.
+                            let sheet = &self.sheets[index].image;
+                            meshes.push((index, egui::Mesh::with_texture(sheet.id()), sheet.size_vec2()));
+                            meshes.len() - 1
+                        }
+                    };
+                    let (_, mesh, pixels) = &mut meshes[batch];
+                    let place = start + at(map.grid.origin(map.cell(cell))) * zoom;
+                    map.atlases.0[index].tile(mesh, *pixels, &map.grid, (place, zoom), gid, tint);
                 }
-                for (mesh, _) in meshes.into_values() {
+                for (_, mesh, _) in meshes {
                     ui.painter().add(mesh);
                 }
             }
-            let cell = |x, y| cell(rect, x, y);
-            let (rows, cols) = visible(rect);
             if step.min_elem() > 8.0 {
-                for y in rows {
-                    for x in cols.clone() {
-                        ui.painter().rect_stroke(cell(x, y), 0.0, (0.5, Color32::from_white_alpha(32)), egui::StrokeKind::Inside);
-                    }
+                let line = egui::Stroke::new(0.5, Color32::from_white_alpha(32));
+                for i in map.visible(part(offset)) {
+                    ui.painter().add(egui::Shape::closed_line(shape(offset, i), line));
                 }
             }
-            ui.painter().rect_stroke(rect, 0.0, (1.0, theme::TEXT_DIM), egui::StrokeKind::Outside);
+            if map.grid.layout() == TileLayout::Orthogonal {
+                let rect = Rect::from_min_size(origin + (offset + map.area().min.to_vec2()) * zoom, map.area().size() * zoom);
+                ui.painter().rect_stroke(rect, 0.0, (1.0, theme::TEXT_DIM), egui::StrokeKind::Outside);
+            }
             // Tiled objects are an authoring overlay, never a paint target. Draw the
             // active layer last and only let that layer own a primary-button drag.
             if !self.solo {
                 for (i, layer) in map.object_layers.iter().enumerate() {
                     if !layer.hidden() && self.objects.as_ref().is_none_or(|s| s.layer != i) {
-                        layer.draw(ui, layer.view(origin, zoom), None);
+                        layer.draw(ui, layer.view(origin, zoom, &map.grid), None);
                     }
                 }
             }
             if let Some(selection) = &mut self.objects {
                 let layer = &map.object_layers[selection.layer];
                 if self.solo || !layer.hidden() {
-                    let view = layer.view(origin, zoom);
+                    let view = layer.view(origin, zoom, &map.grid);
                     movement = selection.interact(ui, &response, layer, view);
                     layer.draw(ui, view, Some(selection));
                     if movement.is_some() {
@@ -1518,13 +1698,51 @@ impl Canvas {
                 return;
             }
             if let Some(p) = response.hover_pos().or_else(|| response.interact_pointer_pos())
-                && rect.contains(p)
                 && ui.clip_rect().contains(p)
+                && let Some(cell) = map.index(map.grid.cell_at(glam((p - origin) / zoom - offset)))
             {
-                let q = (p - rect.min) / step;
-                let (x, y) = ((q.x as usize).min(map.width - 1), (q.y as usize).min(map.height - 1));
-                self.cursor = Some((x, y));
-                ui.painter().rect_stroke(cell(x, y), 0.0, (1.5, theme::ACCENT), egui::StrokeKind::Inside);
+                self.cursor = Some(cell);
+                if ui.input(|i| i.focused) && !ui.ctx().egui_wants_keyboard_input() {
+                    let key = |key| ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, key));
+                    if key(egui::Key::Z) {
+                        self.brush = map.grid.turned(self.brush);
+                    }
+                    if key(egui::Key::X) {
+                        self.brush = map.grid.mirrored(self.brush, false);
+                    }
+                    if key(egui::Key::Y) {
+                        self.brush = map.grid.mirrored(self.brush, true);
+                    }
+                }
+                let covered: Vec<usize> = match self.corner {
+                    Some((corner, _)) => map.block(corner, cell).collect(),
+                    None => vec![cell],
+                };
+                let erasing = self.brush & ID == 0 || self.corner.is_some_and(|c| c.1);
+                // What a click would put there. Past a few hundred tiles the outline says enough.
+                if !self.sampling
+                    && !erasing
+                    && map.layers[self.layer].read_only().is_none()
+                    && covered.len() <= 1024
+                    && let Some(index) = map.atlases.index(self.brush)
+                {
+                    let sheet = &self.sheets[index].image;
+                    let mut mesh = egui::Mesh::with_texture(sheet.id());
+                    let mut order = covered.clone();
+                    order.sort_by_key(|&i| map.grid.depth(map.cell(i)));
+                    for i in order {
+                        let place = origin + (offset + at(map.grid.origin(map.cell(i)))) * zoom;
+                        let tint = Color32::from_white_alpha(170);
+                        map.atlases.0[index].tile(&mut mesh, sheet.size_vec2(), &map.grid, (place, zoom), self.brush, tint);
+                    }
+                    ui.painter().add(mesh);
+                }
+                let color = if erasing && !self.sampling { theme::WARN } else { theme::ACCENT };
+                let fill = if covered.len() > 1 { color.gamma_multiply(0.18) } else { Color32::TRANSPARENT };
+                for &i in &covered {
+                    ui.painter().add(egui::Shape::convex_polygon(shape(offset, i), fill, (1.5, color)));
+                }
+                let (x, y) = map.cell(cell);
                 let pointer =
                     |b| response.clicked_by(b) || (response.is_pointer_button_down_on() && ui.input(|i| i.pointer.button_down(b)));
                 let active = &map.layers[self.layer];
@@ -1532,9 +1750,12 @@ impl Canvas {
                     if let Some(reason) = active.read_only() {
                         ui.label(reason);
                     }
-                    let gid = active.cells[y * map.width + x] & ID;
+                    let gid = active.cells[cell] & ID;
                     ui.label(format!("{} ({x}, {y})  ·  GID {gid}", t("tiles.cell")));
-                    if let Some(code) = map.lookup(self.layer, x, y) {
+                    if active.spans[cell].is_empty() {
+                        ui.label(t("tile_shapes.no_chunk"));
+                    }
+                    if let Some(code) = map.lookup(self.layer, (x, y)) {
                         ui.code(format!("{code}  -- {}", map.atlases.script_id(gid)));
                         ui.weak(t("tiles.copy_lookup"));
                     } else {
@@ -1542,36 +1763,63 @@ impl Canvas {
                     }
                 });
                 if response.middle_clicked() && ui.input(|i| i.modifiers.command) {
-                    if let Some(code) = map.lookup(self.layer, x, y) {
+                    if let Some(code) = map.lookup(self.layer, (x, y)) {
                         ui.ctx().copy_text(code);
                     }
                 } else if (response.middle_clicked() || self.sampling && response.clicked()) && (self.solo || !active.hidden()) {
                     self.sampling = false;
                     // Eyedropper samples the orientation as well as the atlas cell.
-                    self.brush = active.cells[y * map.width + x];
+                    self.brush = active.cells[cell];
                     if let Some(index) = map.atlases.index(self.brush) {
                         self.palette = index;
                         self.reveal_brush = true;
                         ui.ctx().request_repaint();
                     }
                 } else if !self.sampling && active.read_only().is_none() {
-                    let erase = if filling { response.secondary_clicked() } else { pointer(egui::PointerButton::Secondary) };
-                    let paint = if filling { response.clicked() } else { pointer(egui::PointerButton::Primary) };
-                    if erase {
-                        current = Some(((x, y), 0));
-                    } else if paint {
-                        current = Some(((x, y), self.brush));
+                    use egui::PointerButton::{Primary, Secondary};
+                    if tool == Tool::Rect {
+                        let pressed = |b| response.is_pointer_button_down_on() && ui.input(|i| i.pointer.button_pressed(b));
+                        if pressed(Primary) || pressed(Secondary) {
+                            self.corner = Some((cell, !pressed(Primary)));
+                        } else if ui.input(|i| i.pointer.any_released())
+                            && let Some((corner, erase)) = self.corner.take()
+                        {
+                            block = Some((corner, cell, if erase { 0 } else { self.brush }));
+                        }
+                    } else {
+                        let filling = tool == Tool::Fill;
+                        let erase = if filling { response.secondary_clicked() } else { pointer(Secondary) };
+                        let paint = if filling { response.clicked() } else { pointer(Primary) };
+                        if erase {
+                            current = Some((cell, 0));
+                        } else if paint {
+                            current = Some((cell, self.brush));
+                        }
                     }
                 }
             }
+            if self.corner.is_some() && ui.input(|i| i.key_pressed(egui::Key::Escape) || !i.pointer.any_down()) {
+                self.corner = None;
+            }
         });
+        if let Some((a, b, brush)) = block {
+            let cells = map.block(a, b);
+            if map.put(self.layer, cells, brush) {
+                map.write_text(text);
+                ui.ctx().request_repaint();
+            }
+            map.finish();
+        }
         if movement.is_some_and(|m| map.move_object(m)) {
             map.write_text(text);
             ui.ctx().request_repaint();
         }
         if let Some((point, brush)) = current {
-            let changed =
-                if filling { map.fill(self.layer, point, brush) } else { map.paint(self.layer, self.last.unwrap_or(point), point, brush) };
+            let changed = if tool == Tool::Fill {
+                map.fill(self.layer, point, brush)
+            } else {
+                map.paint(self.layer, self.last.unwrap_or(point), point, brush)
+            };
             if changed {
                 map.write_text(text);
                 ui.ctx().request_repaint();

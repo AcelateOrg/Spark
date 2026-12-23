@@ -200,6 +200,8 @@ pub struct Object {
     pub sequence: Option<crate::sequence::Sequence>,
     /// What it plays: the `sound` component.
     pub sound: Option<crate::audio::SoundEmitter>,
+    /// A level of pieces on a grid: the `blocks` component.
+    pub blocks: Option<crate::blocks::Blocks>,
     /// Authored navigation obstacle component.
     pub nav_obstacle: Option<NavObstacle>,
     /// Script attached to the object (`None` = none). Changed through [`Scene::set_script`] (or set before
@@ -261,8 +263,14 @@ impl Object {
             && self.nav_agent.is_none()
             && self.sequence.is_none()
             && self.sound.is_none()
+            && self.blocks.is_none()
             && self.nav_obstacle.is_none()
             && self.script.is_none()
+    }
+
+    /// A mesh a tool shows for a while: it is not found, not picked and not saved.
+    pub fn helper(parent: ObjectId, mesh: MeshId, material: Material) -> Self {
+        Self { transient: true, parent: Some(parent), mesh: Some(mesh), material, ..Self::empty() }
     }
 
     /// Empty object (a group / pivot).
@@ -295,6 +303,7 @@ impl Object {
             nav_agent: None,
             sequence: None,
             sound: None,
+            blocks: None,
             nav_obstacle: None,
             script: None,
             camera: None,
@@ -704,9 +713,14 @@ struct Slot {
 
 impl Slot {
     fn has_runtime_component(&self) -> bool {
-        self.object
-            .as_ref()
-            .is_some_and(|o| o.emitter.is_some() || o.trail.is_some() || o.animator.is_some() || o.sequence.is_some() || o.sound.is_some())
+        self.object.as_ref().is_some_and(|o| {
+            o.emitter.is_some()
+                || o.trail.is_some()
+                || o.animator.is_some()
+                || o.sequence.is_some()
+                || o.sound.is_some()
+                || o.blocks.is_some()
+        })
     }
 
     fn track_body_edit(&mut self, index: u32, candidates: &mut Vec<u32>, bodies: &mut BodySlots) {

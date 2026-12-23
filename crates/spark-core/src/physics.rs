@@ -1533,6 +1533,7 @@ fn layer_pair(a: &str, b: &str) -> (String, String) {
 
 /// Lets queries see what was spawned, moved or destroyed since the last step.
 pub fn sync(world: &mut World) -> Result<(), String> {
+    crate::blocks::build::sync(world);
     // Nothing moved, spawned, died or was reconfigured since the last sync: the backend already matches the scene.
     // In the past the scene is not where the bodies are, and must not move them.
     if world.physics.rewound || world.physics.synced_at == Some(world.scene.revision()) {
@@ -1569,6 +1570,7 @@ pub fn step(world: &mut World, dt: f32) -> Result<(), String> {
     // Waves and buoyancy read one clock; it advances with the fixed steps, so a replay gives the same surface.
     let dt = if dt.is_finite() { dt.max(0.0) } else { 0.0 };
     world.physics.water_time += dt;
+    crate::blocks::build::sync(world);
     let Some(mut backend) = world.physics.backend.take() else {
         crate::destruction::step(world, dt);
         return Ok(());

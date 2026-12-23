@@ -269,7 +269,7 @@ pub(crate) fn ensure_pipeline(device: &wgpu::Device, layout: &wgpu::PipelineLayo
             step_mode: wgpu::VertexStepMode::Vertex,
             attributes: &VERTEX_ATTRIBUTES,
         }),
-        fabric.then(|| wgpu::VertexBufferLayout {
+        fabric.then_some(wgpu::VertexBufferLayout {
             array_stride: size_of::<[f32; 4]>() as u64,
             step_mode: wgpu::VertexStepMode::Vertex,
             attributes: const { &wgpu::vertex_attr_array![5 => Float32x4] },

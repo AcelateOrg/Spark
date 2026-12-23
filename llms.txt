@@ -56,6 +56,7 @@
 
 ## For AI agents
 
+- [Debugging](docs/DEBUGGING.md) shows breakpoints, stepping and values, in Spark Editor and through `spark debug`.
 - [MCP server](docs/MCP.md) lists every `spark mcp` tool, its arguments and the build, check and diagnose loop.
 - [Pitfalls](docs/PITFALLS.md) names the mistakes agents make most in this engine and the fix for each.
 

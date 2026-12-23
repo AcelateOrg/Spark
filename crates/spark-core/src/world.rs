@@ -182,6 +182,8 @@ pub struct World {
     pub waters: crate::water::Surfaces,
     /// What `water` and `foliage` components made (see [`crate::scenery`]).
     pub scenery: crate::scenery::Scenery,
+    /// What `blocks` components made (see [`crate::blocks`]).
+    pub blocks: crate::blocks::BlockWorld,
     /// Clouds of local fog (see [`crate::zones`]).
     pub fog_zones: crate::zones::Zones<crate::zones::FogZone>,
     /// Box-shaped scene captures reflected on the surfaces inside them (see [`crate::reflection_probe`]).
@@ -657,6 +659,7 @@ impl World {
         self.instances.clear();
         self.waters.clear();
         self.scenery.clear();
+        self.blocks.clear();
         self.reflection_probes.clear();
         self.destruction.clear();
         self.terrains.clear();

@@ -374,6 +374,7 @@ impl SceneDocument {
         let mut doc = Self::empty(root, path, file.kind);
         doc.name = file.name.clone();
         doc.comment = file.comment.clone();
+        doc.world.blocks.prefabs = Some(spark_scene::piece_prefab);
         let mut loader = FsLoader::new(root, true);
         match file.kind {
             FileKind::Scene => {
@@ -444,6 +445,9 @@ impl SceneDocument {
     }
 
     pub fn refresh_render_assets(&mut self, changes: &HashSet<PathBuf>) -> Vec<String> {
+        if changes.iter().any(|p| p.extension().is_some_and(|e| e == engine::blocks::palette::EXTENSION || e == "prefab")) {
+            engine::blocks::build::reload(&mut self.world);
+        }
         let (meshes, errors) = self.world.assets.refresh_document_files(changes);
         if !meshes.is_empty() {
             let affected: Vec<_> =

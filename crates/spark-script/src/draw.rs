@@ -419,6 +419,10 @@ fn body_occluders(w: &World) -> Vec<[Vec2; 2]> {
         for (shape, offset, angle) in shapes {
             let at = |local: Vec2| position + turn.rotate(offset + Vec2::from_angle(angle).rotate(local));
             match shape {
+                spark_core::Shape2d::Polygon { points } => {
+                    let corners: Vec<Vec2> = points.points().iter().map(|&p| at(p)).collect();
+                    out.extend((0..corners.len()).map(|i| [corners[i], corners[(i + 1) % corners.len()]]));
+                }
                 spark_core::Shape2d::Box { size } => {
                     let half = size * 0.5;
                     let corners = [at(-half), at(Vec2::new(half.x, -half.y)), at(half), at(Vec2::new(-half.x, half.y))];

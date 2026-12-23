@@ -84,6 +84,7 @@ fn sheet(dialog: &Dialog, project: &str, root: &Path, scene: &str) -> Sheet {
         Dialog::ReplaceScript { .. } => Sheet::new(icon::SCRIPT, t("dialog.replace_script"), 480.0).warning().context(scene),
         Dialog::DeleteMany { .. } => Sheet::new(icon::TRASH, t("dialog.delete"), 480.0).warning().context(project),
         Dialog::ImportAssets(_) => Sheet::new(icon::FOLDER_OPEN, t("intake.title"), 584.0).context(project),
+        Dialog::NewMap(form) => Sheet::new(icon::GRID, t("tile_shapes.title"), 560.0).context(folder(form.dir())),
         Dialog::NewFile { dir, .. } => Sheet::new(icon::FILE_PLUS, t("dialog.new_file"), 448.0).context(folder(dir)),
         Dialog::NewFolder { dir, .. } => Sheet::new(icon::FOLDER_PLUS, t("dialog.new_folder"), 448.0).context(folder(dir)),
         Dialog::NewScene { dir, .. } => Sheet::new(icon::SCENE, t("scene.new"), 448.0).context(folder(dir)),
@@ -167,6 +168,16 @@ impl Workspace {
                     let buttons = Actions::new(t("extensions.enable")).discard(t("extensions.not_now"));
                     let no = || Action::TrustExtensions(false);
                     close = decide(ui, &text, buttons, actions, || Action::TrustExtensions(true), no);
+                }
+                Dialog::NewMap(form) => {
+                    if let Some(made) = form.ui(ui, &self.project.root) {
+                        if let Some(path) = made {
+                            self.explorer.invalidate();
+                            self.explorer.locate(&path);
+                            actions.push(Action::OpenFile(path));
+                        }
+                        close = true;
+                    }
                 }
                 Dialog::ExportPlan(preview) => {
                     close = preview.ui(ui, &self.clock, &self.project.root, actions);

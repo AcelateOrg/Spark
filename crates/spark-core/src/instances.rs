@@ -272,7 +272,8 @@ impl InstanceSet {
         (a.1..=b.1).flat_map(move |z| (a.0..=b.0).map(move |x| (x, z)))
     }
 
-    fn put(&mut self, key: Key, items: Vec<PackedInstance>, uid: u64) {
+    fn put(&mut self, key: Key, items: impl Into<Arc<Vec<PackedInstance>>>, uid: u64) {
+        let items = items.into();
         let old = self.cells.get(&key).map_or(0, |c| c.items.len());
         self.count = self.count + items.len() - old;
         self.resized = true;
@@ -282,7 +283,7 @@ impl InstanceSet {
         }
         let bounds = Aabb::from_points(items.iter().map(|i| Vec3::from_array(i.position)));
         let max_scale = items.iter().map(|i| i.scale).fold(0.0, f32::max);
-        self.cells.insert(key, Cell { uid, bounds, max_scale, items: Arc::new(items) });
+        self.cells.insert(key, Cell { uid, bounds, max_scale, items });
     }
 }
 
@@ -358,6 +359,15 @@ impl Instances {
         set.bounds()
     }
 
+    /// Puts other copies into one cell of a set that somebody else sorts into cells.
+    pub(crate) fn set_cell(&mut self, id: ObjectId, key: Key, items: Arc<Vec<PackedInstance>>) {
+        let uid = self.uid();
+        let Some(set) = self.sets.get_mut(&id) else { return };
+        if !items.is_empty() || set.cells.contains_key(&key) {
+            set.put(key, items, uid);
+        }
+    }
+
     /// Takes the copies within `radius` of a point away, relative to the object. In a growing set nothing grows there
     /// again. Returns how many are gone now.
     pub fn remove(&mut self, id: ObjectId, at: Vec3, radius: f32) -> usize {
@@ -373,7 +383,7 @@ impl Instances {
             let inside = |i: &PackedInstance| Vec2::new(i.position[0], i.position[2]).distance(center) <= radius;
             let hit = cell.items.iter().filter(|i| inside(i)).count();
             if hit > 0 {
-                let left = cell.items.iter().filter(|i| !inside(i)).copied().collect();
+                let left: Vec<PackedInstance> = cell.items.iter().filter(|i| !inside(i)).copied().collect();
                 uid += 1;
                 set.put(key, left, uid);
                 gone += hit;

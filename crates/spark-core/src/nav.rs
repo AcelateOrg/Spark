@@ -32,6 +32,7 @@ pub fn bake(world: &mut World, spec: &NavSpec) -> Result<NavGrid, String> {
 /// Bakes tiles of `grid` on every core. The physics world has to be in step with the scene.
 fn bake_tiles(world: &World, grid: &NavGrid, spec: &NavSpec, tiles: &[usize]) -> Vec<(usize, Tile)> {
     let (physics, sets, scene, terrains) = (&world.physics, &world.instances, &world.scene, &world.terrains);
+    let blocks = &world.blocks;
     crate::tasks::map(tiles, 1, |&t| {
         let ([x0, z0], [x1, z1]) = grid.tile_rect(t);
         // Trunks of far plants have no bodies yet, but nobody should plan a way through them.
@@ -43,7 +44,8 @@ fn bake_tiles(world: &World, grid: &NavGrid, spec: &NavSpec, tiles: &[usize]) ->
             spec,
             t,
             |origin, max_dist| {
-                physics.raycast_with(origin, Vec3::NEG_Y, max_dist, &spec.query).map(|hit| (hit.point, hit.normal, hit.distance))
+                let hit = physics.raycast_with(origin, Vec3::NEG_Y, max_dist, &spec.query)?;
+                crate::blocks::build::walkable(blocks, scene, hit.object, hit.point).then_some((hit.point, hit.normal, hit.distance))
             },
             |radius, height, at| {
                 trunks.iter().all(|&(p, r, h)| {

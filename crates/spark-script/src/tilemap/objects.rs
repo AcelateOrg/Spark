@@ -5,6 +5,7 @@ use super::{Json, LayerMeta, Tiles, number};
 use crate::convert::*;
 use mlua::{Lua, Table, Value};
 use spark_core::Vec2;
+use spark_core::tilegrid::TileGrid;
 
 #[derive(Clone, Debug, PartialEq)]
 pub(super) struct ObjectLayer {
@@ -19,6 +20,8 @@ struct MapObject {
     class: String,
     position: Vec2,
     size: Vec2,
+    /// Corners of a rectangle, clockwise from its first one: a diamond on an isometric map.
+    corners: Vec<Vec2>,
     visible: bool,
     properties: Vec<(String, Json)>,
 }
@@ -26,7 +29,7 @@ struct MapObject {
 impl MapObject {
     // Older versions ignored all objects. Unsupported entries must neither break
     // old levels nor silently turn their bounding boxes into gameplay triggers.
-    fn read(value: &Json, meta: LayerMeta) -> Option<Self> {
+    fn read(value: &Json, meta: LayerMeta, grid: &TileGrid) -> Option<Self> {
         let flag = |key: &str, default| value.get(key).map_or(Some(default), Json::as_bool);
         if ["gid", "polygon", "polyline", "text", "template", "shape"].iter().any(|&k| value.get(k).is_some())
             || flag("ellipse", false)?
@@ -35,9 +38,14 @@ impl MapObject {
             return None;
         }
         let point = flag("point", false)?;
-        let position = meta.offset + Vec2::new(value.get("x")?.as_f64()? as f32, value.get("y")?.as_f64()? as f32);
+        let at = Vec2::new(value.get("x")?.as_f64()? as f32, value.get("y")?.as_f64()? as f32);
         let size = Vec2::new(number(value, "width", 0.0).ok()?, number(value, "height", 0.0).ok()?);
-        if !position.is_finite() || (point && size != Vec2::ZERO) || (!point && size.min_element() <= 0.0) {
+        // The offset of a layer is in pixels of the picture, the place of an object along the axes of the tiles.
+        let place = |p: Vec2| meta.offset + grid.project(at + p);
+        let corners = if point { Vec::new() } else { [Vec2::ZERO, size.with_y(0.0), size, size.with_x(0.0)].map(place).to_vec() };
+        let position = corners.iter().copied().reduce(Vec2::min).unwrap_or_else(|| place(Vec2::ZERO));
+        let end = corners.iter().copied().reduce(Vec2::max).unwrap_or(position);
+        if !position.is_finite() || !end.is_finite() || (point && size != Vec2::ZERO) || (!point && size.min_element() <= 0.0) {
             return None;
         }
         let name = |key: &str| value.get(key).and_then(Json::as_str).unwrap_or_default();
@@ -54,7 +62,8 @@ impl MapObject {
             name: name("name").to_owned(),
             class: class.to_owned(),
             position,
-            size,
+            size: if corners.is_empty() || grid.project(size) == size { size } else { end - position },
+            corners,
             visible: meta.visible && meta.opacity > 0.0 && meta.tint.a > 0.0 && flag("visible", true)?,
             properties,
         })
@@ -62,8 +71,9 @@ impl MapObject {
 }
 
 impl ObjectLayer {
-    pub(super) fn read(layer: &Json, name: String, meta: LayerMeta) -> Self {
-        let items = layer.get("objects").and_then(Json::as_array).into_iter().flatten().filter_map(|v| MapObject::read(v, meta)).collect();
+    pub(super) fn read(layer: &Json, name: String, meta: LayerMeta, grid: &TileGrid) -> Self {
+        let items =
+            layer.get("objects").and_then(Json::as_array).into_iter().flatten().filter_map(|v| MapObject::read(v, meta, grid)).collect();
         Self { name, items }
     }
 
@@ -121,14 +131,24 @@ const PROPERTY_DEPTH: usize = 16;
 struct Query<'a> {
     lua: &'a Lua,
     what: &'static str,
-    origin: Vec2,
-    scale: f32,
+    place: Placement,
     remaining: usize,
 }
 
-impl<'a> Query<'a> {
-    fn new(lua: &'a Lua, what: &'static str, opts: Option<Table>) -> LuaResult<Self> {
-        let mut query = Self { lua, what, origin: Vec2::ZERO, scale: 1.0, remaining: QUERY_LIMIT };
+/// Where the map is drawn: `{ origin = {x, y}, scale = 1 }`, as given to `draw.tilemap`.
+#[derive(Clone, Copy)]
+pub(super) struct Placement {
+    origin: Vec2,
+    scale: f32,
+}
+
+impl Placement {
+    pub(super) fn apply(self, p: Vec2) -> Vec2 {
+        self.origin + p * self.scale
+    }
+
+    pub(super) fn read(what: &str, opts: Option<Table>) -> LuaResult<Self> {
+        let mut query = Self { origin: Vec2::ZERO, scale: 1.0 };
         if let Some(opts) = opts {
             check_table_keys(&opts, what, &["origin", "scale"])?;
             if let Some(value) = opts.raw_get::<Option<Value>>("origin")? {
@@ -156,6 +176,12 @@ impl<'a> Query<'a> {
         }
         Ok(query)
     }
+}
+
+impl<'a> Query<'a> {
+    fn new(lua: &'a Lua, what: &'static str, opts: Option<Table>) -> LuaResult<Self> {
+        Ok(Self { lua, what, place: Placement::read(what, opts)?, remaining: QUERY_LIMIT })
+    }
 
     fn charge(&mut self) -> LuaResult<()> {
         self.remaining = self.remaining.checked_sub(1).ok_or_else(|| {
@@ -167,13 +193,13 @@ impl<'a> Query<'a> {
     fn snapshot(&mut self, layer: &str, item: &MapObject) -> LuaResult<Table> {
         self.charge()?;
         let point = item.size == Vec2::ZERO;
-        let pos = self.origin + item.position * self.scale;
-        let size = item.size * self.scale;
+        let pos = self.place.apply(item.position);
+        let size = item.size * self.place.scale;
         let end = pos + size;
         if !pos.is_finite() || !end.is_finite() || (!point && !end.cmpgt(pos).all()) {
             return Err(rt(format!("{}: '{}' in '{layer}' cannot be represented at this origin and scale", self.what, item.name)));
         }
-        let out = self.lua.create_table_with_capacity(0, 11)?;
+        let out = self.lua.create_table_with_capacity(0, 12)?;
         out.raw_set("id", item.id)?;
         out.raw_set("layer", layer)?;
         out.raw_set("name", item.name.as_str())?;
@@ -183,6 +209,10 @@ impl<'a> Query<'a> {
         out.raw_set("y", pos.y)?;
         out.raw_set("width", size.x)?;
         out.raw_set("height", size.y)?;
+        if !point {
+            let corners = item.corners.iter().flat_map(|&p| self.place.apply(p).to_array());
+            out.raw_set("points", self.lua.create_sequence_from(corners)?)?;
+        }
         out.raw_set("visible", item.visible)?;
         let properties = self.lua.create_table()?;
         for (name, value) in &item.properties {

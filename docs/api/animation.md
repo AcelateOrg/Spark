@@ -17,15 +17,23 @@ local hand = assert(hero:find("hand.R"), "missing hand.R on this rig")
 spawn(Mesh.cube(0.1), "cyan", { parent = hand })   -- a marker follows the hand bone
 ```
 
-- Formats: `.glb` (recommended), `.gltf` (+ .bin / images next to it) and **`.fbx`** (binary or ASCII 7.x; see [FBX](fbx.md)). Export from Blender: File > Export > glTF 2.0,
+- Formats: `.glb` (recommended), `.gltf` (+ .bin / images next to it), **`.fbx`** (binary or ASCII 7.x; see [FBX](fbx.md)) and **`.blend`** (see below). Export from Blender: File > Export > glTF 2.0,
   "+Y up", forward = -Z for Spark (models face -Z like every Spark object; `obj:look_at` turns -Z to the target).
-- Supported: meshes (triangles), node hierarchy, base color factor + texture, normal map, emissive factor + texture,
+- Supported: meshes (triangles, strips and fans), node hierarchy, base color factor + texture, normal map, emissive factor + texture,
   metallic / roughness factors + texture and occlusion (packed into one ORM map; used when `pbr = true`),
-  alpha mask with its cutoff, `KHR_materials_unlit`,
-  skins (up to 4 bones per vertex, CPU or GPU skinning), morph targets and animations of translation / rotation / scale / morph
+  alpha mask with its cutoff, `KHR_materials_unlit`, `KHR_materials_emissive_strength`, `KHR_materials_anisotropy` (factors),
+  `KHR_mesh_quantization`, sparse accessors, `EXT_texture_webp`,
+  skins (the 4 strongest bones of every vertex, also from `JOINTS_1`; CPU or GPU skinning), morph targets and animations of translation / rotation / scale / morph
   weights (step, linear, cubic). Vertex colors (`COLOR_0`, linear RGB or RGBA) multiply the base color factor and texture;
   RGB defaults to full alpha, and a missing color to white. Masked and blended materials use the interpolated alpha.
-  Not (yet): secondary UV sets for ordinary maps, or cameras / lights in the file. See the fabric exception below.
+  A file with several scenes gives its default one. A node with a negative scale shows its front like any other.
+- Each map of a glTF material (base color, normal, metallic / roughness, occlusion, emissive) reads the UV set its
+  `texCoord` names, with its own `KHR_texture_transform` (offset, rotation, scale). The coordinates of the base color
+  become the mesh's UVs. A map that reads another set adds a second UV set to the mesh, 8 bytes per vertex; models without
+  one pay nothing. A material can use two different sets besides the fabric maps; a third falls back to the base color's
+  with a warning. A script that replaces a map keeps these coordinates. Shaders: `f.uv2`, `spark_map_uv` ([shaders](../SPARK_SHADERS.md)).
+- Not read, with a warning where it matters: points and lines, lights and cameras in the file, clamped or mirrored textures
+  outside 0..1 (they repeat). Files that require Draco, meshopt or Basis Universal compression are refused with a hint.
 - Plain models keep classic shading until you set `obj.pbr = true`. A nonzero `KHR_materials_clearcoat` or
   `KHR_materials_transmission` factor enables PBR on that part automatically. Coat roughness is independent of
   base roughness; glass preserves the glTF base roughness (default 1), including with `KHR_materials_ior` and
@@ -36,13 +44,22 @@ spawn(Mesh.cube(0.1), "cyan", { parent = hand })   -- a marker follows the hand 
   `texCoord` overrides the outer index. Rigid and skinned glTF/GLB primitives can supply separate dense
   or sparse `TEXCOORD_n` accessors in a GLB binary chunk, base64 data URI or external buffer.
   Keep external files beside or below the model in the same asset layer (loose files or pack);
-  loose paths must not use links. These two coordinates travel with the mesh; the
-  base, normal, ORM and emissive maps still use UV0. A custom shader retains its own textures and UV0.
+  loose paths must not use links. These two coordinates travel with the mesh, apart from those of the other maps.
+  A custom shader retains its own textures.
   Affected primitives stay at full detail rather than using a generated LOD with different vertex order.
-  Skinning preserves these UVs on both CPU and GPU. Morph targets still require UV0. An unsupported
+  Skinning and morph targets preserve these UVs on both CPU and GPU. An unsupported
   optional transform falls back to the outer mapping with a warning; required unsupported mappings are
   rejected on both direct and cached imports. Press F for separate and packed maps in the example.
   In the offline check kit’s `tests/fixtures/games/graphics/fabric-lab`, press Space to compare imported sheen with a matte surface.
+- **`.blend`**: `Model.load("models/tree.blend")`, `spawn`, scenes, the editor and `spark check` take a Blender file like a
+  `.glb` one. An installed Blender exports it in the background (animations, modifiers applied, custom properties); the
+  result stays in `spark-import/` until the file or the Blender version changes, so only the first load waits. After changing
+  a texture outside the `.blend` file, save the file again. Blender is found through the environment variable
+  `SPARK_BLENDER`, the editor's settings, `PATH` and the usual install folders, newest version first; without one a model
+  exported earlier still loads, and any other gives an error. Scripts inside the file never run. An export may take
+  300 seconds (`SPARK_BLENDER_TIMEOUT` sets another limit). A mesh with shape keys keeps them and leaves its modifiers out.
+  An exported game contains the converted model in place of the `.blend` file and never needs Blender. Files that no script
+  or scene names and that were never loaded are left out of it.
 - `Model.load(path)` -> Model (cached by path). `model.name`, `model.animations` (list of clip names), `model.size`
   (bind-pose size vector), `model:duration(name)`. `model:free()` drops it with its meshes and textures when a level is left (an
   error while objects of the scene use it); nothing loaded from files goes away on its own before `restart()`.
@@ -364,6 +381,7 @@ Model.load(path: string) -> Model
 Model.load_async(path: string) -> Loading
 ```
 
+- `load`: a .glb, .gltf, .fbx or .blend file (the last needs an installed Blender the first time)
 - `load_async`: reads the file on a worker thread and builds the model on the frame thread, one model per frame
 
 ### `Model` (class)

@@ -160,7 +160,7 @@ export type BodySpec = {
 
 export type ColliderPart2d = {
     -- Default "box".
-    shape: ("box" | "circle" | "capsule")?,
+    shape: ("box" | "circle" | "capsule" | "polygon")?,
     -- Full width and height.
     -- At least 0.0001. Default vec3(1, 1, 0).
     -- Used by "box".
@@ -172,6 +172,9 @@ export type ColliderPart2d = {
     -- At least 0.0001. Default 2.
     -- Used by "capsule".
     height: number?,
+    -- Three to eight corners in any order, relative to the center of the body.
+    -- Used by "polygon".
+    points: { vector }?,
     -- Offset in the body's rigid frame.
     -- Default vec3(0, 0, 0).
     position: vector?,
@@ -185,7 +188,7 @@ export type Body2dSpec = {
     type: BodyType?,
     -- Shape used when no compound collider parts are present.
     -- Default "box".
-    shape: ("box" | "circle" | "capsule")?,
+    shape: ("box" | "circle" | "capsule" | "polygon")?,
     -- Full width and height.
     -- At least 0.0001. Default vec3(1, 1, 0).
     -- Used by "box".
@@ -197,6 +200,9 @@ export type Body2dSpec = {
     -- At least 0.0001. Default 2.
     -- Used by "capsule".
     height: number?,
+    -- Three to eight corners in any order, relative to the center of the body.
+    -- Used by "polygon".
+    points: { vector }?,
     -- If nonempty, replaces `shape`. Parts share the body's sensor, mass, layer and material.
     colliders: { ColliderPart2d }?,
     -- Total mass in kg, or density 1 across the collider if absent.
@@ -486,7 +492,7 @@ export type CollisionInfo = { speed: number, sensor: boolean }
 export type QueryOptions = { ignore: Object?, layers: (string | { string })?, sensors: boolean?, one_way: boolean? }
 export type ShapeQueryOptions = { ignore: Object?, layers: (string | { string })?, sensors: boolean?, one_way: boolean?, rotation: vector? }
 export type ShapeQueryOptions2d = { ignore: Object?, layers: (string | { string })?, sensors: boolean?, rotation: number? }
-export type QueryShape2d = number | vector | { shape: ("box" | "circle" | "capsule")?, size: vector?, radius: number?, height: number? }
+export type QueryShape2d = number | vector | { shape: ("box" | "circle" | "capsule" | "polygon")?, size: vector?, radius: number?, height: number?, points: { vector | { number } }? }
 -- A sphere radius, a box size or a shape with its keys.
 export type QueryShape = number | vector | { shape: string, size: vector?, radius: number?, height: number? }
 -- One axis of a joint: held, free, between two limits, or driven. `x`, `y`, `z` are in metres, `rx`, `ry`, `rz` in radians.
@@ -861,6 +867,31 @@ export type SoundSpec = {
     -- spoken: played in the language of the game (see locale.asset), with the `.srt` or `.vtt` file next to it as subtitles
     voice: boolean?,
 }
+-- The `blocks` component of an object: a level of pieces that stand in the cells of a grid.
+export type BlocksSpec = {
+    -- the `.blocks` file with the pieces
+    palette: string,
+    -- size of a cell in metres (default: what the palette says, else 1)
+    cell: vector?,
+    -- default true
+    shadows: boolean?,
+    -- pieces farther than this are not drawn (default 1000)
+    distance: number?,
+    -- collision layer
+    layer: string?,
+}
+-- A filled cell. `turn` is one of the 24 ways a piece can stand, 0 to 23.
+export type BlockCell = { cell: vector, piece: string, turn: number }
+export type BlockHit = {
+    -- absent when the ray met the empty floor
+    cell: vector?, piece: string?, turn: number?,
+    -- the cell where a new piece goes: the neighbour on the side the ray came from
+    place: vector,
+    -- direction from `cell` to `place`
+    face: vector,
+    -- in the world
+    point: vector, normal: vector, distance: number,
+}
 -- The `sound` component of an object. With the name of a sound from `sound.define` only `volume` and `pitch` count, on
 -- top of what the named sound says.
 export type SoundEmitterSpec = {
@@ -1210,10 +1241,13 @@ export type TileObject = {
     -- Tiled class, falling back to the legacy type and then the empty string.
     type: string,
     shape: "point" | "rectangle",
-    -- Point position or rectangle's top-left corner in pixels, Y down.
+    -- Point position or top-left corner in pixels, Y down. On an isometric map a rectangle is a diamond, and this is the
+    -- corner of the box around it.
     x: number, y: number,
     -- Scaled full extents; both zero for a point.
     width: number, height: number,
+    -- The four corners of a rectangle as x1, y1, x2, y2, ... for `draw.polygon`. Nil for a point.
+    points: { number }?,
     -- Includes inherited visibility, opacity and tint alpha. Hidden objects are still queryable.
     visible: boolean,
     -- Custom JSON values by name. File paths and object IDs are data, not resolved references.
@@ -1227,11 +1261,44 @@ export type TileObjectOptions = {
     scale: number?,
 }
 
+-- One-based column and row of a cell.
+export type TileCell = { column: number, row: number }
+-- A cell of `map:reachable` with what it costs to get there.
+export type TileReach = { column: number, row: number, cost: number }
+
+export type TileWalkOptions = {
+    -- Layer whose tiles `blocked` and `cost` name. Default the first one.
+    layer: string?,
+    -- Tile IDs nobody can enter, besides the solid ones.
+    blocked: { number }?,
+    -- Solid cells stop the walk. Default true.
+    solid: boolean?,
+    -- Cost of a step onto a tile, by its ID. Default 1.
+    cost: { [number]: number }?,
+    -- Also step over the corners of squares and diamonds, for 1.41 of the cost, but not past the corner of a wall.
+    diagonal: boolean?,
+    -- Give up on paths that cost more.
+    max_cost: number?,
+    -- Give up after looking at so many cells. Default 200000.
+    max_cells: number?,
+}
+
 declare extern type Tilemap with
     columns: number
     rows: number
+    -- Size of the whole map in pixels.
     width: number
     height: number
+    -- Size of the box around one cell.
+    tile_width: number
+    tile_height: number
+    orientation: "orthogonal" | "isometric" | "staggered" | "hexagonal"
+    -- Which way every second line is moved: "y" moves rows, "x" moves columns. Nil on square and isometric maps.
+    stagger_axis: ("x" | "y")?
+    -- Whether the odd or the even lines are moved, counted from 0 as Tiled does.
+    stagger_index: ("odd" | "even")?
+    -- Length of the straight side of a hexagon, 0 on other maps.
+    side_length: number
     -- Tile layers only. Object layers have their own index and never change map:get's default layer.
     layers: { string }
     -- Full Tiled object-layer paths in source order. Empty on Tilemap.new.
@@ -1243,12 +1310,36 @@ declare extern type Tilemap with
     -- One-based column and row. A Tiled layer with spark.markers=true remains readable by name.
     function get(self, column: number, row: number, layer: string?): number
     function set(self, column: number, row: number, tile: number, layer: string?): ()
+    -- The cell at a point of the map in pixels.
     function cell(self, x: number, y: number): (number, number)
+    -- The middle of a cell, in map pixels or where `opts` place the map.
+    function cell_center(self, column: number, row: number, opts: TileObjectOptions?): (number, number)
+    -- The outline of a cell as x1, y1, x2, y2, ... clockwise, for `draw.polygon`.
+    function cell_corners(self, column: number, row: number, opts: TileObjectOptions?): { number }
+    -- Cells that share a side: 4, or 6 on a hexagonal map, clockwise from the top. `diagonal` adds the 4 at the corners.
+    -- Cells outside a finite map are left out.
+    function neighbors(self, column: number, row: number, opts: { diagonal: boolean? }?): { TileCell }
+    -- Steps between two cells on an empty map.
+    function distance(self, column: number, row: number, to_column: number, to_row: number, opts: { diagonal: boolean? }?): number
+    -- The cells of a straight line, both ends included.
+    function line(self, column: number, row: number, to_column: number, to_row: number): { TileCell }
+    -- The cells within so many steps, the middle included. At most 500 steps.
+    function range(self, column: number, row: number, steps: number, opts: { diagonal: boolean? }?): { TileCell }
+    -- The cells of a layer with this tile, or with one of these tiles.
+    function find(self, tile: number | { number }, layer: string?): { TileCell }
+    -- The cheapest way around walls, both ends included, and its cost. Nil when there is none.
+    function path(self, column: number, row: number, to_column: number, to_row: number, opts: TileWalkOptions?): ({ TileCell }?, number?)
+    -- Where a unit can go for a cost, nearest first. The first cell is its own, with cost 0.
+    function reachable(self, column: number, row: number, cost: number, opts: TileWalkOptions?): { TileReach }
+    -- Shows `frames` one after another wherever `tile` is drawn. `seconds` is one time for all of them or a list. Nil frames
+    -- stop it. Animations made in Tiled play without this.
+    function animate(self, tile: number, frames: { number }?, seconds: (number | { number })?): ()
     function solid(self, column: number, row: number): boolean
     function set_solid(self, tile: number, on: boolean): ()
-    -- Replace the object's static XY body with merged solid cells. Marker layers require an explicit layer. Returns the number of rectangles.
+    -- Replace the object's static XY body with merged solid cells. Marker layers require an explicit layer. Returns the number of shapes.
     function collide2d(self, object: Object, opts: { scale: number?, layer: string?, collision_layer: string?, sensor: boolean?, friction: number? }?): number
-    -- Update this cell and its eight neighbours. `variants[mask]` selects a tile; mask bits are N, E, S, W, NE, SE, SW, NW.
+    -- Update this cell and those around it. `variants[mask]` selects a tile; mask bits are N, E, S, W, NE, SE, SW, NW.
+    -- North of an isometric or staggered cell is its upper right side. Hexagons have 6 bits, clockwise from the top.
     function autotile(self, column: number, row: number, connected: { number }, variants: { [number]: number }, layer: string?): number
     function move(self, x: number, y: number, w: number, h: number, dx: number, dy: number): (number, number, { left: boolean, right: boolean, up: boolean, down: boolean })
 end
@@ -1469,6 +1560,44 @@ declare extern type Music with
     function pause(self, fade: number?): ()
     function resume(self, fade: number?): ()
     function stop(self, fade: number?): ()
+end
+
+-- The level of an object's `blocks` component (`obj:blocks()`). Cells are vectors of whole numbers.
+declare extern type BlockLevel with
+    palette: string
+    cell: vector
+    shadows: boolean
+    distance: number
+    -- Filled cells.
+    read count: number
+    -- Why pieces are missing; empty when all is well.
+    read problems: { string }
+    -- The piece in a cell and its turn, or nil.
+    function get(self, cell: vector): (string?, number?)
+    -- Puts a piece into a cell; nil empties it. Returns whether something changed.
+    function set(self, cell: vector, piece: string?, turn: number?): boolean
+    -- Fills the box between two cells, both included. Returns how many cells changed.
+    function fill(self, from: vector, to: vector, piece: string?, turn: number?): number
+    -- Many cells at once: all of them or, after an error, none. Without `piece` a cell is emptied.
+    function set_many(self, cells: { { cell: vector, piece: string?, turn: number? } }): number
+    -- Puts another piece wherever `old` stands; nil removes them.
+    function replace(self, old: string, new: string?): number
+    function clear(self): ()
+    -- The filled cells, all of them or those of one piece or inside a box.
+    function cells(self, opts: { piece: string?, min: vector?, max: vector? }?): { BlockCell }
+    -- Lowest and highest filled cell; nil when there is none.
+    function bounds(self): (vector?, vector?)
+    -- The cell around a point of the world, and the middle of a cell in the world.
+    function cell_at(self, point: vector): vector
+    function position(self, cell: vector): vector
+    -- The first piece a ray meets (default 1000 m). `floor` also accepts the plane below that layer of cells, for building on
+    -- empty ground; `whole` takes a piece for the whole box of its cell.
+    function raycast(self, origin: vector, dir: vector, max: number?, opts: { floor: number?, whole: boolean? }?): BlockHit?
+    -- Names of the pieces in the palette.
+    function pieces(self): { string }
+    -- The cells as text, for saves and the network.
+    function to_text(self): string
+    function from_text(self, text: string): ()
 end
 
 -- The player of an object's `sound` component (`obj:sound()`).
@@ -2079,6 +2208,8 @@ declare extern type Object with
     function sequence(self, spec: SequenceSpec?): SequencePlayer
     -- With a path, the name of a sound or a table: gives the object a sound, or replaces it. Without: the one it has.
     function sound(self, spec: (string | SoundEmitterSpec)?): SoundEmitter
+    -- With the path of a palette or a table: gives the object a level of pieces, or replaces it. Without: the one it has.
+    function blocks(self, spec: (string | BlocksSpec)?): BlockLevel
     function root_motion(self, node: string?, apply: boolean?): ()
     function root_motion_delta(self): vector
     -- guide horizontal root motion to a world-space target over a positive duration; nil cancels
@@ -3719,12 +3850,32 @@ declare ui: {
     hovered: () -> boolean,
 }
 
+-- The 24 turns of a piece in a `blocks` level.
+declare Blocks: {
+    -- The turn after quarter turns (default 1) about an axis of the level.
+    turned: (turn: number, axis: "x" | "y" | "z" | vector, quarters: number?) -> number,
+    -- A turn as a rotation, and the turn closest to a rotation.
+    rotation: (turn: number) -> vector,
+    turn_of: (rotation: vector) -> number,
+}
+
 declare Tilemap: {
     new: (opts: {
-        texture: Texture | string, tile: number?, columns: number, set_columns: number?, solid: { number }?,
+        texture: Texture | string,
+        -- Size of a cell. Default 16.
+        tile: (number | vector | { number })?,
+        -- Size of one picture of the texture when it is not that of a cell. It stands on the lower left corner of the cell.
+        art: (number | vector | { number })?,
+        columns: number, set_columns: number?, solid: { number }?,
         data: { number }?, layers: { { name: string, data: { number } } }?,
+        -- Default "orthogonal".
+        orientation: ("orthogonal" | "isometric" | "staggered" | "hexagonal")?,
+        -- As in Tiled: rows ("y") or columns ("x") are moved, the odd or the even ones. Default "y" and "odd".
+        stagger_axis: ("x" | "y")?, stagger_index: ("odd" | "even")?,
+        -- Length of the straight side of a hexagon.
+        side_length: number?,
     }) -> Tilemap,
-    -- Load an orthogonal Tiled JSON map by path or asset ID. Use CSV layer data and image atlases (inline or external .tsj).
+    -- Load a Tiled JSON map of any orientation by path or asset ID. Use CSV layer data and image atlases (inline or external .tsj).
     -- A boolean spark.markers on a layer or group excludes its cells from automatic drawing and collisions.
     -- Read points and rectangles with map:objects or map:object. An object-only level needs no tileset.
     load: (path: string) -> Tilemap,

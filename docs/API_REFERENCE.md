@@ -288,6 +288,11 @@ Generated from `docs/spark.d.luau` for Spark 1.0.2; edit it and run `SPARK_BLESS
 - `TerrainLayer` (type) - One material layer of a terrain.
 - `TerrainHeight` (type) - A height source for `terrain.create`: a function (x, z) -> metres, a greyscale image (8 or 16 bit PNG) or raw `.r16` path, or nil for flat.
 - `TerrainHills` (type) - Rolling land for `terrain.create`. The same numbers always give the same land.
+- `Blocks` (table) - The 24 turns of a piece in a `blocks` level.
+- `BlockLevel` (class) - The level of an object's `blocks` component (`obj:blocks()`). Cells are vectors of whole numbers.
+- `BlocksSpec` (type) - The `blocks` component of an object: a level of pieces that stand in the cells of a grid.
+- `BlockCell` (type) - A filled cell. `turn` is one of the 24 ways a piece can stand, 0 to 23.
+- `BlockHit` (type)
 - `instances` (table) - Copies placed by hand: fences, stones, lamps, crowds of props.
 - `foliage` (table) - Plants that grow by a rule around the camera, in any number, always the same in the same place.
 - `Instances` (class) - Many copies of one object in a few draw calls. They are not objects: no scripts, no names, no single handles.
@@ -364,6 +369,9 @@ Generated from `docs/spark.d.luau` for Spark 1.0.2; edit it and run `SPARK_BLESS
 - `Tilemap` (class)
 - `TileObject` (type) - A fresh snapshot of a Tiled point or unrotated rectangle, not a Spark scene object.
 - `TileObjectOptions` (type)
+- `TileCell` (type) - One-based column and row of a cell.
+- `TileReach` (type) - A cell of `map:reachable` with what it costs to get there.
+- `TileWalkOptions` (type)
 - `Emitter2d` (class) - A running 2D emitter.
 - `Skeleton2d` (class)
 - `TextOptions` (type)

@@ -57,6 +57,7 @@ const KINDS: &[(&str, &str)] = &[
     ("csv", "data"),
     ("scene", "scene"),
     ("prefab", "prefab"),
+    ("blocks", "blocks"),
 ];
 
 /// The kind of a file by its extension (`None`: not an asset).

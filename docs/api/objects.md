@@ -245,6 +245,7 @@ object:spring_bones(list: { SpringBonesSpec }?)
 object:constrain_bones(list: { BoneConstraintSpec }?)
 object:sequence(spec: SequenceSpec?) -> SequencePlayer
 object:sound(spec: (string | SoundEmitterSpec)?) -> SoundEmitter
+object:blocks(spec: (string | BlocksSpec)?) -> BlockLevel
 object:root_motion(node: string?, apply: boolean?)
 object:root_motion_delta() -> vector
 object:motion_warp(target: vector?, seconds: number?)
@@ -352,6 +353,7 @@ object:move2d(delta: vector, opts: { up: vector?, step_height: number?, step_wid
 - `constrain_bones`: Bones that follow other bones or objects, solved in the order of the list; nil removes them.
 - `sequence`: With a spec: gives the object a sequence, or replaces it; it is a component, so the scene keeps it. Without one: the player of the sequence it has (an error when it has none). `obj:on("sequence_finished", fn)` tells when it ends.
 - `sound`: With a path, the name of a sound or a table: gives the object a sound, or replaces it. Without: the one it has.
+- `blocks`: With the path of a palette or a table: gives the object a level of pieces, or replaces it. Without: the one it has.
 - `motion_warp`: guide horizontal root motion to a world-space target over a positive duration; nil cancels
 - `full_body_ik`: solve several world-space goals on one skeleton after limb IK; nil releases them
 - `foot_ik`: plants the feet on uneven ground every frame after the clips; nil removes it

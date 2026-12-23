@@ -4665,6 +4665,7 @@ dependencies = [
 name = "spark-scene"
 version = "1.0.2"
 dependencies = [
+ "log",
  "spark-core",
  "spark-reflect",
  "toml",

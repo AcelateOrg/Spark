@@ -1,10 +1,11 @@
 //! Contacts that are not like others: belts that move what lies on them and platforms open from below.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
+use rapier3d::parry::bounding_volume::Aabb;
 use rapier3d::parry::query;
 use rapier3d::parry::shape::Shape;
-use rapier3d::prelude::{Collider, ColliderHandle, ContactModificationContext, PhysicsHooks, Pose, Rotation, Vector};
+use rapier3d::prelude::{Collider, ColliderHandle, ColliderSet, ContactModificationContext, PhysicsHooks, Pose, Rotation, Vector};
 use spark_core::{ObjectId, Vec3};
 
 use crate::{Entry, rv, sv};
@@ -19,12 +20,104 @@ struct Special {
     one_way: bool,
 }
 
-pub(super) struct Hooks(HashMap<ColliderHandle, Special>);
+pub(super) struct Hooks {
+    special: HashMap<ColliderHandle, Special>,
+    levels: HashMap<u64, Solids>,
+}
 
 impl Hooks {
-    pub fn new(entries: &BTreeMap<ObjectId, Entry>) -> Self {
+    pub fn new(entries: &BTreeMap<ObjectId, Entry>, levels: &BTreeSet<ObjectId>, colliders: &ColliderSet) -> Self {
         let special = |e: &&Entry| e.one_way || e.conveyor != Vec3::ZERO;
-        Self(entries.values().filter(special).map(|e| (e.collider, Special { conveyor: e.conveyor, one_way: e.one_way })).collect())
+        let special =
+            entries.values().filter(special).map(|e| (e.collider, Special { conveyor: e.conveyor, one_way: e.one_way })).collect();
+        let mut solids: HashMap<u64, Vec<(Aabb, ColliderHandle)>> = levels.iter().map(|id| (id.to_bits(), Vec::new())).collect();
+        if !solids.is_empty() {
+            for e in entries.values() {
+                let Some(c) = colliders.get(e.collider) else { continue };
+                if let Some(level) = solids.get_mut(&(c.user_data as u64)) {
+                    level.push((c.compute_aabb(), e.collider));
+                }
+            }
+        }
+        Self { special, levels: solids.into_iter().map(|(id, chunks)| (id, Solids::new(chunks))).collect() }
+    }
+}
+
+/// The chunks of one level built from pieces. A thing that slides over the floor meets the side of the next piece at every
+/// seam; such a side is inside of the level and must not stop it.
+struct Solids {
+    /// Sorted by the lowest x.
+    chunks: Vec<(Aabb, ColliderHandle)>,
+    widest: f32,
+}
+
+/// How far from a contact the level is probed, in meters.
+const PROBE: f32 = 0.01;
+/// A normal leans to an axis with more than this.
+const LEANS: f32 = 0.02;
+
+impl Solids {
+    fn new(mut chunks: Vec<(Aabb, ColliderHandle)>) -> Self {
+        chunks.sort_by(|a, b| a.0.mins.x.total_cmp(&b.0.mins.x));
+        let widest = chunks.iter().map(|(b, _)| b.maxs.x - b.mins.x).fold(0.0, f32::max);
+        Self { chunks, widest }
+    }
+
+    fn contains(&self, colliders: &ColliderSet, p: Vector) -> bool {
+        let first = self.chunks.partition_point(|(b, _)| b.mins.x < p.x - self.widest);
+        self.chunks[first..].iter().take_while(|(b, _)| b.mins.x <= p.x).any(|(b, handle)| {
+            let inside = p.x <= b.maxs.x && p.y >= b.mins.y && p.y <= b.maxs.y && p.z >= b.mins.z && p.z <= b.maxs.z;
+            inside && colliders.get(*handle).is_some_and(|c| c.shape().contains_point(c.position(), p))
+        })
+    }
+
+    /// Takes away what a contact pushes out of sides that are covered by the next piece. `sign` is 1 when `handle` is the
+    /// first collider of the pair.
+    fn smooth(&self, context: &mut ContactModificationContext, handle: ColliderHandle, sign: f32) {
+        let colliders = context.colliders;
+        let other = if sign > 0.0 { context.collider2 } else { context.collider1 };
+        let (turn, middle) = (colliders[handle].position().rotation, colliders[other].compute_aabb().center());
+        let Some(manifold) = context.rigid_mut() else { return };
+        // What is deep inside needs every push it gets.
+        if manifold.solver_contacts.iter().any(|c| c.dist < -INSIDE) {
+            return;
+        }
+        // Out of the level, along its own axes.
+        let out = turn.inverse() * (*manifold.normal * sign);
+        let mut kept = out;
+        for axis in 0..3 {
+            if out[axis].abs() <= LEANS || manifold.solver_contacts.is_empty() {
+                continue;
+            }
+            let covered = manifold.solver_contacts.iter().all(|c| {
+                let at = if sign > 0.0 { c.anchor1 } else { c.anchor2 };
+                let to_other = turn.inverse() * (middle - at);
+                let (mut step, mut side) = (Vector::ZERO, Vector::ZERO);
+                step[axis] = PROBE.copysign(out[axis]);
+                for i in (0..3).filter(|i| *i != axis) {
+                    let way = if out[i].abs() > LEANS { out[i] } else { to_other[i] };
+                    side[i] = if way.abs() > 1e-4 { PROBE.copysign(way) } else { 0.0 };
+                }
+                // Something is in front of the side, and the side does not rise above it like a wall.
+                self.contains(colliders, at + turn * (step - side)) && !self.contains(colliders, at + turn * (side - step))
+            });
+            if covered {
+                kept[axis] = 0.0;
+            }
+        }
+        if kept == out {
+            return;
+        }
+        let length = kept.length();
+        if length <= LEANS {
+            manifold.solver_contacts.clear();
+            return;
+        }
+        let normal = turn * (kept / length) * sign;
+        *manifold.normal = normal;
+        for c in manifold.solver_contacts.iter_mut() {
+            c.dist = (c.anchor2 - c.anchor1).dot(normal);
+        }
     }
 }
 
@@ -36,7 +129,10 @@ fn up_in(collider: &Collider, turn: Rotation) -> Vector {
 impl PhysicsHooks for Hooks {
     fn modify_solver_contacts(&self, context: &mut ContactModificationContext) {
         for (handle, body, sign) in [(context.collider1, context.rigid_body1, 1.0), (context.collider2, context.rigid_body2, -1.0)] {
-            let Some(special) = self.0.get(&handle) else { continue };
+            if let Some(level) = self.levels.get(&(context.colliders[handle].user_data as u64)) {
+                level.smooth(context, handle, sign);
+            }
+            let Some(special) = self.special.get(&handle) else { continue };
             let Some(body) = body.and_then(|b| context.bodies.get(b)) else { continue };
             let turn = *body.rotation();
             if special.one_way {

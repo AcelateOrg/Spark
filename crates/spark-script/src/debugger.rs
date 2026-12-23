@@ -283,7 +283,7 @@ fn hits_match(rule: &str, hits: u32) -> Result<bool, String> {
         ">=" => hits >= n,
         "<" => hits < n,
         "<=" => hits <= n,
-        "%" => n != 0 && hits % n == 0,
+        "%" => n != 0 && hits.is_multiple_of(n),
         op => return Err(format!("hit count: unknown operator '{op}' (allowed: ==, >, >=, <, <=, %)")),
     })
 }

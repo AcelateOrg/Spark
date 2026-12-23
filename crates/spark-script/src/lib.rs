@@ -19,6 +19,7 @@ mod api;
 #[cfg_attr(target_arch = "wasm32", path = "application_web.rs")]
 mod application;
 mod audio;
+mod blocks;
 mod camera_rig;
 mod cameras;
 mod character;
@@ -610,6 +611,7 @@ impl ScriptGame {
         let seed = self.seed;
         let network = self.network;
         let lab = self.lab.clone();
+        world.blocks.prefabs = Some(spark_scene::piece_prefab);
         for read in [spark_core::surface::load(world), spark_core::audio::event::load(world)] {
             if let Err(e) = read {
                 log::error!("{e}");
@@ -793,6 +795,9 @@ impl ScriptGame {
         // Prefab files (a nested prefab is one): the live instances that use a changed one are rebuilt in place.
         self.run(world, scene_api::reload_prefabs);
         self.run(world, data::reload);
+        for file in untimed(|| spark_core::blocks::build::reload(world)) {
+            log::info!("blocks reloaded: {file}");
+        }
         let files: Vec<(PathBuf, spark_core::ShaderId)> = world.assets.shader_files().map(|(p, id)| (p.to_path_buf(), id)).collect();
         for (path, id) in files {
             // The newest of the shader and the files it includes.

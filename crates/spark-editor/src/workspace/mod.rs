@@ -158,6 +158,7 @@ pub enum Action {
     NewFile(PathBuf),
     NewInterface(PathBuf),
     NewData(PathBuf),
+    NewMap(PathBuf),
     NewFolder(PathBuf),
     /// An empty list opens the picker. A drop skips the picker, never the confirmation.
     ImportAssets {
@@ -311,6 +312,7 @@ enum Dialog {
     TerrainBrush(Box<terrain_brush::Brush>),
     /// The project has extensions that never ran on this machine.
     Extensions(Vec<String>),
+    NewMap(Box<tilemap::create::Form>),
     ExportPlan(Box<export_plan::Preview>),
     NewFile {
         dir: PathBuf,
@@ -546,7 +548,6 @@ impl Workspace {
             history: Default::default(),
             sequencer: Default::default(),
             state_graph: Default::default(),
-            local,
             extensions,
             extensions_asked: false,
             debugger: debugger::ScriptDebugger::new(&local.state.debugger),
@@ -646,6 +647,11 @@ impl Workspace {
             "start" => self.show_tab(Tab::Start),
             "new_file" => {
                 self.handle(Action::NewFile(self.project.root.clone()), settings, toasts);
+            }
+            step if step.starts_with("new_map:") => {
+                let mut form = tilemap::create::Form::new(self.project.root.clone());
+                form.preset(&step["new_map:".len()..]);
+                self.open_dialog(Dialog::NewMap(Box::new(form)));
             }
             "new_folder" => {
                 self.handle(Action::NewFolder(self.project.root.clone()), settings, toasts);
@@ -787,6 +793,18 @@ impl Workspace {
                     && let Err(error) = self.open_terrain_brush(target)
                 {
                     log::warn!("terrain preview unavailable: {error}");
+                }
+            }
+            // `build:<object>:<paint|box|erase>[:done]`
+            step if step.starts_with("build:") => {
+                let mut parts = step.split(':').skip(1);
+                let (name, tool, done) = (parts.next().unwrap_or(""), parts.next().unwrap_or(""), parts.next().is_some());
+                let Some(doc) = &mut self.scene else { return };
+                let rows = crate::scene::hierarchy::build_rows(doc, |_, _| true);
+                let Some(row) = rows.iter().find(|r| doc.display_name(&r.id) == name) else { return };
+                doc.select(row.id.clone());
+                if let Err(e) = self.scene_view.build_for_shot(doc, tool, done) {
+                    log::warn!("build: {e}");
                 }
             }
             // `paint:<object>:<tool>[:done]`

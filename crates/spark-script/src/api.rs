@@ -1136,6 +1136,7 @@ pub(crate) fn install(lua: &Lua) -> LuaResult<()> {
     crate::cloth::install(lua, &g)?;
     crate::trail::install(lua, &g)?;
     crate::spline::install(lua, &g)?;
+    crate::blocks::install(lua, &g)?;
     crate::audio::install(lua, &g)?;
     crate::draw::install(lua, &g)?;
     crate::light::install(lua, &g)?;

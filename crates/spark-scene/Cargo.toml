@@ -10,6 +10,7 @@ homepage.workspace = true
 repository.workspace = true
 
 [dependencies]
+log.workspace = true
 spark-core.workspace = true
 spark-reflect.workspace = true
 # Parser with spans (line numbers in errors) and an order-preserving `Table` for the migrations. No serde derive, no

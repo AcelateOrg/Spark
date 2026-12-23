@@ -39,6 +39,7 @@ pub(super) fn describe(name: &'static str) -> Description {
         "trail" => (19, t("inspect_ui.motion"), t("inspect_ui.name_trail"), t("inspect_ui.about_trail")),
         "spline" => (20, t("inspect_ui.motion"), t("inspect_ui.name_spline"), t("inspect_ui.about_spline")),
         "sequence" => (21, t("inspect_ui.motion"), t("inspect_ui.name_sequence"), t("inspect_ui.about_sequence")),
+        "blocks" => (12, t("inspect_ui.graphics"), t("inspect_ui.name_blocks"), t("inspect_ui.about_blocks")),
         "sound" => (24, t("inspect_ui.motion"), t("inspect_ui.name_sound"), t("inspect_ui.about_sound")),
         "nav_agent" => (22, t("inspect_ui.navigation"), t("inspect_ui.name_nav_agent"), t("inspect_ui.about_nav_agent")),
         "nav_obstacle" => (23, t("inspect_ui.navigation"), t("inspect_ui.name_nav_obstacle"), t("inspect_ui.about_nav_obstacle")),

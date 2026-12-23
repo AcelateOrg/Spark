@@ -1,7 +1,7 @@
 //! Tiled object layers are authoring overlays, not tile IDs or automatic scene nodes.
 //! Coordinates in the JSON are local pixels. Group offsets are applied only in the view.
 
-use super::{Board, Change, Color32, GroupStyle, Pos2, Preserved, RawValue, Rect, Replacement, Vec2, egui, t, theme};
+use super::{Board, Change, Color32, GroupStyle, Pos2, Preserved, RawValue, Rect, Replacement, TileGrid, Vec2, at, egui, glam, t, theme};
 use serde::Deserialize;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -124,6 +124,12 @@ impl Object {
         egui::vec2(self.axes[0].value + delta[0] as f32, self.axes[1].value + delta[1] as f32)
     }
 
+    /// Its corners in pixels of the map. Tiled keeps the objects of an isometric map along the sides of its tiles.
+    fn corners(&self, delta: [i32; 2], grid: &TileGrid) -> [Vec2; 4] {
+        let (p, s) = (self.position(delta), self.size);
+        [p, p + egui::vec2(s.x, 0.0), p + s, p + egui::vec2(0.0, s.y)].map(|p| at(grid.project(glam(p))))
+    }
+
     fn shape(&self) -> &'static str {
         if self.size == Vec2::ZERO { t("tile_objects.point") } else { t("tile_objects.rect") }
     }
@@ -193,10 +199,9 @@ impl ObjectLayer {
         format!("{glyph}  {name}  ·  {}", self.items.len())
     }
 
-    pub(super) fn extend(&self, mut bounds: Rect) -> Rect {
-        for item in &self.items {
-            let at = (item.position(item.delta) + self.style.offset).to_pos2();
-            bounds = bounds.union(Rect::from_min_size(at, item.size));
+    pub(super) fn extend(&self, mut bounds: Rect, grid: &TileGrid) -> Rect {
+        for corner in self.items.iter().flat_map(|item| item.corners(item.delta, grid)) {
+            bounds.extend_with((corner + self.style.offset).to_pos2());
         }
         bounds
     }
@@ -337,27 +342,43 @@ impl Selection {
 /// A single projection for the overlay, hit testing and drag deltas. Only this
 /// layer's own offsets enter the projection, never the active paint layer's.
 #[derive(Clone, Copy)]
-pub(super) struct View {
+pub(super) struct View<'a> {
     origin: Pos2,
     zoom: f32,
+    grid: &'a TileGrid,
 }
 
-impl View {
+impl View<'_> {
+    fn corners(self, item: &Object, delta: [i32; 2]) -> [Pos2; 4] {
+        item.corners(delta, self.grid).map(|p| self.origin + p * self.zoom)
+    }
+
+    /// The box around an object.
     fn rect(self, item: &Object, delta: [i32; 2]) -> Rect {
-        let start = self.origin + item.position(delta) * self.zoom;
+        let corners = self.corners(item, delta);
+        if item.size == Vec2::ZERO { Rect::from_center_size(corners[0], Vec2::splat(11.0)) } else { Rect::from_points(&corners) }
+    }
+
+    fn hit(self, item: &Object, p: Pos2) -> bool {
         if item.size == Vec2::ZERO {
-            Rect::from_center_size(start, Vec2::splat(11.0))
-        } else {
-            Rect::from_min_size(start, item.size * self.zoom)
+            return self.rect(item, item.delta).expand(2.0).contains(p);
         }
+        // In the axes of the map, where every rectangle is one.
+        let local = at(self.grid.unproject(glam((p - self.origin) / self.zoom)));
+        Rect::from_min_size(item.position(item.delta).to_pos2(), item.size).expand(2.0 / self.zoom).contains(local.to_pos2())
+    }
+
+    /// A drag on the screen as a move along the axes of the map.
+    fn moved(self, d: Vec2) -> Vec2 {
+        at(self.grid.unproject(glam(d / self.zoom)) - self.grid.unproject(engine::Vec2::ZERO)).round()
     }
 }
 
 impl Selection {
-    pub(super) fn interact(&mut self, ui: &egui::Ui, response: &egui::Response, layer: &ObjectLayer, view: View) -> Option<Movement> {
+    pub(super) fn interact(&mut self, ui: &egui::Ui, response: &egui::Response, layer: &ObjectLayer, view: View<'_>) -> Option<Movement> {
         let pointer = response.interact_pointer_pos().or_else(|| response.hover_pos());
         let target = pointer.filter(|&p| ui.clip_rect().contains(p) && response.rect.contains(p)).and_then(|p| {
-            let hit = |item: &Object| view.rect(item, item.delta).expand(2.0).contains(p);
+            let hit = |item: &Object| view.hit(item, p);
             // The picker can deliberately select an object behind another one.
             self.selected.filter(|&index| hit(&layer.items[index])).or_else(|| layer.items.iter().rposition(hit))
         });
@@ -398,7 +419,7 @@ impl Selection {
         if response.dragged_by(egui::PointerButton::Primary) || dropped {
             ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
             if let Some(p) = pointer.filter(|&p| response.rect.contains(p) && ui.clip_rect().contains(p)) {
-                let d = ((p - drag.press) / view.zoom).round();
+                let d = view.moved(p - drag.press);
                 let [x, y] = drag.movement.before;
                 drag.movement.after = [x.saturating_add(d.x as i32), y.saturating_add(d.y as i32)];
                 if dropped {
@@ -417,11 +438,11 @@ impl Selection {
 }
 
 impl ObjectLayer {
-    pub(super) fn view(&self, map_origin: Pos2, zoom: f32) -> View {
-        View { origin: map_origin + self.style.offset * zoom, zoom }
+    pub(super) fn view<'a>(&self, map_origin: Pos2, zoom: f32, grid: &'a TileGrid) -> View<'a> {
+        View { origin: map_origin + self.style.offset * zoom, zoom, grid }
     }
 
-    pub(super) fn draw(&self, ui: &egui::Ui, view: View, selection: Option<&Selection>) {
+    pub(super) fn draw(&self, ui: &egui::Ui, view: View<'_>, selection: Option<&Selection>) {
         let alpha = if self.hidden() { 1.0 } else { f32::from(self.style.tint.a()) / 255.0 };
         let draw = |index: usize, item: &Object, selected: bool| {
             let delta = selection.map_or(item.delta, |s| s.delta(index, item));
@@ -443,9 +464,10 @@ impl ObjectLayer {
                 painter.circle_stroke(bounds.center(), 5.0, (2.0, color));
                 painter.circle_filled(bounds.center(), 1.5, color);
             } else {
-                painter.rect_filled(bounds, 0.0, color.gamma_multiply(0.16));
-                painter.rect_stroke(bounds, 0.0, (if selected { 2.0 } else { 1.0 }, color), egui::StrokeKind::Middle);
-                painter.rect_filled(Rect::from_center_size(bounds.min, Vec2::splat(5.0)), 1.0, color);
+                let corners = view.corners(item, delta).to_vec();
+                painter.rect_filled(Rect::from_center_size(corners[0], Vec2::splat(5.0)), 1.0, color);
+                let line = (if selected { 2.0 } else { 1.0 }, color);
+                painter.add(egui::Shape::convex_polygon(corners, color.gamma_multiply(0.16), line));
             }
             if selected {
                 painter.rect_stroke(bounds.expand(3.0), 2.0, (1.0, Color32::WHITE), egui::StrokeKind::Outside);

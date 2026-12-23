@@ -169,6 +169,7 @@ impl SceneView {
     }
 
     fn begin_paint(&mut self, doc: &mut SceneDocument, purpose: Purpose) -> Result<(), String> {
+        self.leave_build(doc);
         self.finish_paint(doc)?;
         self.finish_shape();
         let node = doc.primary().cloned().ok_or(t("sceneview.nothing_selected"))?;

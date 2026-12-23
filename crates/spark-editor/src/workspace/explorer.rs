@@ -464,6 +464,9 @@ fn create_menu(ui: &mut egui::Ui, dir: &Path, actions: &mut Vec<Action>) {
     if theme::menu_action(ui, icon::TABLE, t("data.new_file"), "", true).clicked() {
         actions.push(Action::NewData(dir.to_path_buf()));
     }
+    if theme::menu_action(ui, icon::GRID, t("tile_shapes.new_file"), "", true).clicked() {
+        actions.push(Action::NewMap(dir.to_path_buf()));
+    }
     if theme::menu_action(ui, icon::FOLDER_PLUS, t("explorer.new_folder"), &Cmd::FilesFolder.keys(), true).clicked() {
         actions.push(Action::NewFolder(dir.to_path_buf()));
     }
@@ -653,6 +656,7 @@ pub fn is_text_file(path: &Path) -> bool {
             | "gitignore"
             | "scene"
             | "prefab"
+            | "blocks"
             | ""
     ) || path.file_name().is_some_and(|n| n == ".luaurc" || n == ".gitignore")
 }
@@ -682,6 +686,7 @@ pub fn path_icon(path: &Path) -> (&'static str, Color32) {
         "luau" | "lua" => (icon::SCRIPT, Color32::from_rgb(0x5a, 0xa6, 0xf5)),
         "scene" => (icon::SCENE, theme::ACCENT),
         "tmj" | "tsj" => (icon::GRID, theme::ACCENT),
+        "blocks" => (icon::CUBE, theme::ACCENT),
         "prefab" => (icon::PREFAB, Color32::from_rgb(0x4a, 0xc8, 0xc8)),
         "wgsl" | "glsl" => (icon::SHADER, Color32::from_rgb(0xc6, 0x7a, 0xf0)),
         "png" | "jpg" | "jpeg" | "bmp" | "gif" | "hdr" | "exr" | "cube" | "ktx2" | "webp" | "tga" => {

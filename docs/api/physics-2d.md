@@ -24,11 +24,11 @@ end
 
 - Set `body2d` at spawn with `"dynamic"`, `"static"`, `"kinematic"`, `true` (dynamic), or a spec table. Read
   `obj.body2d` for the type or `nil`; assign a new spec to replace it or `false`/`nil` to remove it. Methods:
-  `add_body2d(spec?)`, `remove_body2d()`. Specs accept `type`, `shape`, `size`, `radius`, `height`, `colliders`,
+  `add_body2d(spec?)`, `remove_body2d()`. Specs accept `type`, `shape`, `size`, `radius`, `height`, `points`, `colliders`,
   `mass`, `friction`, `bounciness`, `layer`, `sensor`, `lock_rotation`, `gravity_scale`, `damping`, `angular_damping`,
   `ccd`, `solver_iterations`, and initial `velocity` and `angular_velocity` for dynamic bodies.
-- Shapes: `box` (the default, full `size`), `circle` (`radius`), and `capsule` (`radius`, full `height` along Y,
-  including both caps). A nonempty `colliders` list replaces `shape`. Each part accepts the shape keys plus XY
+- Shapes: `box` (the default, full `size`), `circle` (`radius`), `capsule` (`radius`, full `height` along Y,
+  including both caps), and `polygon` (`points`, 3 to 8 corners of a convex outline). A nonempty `colliders` list replaces `shape`. Each part accepts the shape keys plus XY
   `position` and Z `rotation` in radians; mass, material and collision settings apply to the entire body.
 - Dynamic bodies accept `velocity2d` and `angular_velocity2d` writes, `impulse2d(vec)`, `force2d(vec)` (one fixed
   step), and `torque2d(number)` (angular impulse). Kinematic bodies use position/rotation or `move2d`. The latter needs
@@ -84,27 +84,29 @@ joint2d:set_motor(speed: number?, force: number?)
 ### `ColliderPart2d` (type)
 
 ```luau
-type ColliderPart2d = { shape: ("box" | "circle" | "capsule")?, size: vector?, radius: number?, height: number?, position: vector?, rotation: number?, }
+type ColliderPart2d = { shape: ("box" | "circle" | "capsule" | "polygon")?, size: vector?, radius: number?, height: number?, points: { vector }?, position: vector?, rotation: number?, }
 ```
 
-- `shape`: `("box" | "circle" | "capsule")?` - Default "box".
+- `shape`: `("box" | "circle" | "capsule" | "polygon")?` - Default "box".
 - `size`: `vector?` - Full width and height. At least 0.0001. Default vec3(1, 1, 0). Used by "box".
 - `radius`: `number?` - At least 0.0001. Default 0.5. Used by "circle", "capsule".
 - `height`: `number?` - Total height including the caps (at least the diameter). At least 0.0001. Default 2. Used by "capsule".
+- `points`: `{ vector }?` - Three to eight corners in any order, relative to the center of the body. Used by "polygon".
 - `position`: `vector?` - Offset in the body's rigid frame. Default vec3(0, 0, 0).
 - `rotation`: `number?` - Turn from the body axes, in radians.
 
 ### `Body2dSpec` (type)
 
 ```luau
-type Body2dSpec = { type: BodyType?, shape: ("box" | "circle" | "capsule")?, size: vector?, radius: number?, height: number?, colliders: { ColliderPart2d }?, mass: number?, friction: number?, bounciness: number?, layer: string?, sensor: boolean?, lock_rotation: boolean?, gravity_scale: number?, damping: number?, angular_damping: number?, ccd: boolean?, solver_iterations: number?, velocity: vector?, angular_velocity: number?, }
+type Body2dSpec = { type: BodyType?, shape: ("box" | "circle" | "capsule" | "polygon")?, size: vector?, radius: number?, height: number?, points: { vector }?, colliders: { ColliderPart2d }?, mass: number?, friction: number?, bounciness: number?, layer: string?, sensor: boolean?, lock_rotation: boolean?, gravity_scale: number?, damping: number?, angular_damping: number?, ccd: boolean?, solver_iterations: number?, velocity: vector?, angular_velocity: number?, }
 ```
 
 - `type`: `BodyType?` - Static, kinematic or dynamic body. Default "dynamic".
-- `shape`: `("box" | "circle" | "capsule")?` - Shape used when no compound collider parts are present. Default "box".
+- `shape`: `("box" | "circle" | "capsule" | "polygon")?` - Shape used when no compound collider parts are present. Default "box".
 - `size`: `vector?` - Full width and height. At least 0.0001. Default vec3(1, 1, 0). Used by "box".
 - `radius`: `number?` - At least 0.0001. Default 0.5. Used by "circle", "capsule".
 - `height`: `number?` - Total height including the caps (at least the diameter). At least 0.0001. Default 2. Used by "capsule".
+- `points`: `{ vector }?` - Three to eight corners in any order, relative to the center of the body. Used by "polygon".
 - `colliders`: `{ ColliderPart2d }?` - If nonempty, replaces `shape`. Parts share the body's sensor, mass, layer and material.
 - `mass`: `number?` - Total mass in kg, or density 1 across the collider if absent. Greater than 0.
 - `friction`: `number?` - Friction coefficient shared by the collider parts. At least 0. Default 0.5.
@@ -134,7 +136,7 @@ type ShapeQueryOptions2d = { ignore: Object?, layers: (string | { string })?, se
 ### `QueryShape2d` (type)
 
 ```luau
-type QueryShape2d = number | vector | { shape: ("box" | "circle" | "capsule")?, size: vector?, radius: number?, height: number? }
+type QueryShape2d = number | vector | { shape: ("box" | "circle" | "capsule" | "polygon")?, size: vector?, radius: number?, height: number?, points: { vector | { number } }? }
 ```
 
 ### `JointOptions2d` (type)

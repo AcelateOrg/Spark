@@ -63,7 +63,7 @@ end
 - `draw.light2d({ x, y, color, energy=1, radius=256, falloff=1, shadows=false, soft=0, layer })` lights what is drawn
   **after** it, on its layer (the current `draw.layer` unless given). Lighting is per pixel on the GPU, so a big shape
   or sprite gets the full gradient without being split. Up to 64 lights per frame.
-- `shadows = true` blocks the light with the visible `body2d` colliders (box, circle, capsule) and, in `draw.tilemap`,
+- `shadows = true` blocks the light with the visible `body2d` colliders (box, circle, capsule, polygon) and, in `draw.tilemap`,
   with solid cells (merged into long rectangles, the same way `collide2d` merges them). `soft` is the width of the
   shadow edge in pixels. Up to 4096 occluder segments per frame.
 - `particles2d.emit({ x, y, rate, life, speed, direction, spread, radius, gravity, drag, size, color, max, duration,
@@ -90,7 +90,7 @@ A complete 2D game with drawing, input and `physics2d` is [the 2D platformer rec
 
 ### Tile maps
 
-Use `Tilemap.load("maps/level.tmj")` or pass its stable asset ID. Export an orthogonal Tiled JSON map with CSV layer
+Use `Tilemap.load("maps/level.tmj")` or pass its stable asset ID. Export a Tiled JSON map with CSV layer
 data (arrays in JSON, no Base64 or compression). Use one atlas image per tileset. A `.tmj` can embed tilesets or point
 to external `.tsj` files. Each image or tileset path is relative to the file that names it, within the game folder.
 The asset registry follows those links when you rename or move a map, a tileset or its image. Image and object
@@ -120,11 +120,48 @@ function render()
 end
 ```
 
+**Isometric, staggered and hexagonal maps** load the same way, with every setting of Tiled: stagger axis and index, side
+length, tiles taller than their cell, tile offsets, flips and the turns of hexagonal tiles, infinite maps, animated tiles.
+Tiles are drawn from the back to the front, so a tall wall covers what stands behind it. Everything that takes a cell
+works on each of them:
+
+```lua
+local map = Tilemap.load("maps/battle.tmj")
+local place = { origin = {40, 60}, scale = 2 }
+local unit = { column = 3, row = 4 }
+
+function render()
+    draw.tilemap(map, 40, 60, { scale = 2 })
+    for _, cell in map:reachable(unit.column, unit.row, 4, { cost = { [7] = 2 }, blocked = { 9 } }) do
+        draw.polygon(map:cell_corners(cell.column, cell.row, place), "#ffffff30")
+    end
+    local mx, my = screen.mouse()
+    local column, row = map:cell((mx - 40) / 2, (my - 60) / 2)
+    for _, cell in map:path(unit.column, unit.row, column, row) or {} do
+        local x, y = map:cell_center(cell.column, cell.row, place)
+        draw.circle(x, y, 5, "#ffd23f")
+    end
+end
+```
+
+- `map.orientation`, `map.stagger_axis`, `map.stagger_index`, `map.side_length`, `map.tile_width` and `map.tile_height`
+  describe the grid. `map:cell(x, y)` finds the cell at a point of the map; `map:cell_center` and `map:cell_corners` go
+  back, in map pixels or, with the same `{ origin, scale }` as object queries, on the screen.
+- `map:neighbors(column, row, { diagonal })`, `map:distance`, `map:line`, `map:range(column, row, steps)` and
+  `map:find(tile, layer?)` answer with lists of `{ column, row }`.
+- `map:path(column, row, to_column, to_row, opts?)` returns the cells of the cheapest way and its cost, or nil.
+  `map:reachable(column, row, cost, opts?)` returns all cells in reach with their `cost`. Options: `layer`, `blocked` (tile
+  IDs), `solid = false` to walk through walls, `cost` (by tile ID), `diagonal`, `max_cost`, `max_cells`.
+- `map:animate(tile, { 5, 6, 7 }, 0.2)` plays pictures in place of a tile; animations made in Tiled play by themselves.
+- `map:collide2d` bakes diamonds and hexagons as polygons, and `map:move` slides a box along their slanted sides.
+- In code: `Tilemap.new({ texture = "hex.png", orientation = "hexagonal", tile = {56, 64}, side_length = 32, art = {56, 80},
+  columns = 9, data = {...} })`. `art` is the size of one picture when it is not that of the cell.
 - `map.object_layers` lists full paths; `map.layers` still lists only tile layers. `map:objects("Port/Route")`
   returns fresh snapshots in source order, including hidden entries (`visible = false`). `map:object(layer, nameOrId)`
   also accepts a numeric Tiled ID. A missing object returns `nil`; an unknown layer or ambiguous match raises an error.
 - Coordinates are pixels, not one-based cells: `origin + (position + inherited offsets) * scale`. Default origin is
-  `{0, 0}`, default scale is 1. Rectangles start at the top left. Camera and parallax do not affect these queries.
+  `{0, 0}`, default scale is 1. Rectangles start at the top left; `points` holds their
+  corners, which form a diamond on an isometric map. Camera and parallax do not affect these queries.
   Rotated shapes, ellipses, paths, text, templates and tile objects are skipped. A map containing only object layers
   needs no tileset; a blank starter grid with no tileset is ignored.
 - `entry.type` uses the Tiled class or legacy type. `entry.properties` maps custom names to plain JSON values,
@@ -143,15 +180,16 @@ end
 - `map:get(column, row, layer?)`, `map:set(column, row, tile, layer?)` and `map:cell(x, y)` use one-based cell coordinates:
   a Tiled cell at `(-2, -1)` is `(-1, 0)` in Spark. `0` is empty; tile IDs start at 1 and retain gaps between sets.
   On infinite maps, `map.width` and `map.height` describe the loaded chunk span, not a limit on where you can place tiles.
-- `map:autotile(column, row, connected, variants, layer?)` recomputes the cell and its eight neighbours in one operation.
+- `map:autotile(column, row, connected, variants, layer?)` recomputes the cell and those around it in one operation.
   `connected` lists IDs in the same family. `variants[mask]` selects the new ID. Bits from 0 to 7 stand for N, E, S, W,
-  NE, SE, SW, NW. If a needed rule is missing, none of the cells change.
+  NE, SE, SW, NW. North is the upper right side of an isometric or staggered cell; hexagons have 6 bits (0 to 63), clockwise
+  from the top. If a needed rule is missing, none of the cells change.
 - `map:solid(column, row)` tests the cell across layers. Mark a tile with the Tiled boolean property `solid = true` or use
   `map:set_solid(tile, true)`. `local x, y, hit = map:move(x, y, w, h, dx, dy)` moves an axis-aligned box from its top-left
   corner in map pixels (`hit.down` means it hit a floor). Movement uses layer offsets and full solid cells; the camera,
   parallax and a tileset's artwork offsets do not move the collision grid. A move of thousands of tiles is an error.
 - `map:collide2d(object, opts?)` bakes the solid cells into a static `body2d` on `object`, merging adjacent cells.
-  It returns the number of boxes; zero removes the old XY body. Use an empty object at the map's draw origin and
+  It returns the number of shapes; zero removes the old XY body. Use an empty object at the map's draw origin and
   the same positive `scale` as `draw.tilemap`. `layer` limits baking to one named tile layer (by default all non-marker
   layers, including hidden ones); `collision_layer`, `sensor`, and `friction` apply to the whole body. Bake again after
   edits to cells or solid flags. An object with a 3D body is rejected without changing it.
@@ -271,11 +309,12 @@ type BoxShadow = boolean | ColorLike | { x: number?, y: number?, blur: number?, 
 ### `Tilemap` (table)
 
 ```luau
-Tilemap.new(opts: { texture: Texture | string, tile: number?, columns: number, set_columns: number?, solid: { number }?, data: { number }?, layers: { { name: string, data: { number } } }?, }) -> Tilemap
+Tilemap.new(opts: { texture: Texture | string,  tile: (number | vector | { number })?,  art: (number | vector | { number })?, columns: number, set_columns: number?, solid: { number }?, data: { number }?, layers: { { name: string, data: { number } } }?,  orientation: ("orthogonal" | "isometric" | "staggered" | "hexagonal")?,  stagger_axis: ("x" | "y")?, stagger_index: ("odd" | "even")?,  side_length: number?, }) -> Tilemap
 Tilemap.load(path: string) -> Tilemap
 ```
 
-- `load`: Load an orthogonal Tiled JSON map by path or asset ID. Use CSV layer data and image atlases (inline or external .tsj). A boolean spark.markers on a layer or group excludes its cells from automatic drawing and collisions. Read points and rectangles with map:objects or map:object. An object-only level needs no tileset.
+- `new`: Size of a cell. Default 16. Size of one picture of the texture when it is not that of a cell. It stands on the lower left corner of the cell. Default "orthogonal". As in Tiled: rows ("y") or columns ("x") are moved, the odd or the even ones. Default "y" and "odd". Length of the straight side of a hexagon.
+- `load`: Load a Tiled JSON map of any orientation by path or asset ID. Use CSV layer data and image atlases (inline or external .tsj). A boolean spark.markers on a layer or group excludes its cells from automatic drawing and collisions. Read points and rectangles with map:objects or map:object. An object-only level needs no tileset.
 
 ### `screen` (table)
 
@@ -321,6 +360,12 @@ tilemap.columns: number
 tilemap.rows: number
 tilemap.width: number
 tilemap.height: number
+tilemap.tile_width: number
+tilemap.tile_height: number
+tilemap.orientation: "orthogonal" | "isometric" | "staggered" | "hexagonal"
+tilemap.stagger_axis: ("x" | "y")?
+tilemap.stagger_index: ("odd" | "even")?
+tilemap.side_length: number
 tilemap.layers: { string }
 tilemap.object_layers: { string }
 tilemap:objects(layer: string, opts: TileObjectOptions?) -> { TileObject }
@@ -328,6 +373,16 @@ tilemap:object(layer: string, nameOrId: string | number, opts: TileObjectOptions
 tilemap:get(column: number, row: number, layer: string?) -> number
 tilemap:set(column: number, row: number, tile: number, layer: string?)
 tilemap:cell(x: number, y: number) -> (number, number)
+tilemap:cell_center(column: number, row: number, opts: TileObjectOptions?) -> (number, number)
+tilemap:cell_corners(column: number, row: number, opts: TileObjectOptions?) -> { number }
+tilemap:neighbors(column: number, row: number, opts: { diagonal: boolean? }?) -> { TileCell }
+tilemap:distance(column: number, row: number, to_column: number, to_row: number, opts: { diagonal: boolean? }?) -> number
+tilemap:line(column: number, row: number, to_column: number, to_row: number) -> { TileCell }
+tilemap:range(column: number, row: number, steps: number, opts: { diagonal: boolean? }?) -> { TileCell }
+tilemap:find(tile: number | { number }, layer: string?) -> { TileCell }
+tilemap:path(column: number, row: number, to_column: number, to_row: number, opts: TileWalkOptions?) -> ({ TileCell }?, number?)
+tilemap:reachable(column: number, row: number, cost: number, opts: TileWalkOptions?) -> { TileReach }
+tilemap:animate(tile: number, frames: { number }?, seconds: (number | { number })?)
 tilemap:solid(column: number, row: number) -> boolean
 tilemap:set_solid(tile: number, on: boolean)
 tilemap:collide2d(object: Object, opts: { scale: number?, layer: string?, collision_layer: string?, sensor: boolean?, friction: number? }?) -> number
@@ -335,18 +390,34 @@ tilemap:autotile(column: number, row: number, connected: { number }, variants: {
 tilemap:move(x: number, y: number, w: number, h: number, dx: number, dy: number) -> (number, number, { left: boolean, right: boolean, up: boolean, down: boolean })
 ```
 
+- `width`: Size of the whole map in pixels.
+- `tile_width`: Size of the box around one cell.
+- `stagger_axis`: Which way every second line is moved: "y" moves rows, "x" moves columns. Nil on square and isometric maps.
+- `stagger_index`: Whether the odd or the even lines are moved, counted from 0 as Tiled does.
+- `side_length`: Length of the straight side of a hexagon, 0 on other maps.
 - `layers`: Tile layers only. Object layers have their own index and never change map:get's default layer.
 - `object_layers`: Full Tiled object-layer paths in source order. Empty on Tilemap.new.
 - `objects`: Points and axis-aligned rectangles in file order. Group and layer offsets are applied before scale and origin.
 - `object`: Look up a unique name or numeric Tiled ID. Missing or unsupported objects return nil; ambiguous matches are errors.
 - `get`: One-based column and row. A Tiled layer with spark.markers=true remains readable by name.
-- `collide2d`: Replace the object's static XY body with merged solid cells. Marker layers require an explicit layer. Returns the number of rectangles.
-- `autotile`: Update this cell and its eight neighbours. `variants[mask]` selects a tile; mask bits are N, E, S, W, NE, SE, SW, NW.
+- `cell`: The cell at a point of the map in pixels.
+- `cell_center`: The middle of a cell, in map pixels or where `opts` place the map.
+- `cell_corners`: The outline of a cell as x1, y1, x2, y2, ... clockwise, for `draw.polygon`.
+- `neighbors`: Cells that share a side: 4, or 6 on a hexagonal map, clockwise from the top. `diagonal` adds the 4 at the corners. Cells outside a finite map are left out.
+- `distance`: Steps between two cells on an empty map.
+- `line`: The cells of a straight line, both ends included.
+- `range`: The cells within so many steps, the middle included. At most 500 steps.
+- `find`: The cells of a layer with this tile, or with one of these tiles.
+- `path`: The cheapest way around walls, both ends included, and its cost. Nil when there is none.
+- `reachable`: Where a unit can go for a cost, nearest first. The first cell is its own, with cost 0.
+- `animate`: Shows `frames` one after another wherever `tile` is drawn. `seconds` is one time for all of them or a list. Nil frames stop it. Animations made in Tiled play without this.
+- `collide2d`: Replace the object's static XY body with merged solid cells. Marker layers require an explicit layer. Returns the number of shapes.
+- `autotile`: Update this cell and those around it. `variants[mask]` selects a tile; mask bits are N, E, S, W, NE, SE, SW, NW. North of an isometric or staggered cell is its upper right side. Hexagons have 6 bits, clockwise from the top.
 
 ### `TileObject` (type)
 
 ```luau
-type TileObject = { id: number?, layer: string, name: string, type: string, shape: "point" | "rectangle", x: number, y: number, width: number, height: number, visible: boolean, properties: { [string]: any }, }
+type TileObject = { id: number?, layer: string, name: string, type: string, shape: "point" | "rectangle", x: number, y: number, width: number, height: number, points: { number }?, visible: boolean, properties: { [string]: any }, }
 ```
 
 A fresh snapshot of a Tiled point or unrotated rectangle, not a Spark scene object.
@@ -356,10 +427,11 @@ A fresh snapshot of a Tiled point or unrotated rectangle, not a Spark scene obje
 - `name`: `string`
 - `type`: `string` - Tiled class, falling back to the legacy type and then the empty string.
 - `shape`: `"point" | "rectangle"`
-- `x`: `number` - Point position or rectangle's top-left corner in pixels, Y down.
+- `x`: `number` - Point position or top-left corner in pixels, Y down. On an isometric map a rectangle is a diamond, and this is the corner of the box around it.
 - `y`: `number`
 - `width`: `number` - Scaled full extents; both zero for a point.
 - `height`: `number`
+- `points`: `{ number }?` - The four corners of a rectangle as x1, y1, x2, y2, ... for `draw.polygon`. Nil for a point.
 - `visible`: `boolean` - Includes inherited visibility, opacity and tint alpha. Hidden objects are still queryable.
 - `properties`: `{ [string]: any }` - Custom JSON values by name. File paths and object IDs are data, not resolved references.
 
@@ -371,6 +443,43 @@ type TileObjectOptions = { origin: (vector | { number } | { x: number, y: number
 
 - `origin`: `(vector | { number } | { x: number, y: number })?` - Map draw origin, after scaling. Default {0, 0}. A vector uses its x and y.
 - `scale`: `number?` - Same positive scale as draw.tilemap. Default 1.
+
+### `TileCell` (type)
+
+```luau
+type TileCell = { column: number, row: number }
+```
+
+One-based column and row of a cell.
+
+- `column`: `number`
+- `row`: `number`
+
+### `TileReach` (type)
+
+```luau
+type TileReach = { column: number, row: number, cost: number }
+```
+
+A cell of `map:reachable` with what it costs to get there.
+
+- `column`: `number`
+- `row`: `number`
+- `cost`: `number`
+
+### `TileWalkOptions` (type)
+
+```luau
+type TileWalkOptions = { layer: string?, blocked: { number }?, solid: boolean?, cost: { [number]: number }?, diagonal: boolean?, max_cost: number?, max_cells: number?, }
+```
+
+- `layer`: `string?` - Layer whose tiles `blocked` and `cost` name. Default the first one.
+- `blocked`: `{ number }?` - Tile IDs nobody can enter, besides the solid ones.
+- `solid`: `boolean?` - Solid cells stop the walk. Default true.
+- `cost`: `{ [number]: number }?` - Cost of a step onto a tile, by its ID. Default 1.
+- `diagonal`: `boolean?` - Also step over the corners of squares and diamonds, for 1.41 of the cost, but not past the corner of a wall.
+- `max_cost`: `number?` - Give up on paths that cost more.
+- `max_cells`: `number?` - Give up after looking at so many cells. Default 200000.
 
 ### `Emitter2d` (class)
 

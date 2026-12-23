@@ -226,12 +226,12 @@
     },
     {
       "name": "ColliderPart2d",
-      "def": "{ shape: (\"box\" | \"circle\" | \"capsule\")?, size: vector?, radius: number?, height: number?, position: vector?, rotation: number?, }",
+      "def": "{ shape: (\"box\" | \"circle\" | \"capsule\" | \"polygon\")?, size: vector?, radius: number?, height: number?, points: { vector }?, position: vector?, rotation: number?, }",
       "doc": "",
       "fields": [
         {
           "name": "shape",
-          "ty": "(\"box\" | \"circle\" | \"capsule\")?",
+          "ty": "(\"box\" | \"circle\" | \"capsule\" | \"polygon\")?",
           "doc": "Default \"box\"."
         },
         {
@@ -250,6 +250,11 @@
           "doc": "Total height including the caps (at least the diameter).\nAt least 0.0001. Default 2.\nUsed by \"capsule\"."
         },
         {
+          "name": "points",
+          "ty": "{ vector }?",
+          "doc": "Three to eight corners in any order, relative to the center of the body.\nUsed by \"polygon\"."
+        },
+        {
           "name": "position",
           "ty": "vector?",
           "doc": "Offset in the body's rigid frame.\nDefault vec3(0, 0, 0)."
@@ -263,7 +268,7 @@
     },
     {
       "name": "Body2dSpec",
-      "def": "{ type: BodyType?, shape: (\"box\" | \"circle\" | \"capsule\")?, size: vector?, radius: number?, height: number?, colliders: { ColliderPart2d }?, mass: number?, friction: number?, bounciness: number?, layer: string?, sensor: boolean?, lock_rotation: boolean?, gravity_scale: number?, damping: number?, angular_damping: number?, ccd: boolean?, solver_iterations: number?, velocity: vector?, angular_velocity: number?, }",
+      "def": "{ type: BodyType?, shape: (\"box\" | \"circle\" | \"capsule\" | \"polygon\")?, size: vector?, radius: number?, height: number?, points: { vector }?, colliders: { ColliderPart2d }?, mass: number?, friction: number?, bounciness: number?, layer: string?, sensor: boolean?, lock_rotation: boolean?, gravity_scale: number?, damping: number?, angular_damping: number?, ccd: boolean?, solver_iterations: number?, velocity: vector?, angular_velocity: number?, }",
       "doc": "",
       "fields": [
         {
@@ -273,7 +278,7 @@
         },
         {
           "name": "shape",
-          "ty": "(\"box\" | \"circle\" | \"capsule\")?",
+          "ty": "(\"box\" | \"circle\" | \"capsule\" | \"polygon\")?",
           "doc": "Shape used when no compound collider parts are present.\nDefault \"box\"."
         },
         {
@@ -290,6 +295,11 @@
           "name": "height",
           "ty": "number?",
           "doc": "Total height including the caps (at least the diameter).\nAt least 0.0001. Default 2.\nUsed by \"capsule\"."
+        },
+        {
+          "name": "points",
+          "ty": "{ vector }?",
+          "doc": "Three to eight corners in any order, relative to the center of the body.\nUsed by \"polygon\"."
         },
         {
           "name": "colliders",
@@ -925,7 +935,7 @@
     },
     {
       "name": "QueryShape2d",
-      "def": "number | vector | { shape: (\"box\" | \"circle\" | \"capsule\")?, size: vector?, radius: number?, height: number? }",
+      "def": "number | vector | { shape: (\"box\" | \"circle\" | \"capsule\" | \"polygon\")?, size: vector?, radius: number?, height: number?, points: { vector | { number } }? }",
       "doc": ""
     },
     {
@@ -2072,6 +2082,107 @@
       ]
     },
     {
+      "name": "BlocksSpec",
+      "def": "{ palette: string, cell: vector?, shadows: boolean?, distance: number?, layer: string?, }",
+      "doc": "The `blocks` component of an object: a level of pieces that stand in the cells of a grid.",
+      "fields": [
+        {
+          "name": "palette",
+          "ty": "string",
+          "doc": "the `.blocks` file with the pieces"
+        },
+        {
+          "name": "cell",
+          "ty": "vector?",
+          "doc": "size of a cell in metres (default: what the palette says, else 1)"
+        },
+        {
+          "name": "shadows",
+          "ty": "boolean?",
+          "doc": "default true"
+        },
+        {
+          "name": "distance",
+          "ty": "number?",
+          "doc": "pieces farther than this are not drawn (default 1000)"
+        },
+        {
+          "name": "layer",
+          "ty": "string?",
+          "doc": "collision layer"
+        }
+      ]
+    },
+    {
+      "name": "BlockCell",
+      "def": "{ cell: vector, piece: string, turn: number }",
+      "doc": "A filled cell. `turn` is one of the 24 ways a piece can stand, 0 to 23.",
+      "fields": [
+        {
+          "name": "cell",
+          "ty": "vector",
+          "doc": ""
+        },
+        {
+          "name": "piece",
+          "ty": "string",
+          "doc": ""
+        },
+        {
+          "name": "turn",
+          "ty": "number",
+          "doc": ""
+        }
+      ]
+    },
+    {
+      "name": "BlockHit",
+      "def": "{ cell: vector?, piece: string?, turn: number?, place: vector, face: vector, point: vector, normal: vector, distance: number, }",
+      "doc": "",
+      "fields": [
+        {
+          "name": "cell",
+          "ty": "vector?",
+          "doc": "absent when the ray met the empty floor"
+        },
+        {
+          "name": "piece",
+          "ty": "string?",
+          "doc": ""
+        },
+        {
+          "name": "turn",
+          "ty": "number?",
+          "doc": ""
+        },
+        {
+          "name": "place",
+          "ty": "vector",
+          "doc": "the cell where a new piece goes: the neighbour on the side the ray came from"
+        },
+        {
+          "name": "face",
+          "ty": "vector",
+          "doc": "direction from `cell` to `place`"
+        },
+        {
+          "name": "point",
+          "ty": "vector",
+          "doc": "in the world"
+        },
+        {
+          "name": "normal",
+          "ty": "vector",
+          "doc": ""
+        },
+        {
+          "name": "distance",
+          "ty": "number",
+          "doc": ""
+        }
+      ]
+    },
+    {
       "name": "SoundEmitterSpec",
       "def": "{ sound: string?, autoplay: boolean?, looping: boolean?, volume: number?, pitch: number?, range: number?, near: number?, falloff: SoundFalloff?, bus: string?, priority: number?, occlusion: boolean?, bend: boolean?, doppler: boolean?, hrtf: boolean?, }",
       "doc": "The `sound` component of an object. With the name of a sound from `sound.define` only `volume` and `pitch` count, on\ntop of what the named sound says.",
@@ -2305,7 +2416,7 @@
     },
     {
       "name": "TileObject",
-      "def": "{ id: number?, layer: string, name: string, type: string, shape: \"point\" | \"rectangle\", x: number, y: number, width: number, height: number, visible: boolean, properties: { [string]: any }, }",
+      "def": "{ id: number?, layer: string, name: string, type: string, shape: \"point\" | \"rectangle\", x: number, y: number, width: number, height: number, points: { number }?, visible: boolean, properties: { [string]: any }, }",
       "doc": "A fresh snapshot of a Tiled point or unrotated rectangle, not a Spark scene object.",
       "fields": [
         {
@@ -2336,7 +2447,7 @@
         {
           "name": "x",
           "ty": "number",
-          "doc": "Point position or rectangle's top-left corner in pixels, Y down."
+          "doc": "Point position or top-left corner in pixels, Y down. On an isometric map a rectangle is a diamond, and this is the\ncorner of the box around it."
         },
         {
           "name": "y",
@@ -2352,6 +2463,11 @@
           "name": "height",
           "ty": "number",
           "doc": ""
+        },
+        {
+          "name": "points",
+          "ty": "{ number }?",
+          "doc": "The four corners of a rectangle as x1, y1, x2, y2, ... for `draw.polygon`. Nil for a point."
         },
         {
           "name": "visible",
@@ -2379,6 +2495,87 @@
           "name": "scale",
           "ty": "number?",
           "doc": "Same positive scale as draw.tilemap. Default 1."
+        }
+      ]
+    },
+    {
+      "name": "TileCell",
+      "def": "{ column: number, row: number }",
+      "doc": "One-based column and row of a cell.",
+      "fields": [
+        {
+          "name": "column",
+          "ty": "number",
+          "doc": ""
+        },
+        {
+          "name": "row",
+          "ty": "number",
+          "doc": ""
+        }
+      ]
+    },
+    {
+      "name": "TileReach",
+      "def": "{ column: number, row: number, cost: number }",
+      "doc": "A cell of `map:reachable` with what it costs to get there.",
+      "fields": [
+        {
+          "name": "column",
+          "ty": "number",
+          "doc": ""
+        },
+        {
+          "name": "row",
+          "ty": "number",
+          "doc": ""
+        },
+        {
+          "name": "cost",
+          "ty": "number",
+          "doc": ""
+        }
+      ]
+    },
+    {
+      "name": "TileWalkOptions",
+      "def": "{ layer: string?, blocked: { number }?, solid: boolean?, cost: { [number]: number }?, diagonal: boolean?, max_cost: number?, max_cells: number?, }",
+      "doc": "",
+      "fields": [
+        {
+          "name": "layer",
+          "ty": "string?",
+          "doc": "Layer whose tiles `blocked` and `cost` name. Default the first one."
+        },
+        {
+          "name": "blocked",
+          "ty": "{ number }?",
+          "doc": "Tile IDs nobody can enter, besides the solid ones."
+        },
+        {
+          "name": "solid",
+          "ty": "boolean?",
+          "doc": "Solid cells stop the walk. Default true."
+        },
+        {
+          "name": "cost",
+          "ty": "{ [number]: number }?",
+          "doc": "Cost of a step onto a tile, by its ID. Default 1."
+        },
+        {
+          "name": "diagonal",
+          "ty": "boolean?",
+          "doc": "Also step over the corners of squares and diamonds, for 1.41 of the cost, but not past the corner of a wall."
+        },
+        {
+          "name": "max_cost",
+          "ty": "number?",
+          "doc": "Give up on paths that cost more."
+        },
+        {
+          "name": "max_cells",
+          "ty": "number?",
+          "doc": "Give up after looking at so many cells. Default 200000."
         }
       ]
     },
@@ -7331,12 +7528,42 @@
         {
           "name": "width",
           "ty": "number",
-          "doc": ""
+          "doc": "Size of the whole map in pixels."
         },
         {
           "name": "height",
           "ty": "number",
           "doc": ""
+        },
+        {
+          "name": "tile_width",
+          "ty": "number",
+          "doc": "Size of the box around one cell."
+        },
+        {
+          "name": "tile_height",
+          "ty": "number",
+          "doc": ""
+        },
+        {
+          "name": "orientation",
+          "ty": "\"orthogonal\" | \"isometric\" | \"staggered\" | \"hexagonal\"",
+          "doc": ""
+        },
+        {
+          "name": "stagger_axis",
+          "ty": "(\"x\" | \"y\")?",
+          "doc": "Which way every second line is moved: \"y\" moves rows, \"x\" moves columns. Nil on square and isometric maps."
+        },
+        {
+          "name": "stagger_index",
+          "ty": "(\"odd\" | \"even\")?",
+          "doc": "Whether the odd or the even lines are moved, counted from 0 as Tiled does."
+        },
+        {
+          "name": "side_length",
+          "ty": "number",
+          "doc": "Length of the straight side of a hexagon, 0 on other maps."
         },
         {
           "name": "layers",
@@ -7458,7 +7685,267 @@
             }
           ],
           "ret": "(number, number)",
-          "doc": ""
+          "doc": "The cell at a point of the map in pixels."
+        },
+        {
+          "name": "cell_center",
+          "generics": "",
+          "params": [
+            {
+              "name": "column",
+              "ty": "number",
+              "optional": false
+            },
+            {
+              "name": "row",
+              "ty": "number",
+              "optional": false
+            },
+            {
+              "name": "opts",
+              "ty": "TileObjectOptions?",
+              "optional": true
+            }
+          ],
+          "ret": "(number, number)",
+          "doc": "The middle of a cell, in map pixels or where `opts` place the map."
+        },
+        {
+          "name": "cell_corners",
+          "generics": "",
+          "params": [
+            {
+              "name": "column",
+              "ty": "number",
+              "optional": false
+            },
+            {
+              "name": "row",
+              "ty": "number",
+              "optional": false
+            },
+            {
+              "name": "opts",
+              "ty": "TileObjectOptions?",
+              "optional": true
+            }
+          ],
+          "ret": "{ number }",
+          "doc": "The outline of a cell as x1, y1, x2, y2, ... clockwise, for `draw.polygon`."
+        },
+        {
+          "name": "neighbors",
+          "generics": "",
+          "params": [
+            {
+              "name": "column",
+              "ty": "number",
+              "optional": false
+            },
+            {
+              "name": "row",
+              "ty": "number",
+              "optional": false
+            },
+            {
+              "name": "opts",
+              "ty": "{ diagonal: boolean? }?",
+              "optional": true
+            }
+          ],
+          "ret": "{ TileCell }",
+          "doc": "Cells that share a side: 4, or 6 on a hexagonal map, clockwise from the top. `diagonal` adds the 4 at the corners.\nCells outside a finite map are left out."
+        },
+        {
+          "name": "distance",
+          "generics": "",
+          "params": [
+            {
+              "name": "column",
+              "ty": "number",
+              "optional": false
+            },
+            {
+              "name": "row",
+              "ty": "number",
+              "optional": false
+            },
+            {
+              "name": "to_column",
+              "ty": "number",
+              "optional": false
+            },
+            {
+              "name": "to_row",
+              "ty": "number",
+              "optional": false
+            },
+            {
+              "name": "opts",
+              "ty": "{ diagonal: boolean? }?",
+              "optional": true
+            }
+          ],
+          "ret": "number",
+          "doc": "Steps between two cells on an empty map."
+        },
+        {
+          "name": "line",
+          "generics": "",
+          "params": [
+            {
+              "name": "column",
+              "ty": "number",
+              "optional": false
+            },
+            {
+              "name": "row",
+              "ty": "number",
+              "optional": false
+            },
+            {
+              "name": "to_column",
+              "ty": "number",
+              "optional": false
+            },
+            {
+              "name": "to_row",
+              "ty": "number",
+              "optional": false
+            }
+          ],
+          "ret": "{ TileCell }",
+          "doc": "The cells of a straight line, both ends included."
+        },
+        {
+          "name": "range",
+          "generics": "",
+          "params": [
+            {
+              "name": "column",
+              "ty": "number",
+              "optional": false
+            },
+            {
+              "name": "row",
+              "ty": "number",
+              "optional": false
+            },
+            {
+              "name": "steps",
+              "ty": "number",
+              "optional": false
+            },
+            {
+              "name": "opts",
+              "ty": "{ diagonal: boolean? }?",
+              "optional": true
+            }
+          ],
+          "ret": "{ TileCell }",
+          "doc": "The cells within so many steps, the middle included. At most 500 steps."
+        },
+        {
+          "name": "find",
+          "generics": "",
+          "params": [
+            {
+              "name": "tile",
+              "ty": "number | { number }",
+              "optional": false
+            },
+            {
+              "name": "layer",
+              "ty": "string?",
+              "optional": true
+            }
+          ],
+          "ret": "{ TileCell }",
+          "doc": "The cells of a layer with this tile, or with one of these tiles."
+        },
+        {
+          "name": "path",
+          "generics": "",
+          "params": [
+            {
+              "name": "column",
+              "ty": "number",
+              "optional": false
+            },
+            {
+              "name": "row",
+              "ty": "number",
+              "optional": false
+            },
+            {
+              "name": "to_column",
+              "ty": "number",
+              "optional": false
+            },
+            {
+              "name": "to_row",
+              "ty": "number",
+              "optional": false
+            },
+            {
+              "name": "opts",
+              "ty": "TileWalkOptions?",
+              "optional": true
+            }
+          ],
+          "ret": "({ TileCell }?, number?)",
+          "doc": "The cheapest way around walls, both ends included, and its cost. Nil when there is none."
+        },
+        {
+          "name": "reachable",
+          "generics": "",
+          "params": [
+            {
+              "name": "column",
+              "ty": "number",
+              "optional": false
+            },
+            {
+              "name": "row",
+              "ty": "number",
+              "optional": false
+            },
+            {
+              "name": "cost",
+              "ty": "number",
+              "optional": false
+            },
+            {
+              "name": "opts",
+              "ty": "TileWalkOptions?",
+              "optional": true
+            }
+          ],
+          "ret": "{ TileReach }",
+          "doc": "Where a unit can go for a cost, nearest first. The first cell is its own, with cost 0."
+        },
+        {
+          "name": "animate",
+          "generics": "",
+          "params": [
+            {
+              "name": "tile",
+              "ty": "number",
+              "optional": false
+            },
+            {
+              "name": "frames",
+              "ty": "{ number }?",
+              "optional": true
+            },
+            {
+              "name": "seconds",
+              "ty": "(number | { number })?",
+              "optional": true
+            }
+          ],
+          "ret": "()",
+          "doc": "Shows `frames` one after another wherever `tile` is drawn. `seconds` is one time for all of them or a list. Nil frames\nstop it. Animations made in Tiled play without this."
         },
         {
           "name": "solid",
@@ -7512,7 +7999,7 @@
             }
           ],
           "ret": "number",
-          "doc": "Replace the object's static XY body with merged solid cells. Marker layers require an explicit layer. Returns the number of rectangles."
+          "doc": "Replace the object's static XY body with merged solid cells. Marker layers require an explicit layer. Returns the number of shapes."
         },
         {
           "name": "autotile",
@@ -7545,7 +8032,7 @@
             }
           ],
           "ret": "number",
-          "doc": "Update this cell and its eight neighbours. `variants[mask]` selects a tile; mask bits are N, E, S, W, NE, SE, SW, NW."
+          "doc": "Update this cell and those around it. `variants[mask]` selects a tile; mask bits are N, E, S, W, NE, SE, SW, NW.\nNorth of an isometric or staggered cell is its upper right side. Hexagons have 6 bits, clockwise from the top."
         },
         {
           "name": "move",
@@ -8483,6 +8970,247 @@
         }
       ],
       "doc": "Music from `sound.music`. `on(\"music_beat\", fn(music, bar, beat))` hears every beat."
+    },
+    {
+      "name": "BlockLevel",
+      "fields": [
+        {
+          "name": "palette",
+          "ty": "string",
+          "doc": ""
+        },
+        {
+          "name": "cell",
+          "ty": "vector",
+          "doc": ""
+        },
+        {
+          "name": "shadows",
+          "ty": "boolean",
+          "doc": ""
+        },
+        {
+          "name": "distance",
+          "ty": "number",
+          "doc": ""
+        },
+        {
+          "name": "read count",
+          "ty": "number",
+          "doc": "Filled cells."
+        },
+        {
+          "name": "read problems",
+          "ty": "{ string }",
+          "doc": "Why pieces are missing; empty when all is well."
+        }
+      ],
+      "methods": [
+        {
+          "name": "get",
+          "generics": "",
+          "params": [
+            {
+              "name": "cell",
+              "ty": "vector",
+              "optional": false
+            }
+          ],
+          "ret": "(string?, number?)",
+          "doc": "The piece in a cell and its turn, or nil."
+        },
+        {
+          "name": "set",
+          "generics": "",
+          "params": [
+            {
+              "name": "cell",
+              "ty": "vector",
+              "optional": false
+            },
+            {
+              "name": "piece",
+              "ty": "string?",
+              "optional": true
+            },
+            {
+              "name": "turn",
+              "ty": "number?",
+              "optional": true
+            }
+          ],
+          "ret": "boolean",
+          "doc": "Puts a piece into a cell; nil empties it. Returns whether something changed."
+        },
+        {
+          "name": "fill",
+          "generics": "",
+          "params": [
+            {
+              "name": "from",
+              "ty": "vector",
+              "optional": false
+            },
+            {
+              "name": "to",
+              "ty": "vector",
+              "optional": false
+            },
+            {
+              "name": "piece",
+              "ty": "string?",
+              "optional": true
+            },
+            {
+              "name": "turn",
+              "ty": "number?",
+              "optional": true
+            }
+          ],
+          "ret": "number",
+          "doc": "Fills the box between two cells, both included. Returns how many cells changed."
+        },
+        {
+          "name": "set_many",
+          "generics": "",
+          "params": [
+            {
+              "name": "cells",
+              "ty": "{ { cell: vector, piece: string?, turn: number? } }",
+              "optional": false
+            }
+          ],
+          "ret": "number",
+          "doc": "Many cells at once: all of them or, after an error, none. Without `piece` a cell is emptied."
+        },
+        {
+          "name": "replace",
+          "generics": "",
+          "params": [
+            {
+              "name": "old",
+              "ty": "string",
+              "optional": false
+            },
+            {
+              "name": "new",
+              "ty": "string?",
+              "optional": true
+            }
+          ],
+          "ret": "number",
+          "doc": "Puts another piece wherever `old` stands; nil removes them."
+        },
+        {
+          "name": "clear",
+          "generics": "",
+          "params": [],
+          "ret": "()",
+          "doc": ""
+        },
+        {
+          "name": "cells",
+          "generics": "",
+          "params": [
+            {
+              "name": "opts",
+              "ty": "{ piece: string?, min: vector?, max: vector? }?",
+              "optional": true
+            }
+          ],
+          "ret": "{ BlockCell }",
+          "doc": "The filled cells, all of them or those of one piece or inside a box."
+        },
+        {
+          "name": "bounds",
+          "generics": "",
+          "params": [],
+          "ret": "(vector?, vector?)",
+          "doc": "Lowest and highest filled cell; nil when there is none."
+        },
+        {
+          "name": "cell_at",
+          "generics": "",
+          "params": [
+            {
+              "name": "point",
+              "ty": "vector",
+              "optional": false
+            }
+          ],
+          "ret": "vector",
+          "doc": "The cell around a point of the world, and the middle of a cell in the world."
+        },
+        {
+          "name": "position",
+          "generics": "",
+          "params": [
+            {
+              "name": "cell",
+              "ty": "vector",
+              "optional": false
+            }
+          ],
+          "ret": "vector",
+          "doc": ""
+        },
+        {
+          "name": "raycast",
+          "generics": "",
+          "params": [
+            {
+              "name": "origin",
+              "ty": "vector",
+              "optional": false
+            },
+            {
+              "name": "dir",
+              "ty": "vector",
+              "optional": false
+            },
+            {
+              "name": "max",
+              "ty": "number?",
+              "optional": true
+            },
+            {
+              "name": "opts",
+              "ty": "{ floor: number?, whole: boolean? }?",
+              "optional": true
+            }
+          ],
+          "ret": "BlockHit?",
+          "doc": "The first piece a ray meets (default 1000 m). `floor` also accepts the plane below that layer of cells, for building on\nempty ground; `whole` takes a piece for the whole box of its cell."
+        },
+        {
+          "name": "pieces",
+          "generics": "",
+          "params": [],
+          "ret": "{ string }",
+          "doc": "Names of the pieces in the palette."
+        },
+        {
+          "name": "to_text",
+          "generics": "",
+          "params": [],
+          "ret": "string",
+          "doc": "The cells as text, for saves and the network."
+        },
+        {
+          "name": "from_text",
+          "generics": "",
+          "params": [
+            {
+              "name": "text",
+              "ty": "string",
+              "optional": false
+            }
+          ],
+          "ret": "()",
+          "doc": ""
+        }
+      ],
+      "doc": "The level of an object's `blocks` component (`obj:blocks()`). Cells are vectors of whole numbers."
     },
     {
       "name": "SoundEmitter",
@@ -10114,6 +10842,19 @@
           ],
           "ret": "SoundEmitter",
           "doc": "With a path, the name of a sound or a table: gives the object a sound, or replaces it. Without: the one it has."
+        },
+        {
+          "name": "blocks",
+          "generics": "",
+          "params": [
+            {
+              "name": "spec",
+              "ty": "(string | BlocksSpec)?",
+              "optional": true
+            }
+          ],
+          "ret": "BlockLevel",
+          "doc": "With the path of a palette or a table: gives the object a level of pieces, or replaces it. Without: the one it has."
         },
         {
           "name": "root_motion",
@@ -13113,7 +13854,7 @@
               }
             ],
             "ret": "Model",
-            "doc": ""
+            "doc": "a .glb, .gltf, .fbx or .blend file (the last needs an installed Blender the first time)"
           }
         },
         {
@@ -17071,6 +17812,67 @@
       "doc": ""
     },
     {
+      "name": "Blocks",
+      "members": [
+        {
+          "Function": {
+            "name": "turned",
+            "generics": "",
+            "params": [
+              {
+                "name": "turn",
+                "ty": "number",
+                "optional": false
+              },
+              {
+                "name": "axis",
+                "ty": "\"x\" | \"y\" | \"z\" | vector",
+                "optional": false
+              },
+              {
+                "name": "quarters",
+                "ty": "number?",
+                "optional": true
+              }
+            ],
+            "ret": "number",
+            "doc": "The turn after quarter turns (default 1) about an axis of the level."
+          }
+        },
+        {
+          "Function": {
+            "name": "rotation",
+            "generics": "",
+            "params": [
+              {
+                "name": "turn",
+                "ty": "number",
+                "optional": false
+              }
+            ],
+            "ret": "vector",
+            "doc": "A turn as a rotation, and the turn closest to a rotation."
+          }
+        },
+        {
+          "Function": {
+            "name": "turn_of",
+            "generics": "",
+            "params": [
+              {
+                "name": "rotation",
+                "ty": "vector",
+                "optional": false
+              }
+            ],
+            "ret": "number",
+            "doc": ""
+          }
+        }
+      ],
+      "doc": "The 24 turns of a piece in a `blocks` level."
+    },
+    {
       "name": "Tilemap",
       "members": [
         {
@@ -17080,12 +17882,12 @@
             "params": [
               {
                 "name": "opts",
-                "ty": "{ texture: Texture | string, tile: number?, columns: number, set_columns: number?, solid: { number }?, data: { number }?, layers: { { name: string, data: { number } } }?, }",
+                "ty": "{ texture: Texture | string,  tile: (number | vector | { number })?,  art: (number | vector | { number })?, columns: number, set_columns: number?, solid: { number }?, data: { number }?, layers: { { name: string, data: { number } } }?,  orientation: (\"orthogonal\" | \"isometric\" | \"staggered\" | \"hexagonal\")?,  stagger_axis: (\"x\" | \"y\")?, stagger_index: (\"odd\" | \"even\")?,  side_length: number?, }",
                 "optional": false
               }
             ],
             "ret": "Tilemap",
-            "doc": ""
+            "doc": "Size of a cell. Default 16.\nSize of one picture of the texture when it is not that of a cell. It stands on the lower left corner of the cell.\nDefault \"orthogonal\".\nAs in Tiled: rows (\"y\") or columns (\"x\") are moved, the odd or the even ones. Default \"y\" and \"odd\".\nLength of the straight side of a hexagon."
           }
         },
         {
@@ -17100,7 +17902,7 @@
               }
             ],
             "ret": "Tilemap",
-            "doc": "Load an orthogonal Tiled JSON map by path or asset ID. Use CSV layer data and image atlases (inline or external .tsj).\nA boolean spark.markers on a layer or group excludes its cells from automatic drawing and collisions.\nRead points and rectangles with map:objects or map:object. An object-only level needs no tileset."
+            "doc": "Load a Tiled JSON map of any orientation by path or asset ID. Use CSV layer data and image atlases (inline or external .tsj).\nA boolean spark.markers on a layer or group excludes its cells from automatic drawing and collisions.\nRead points and rectangles with map:objects or map:object. An object-only level needs no tileset."
           }
         }
       ],
@@ -21900,6 +22702,70 @@
             "transient": false
           },
           {
+            "name": "map_uvs",
+            "kind": "struct",
+            "luau_type": "MapTable",
+            "doc": "Imported coordinates of the normal, ORM and emissive maps where they differ from the base texture's: another UV\nset or a transform of their own. Applied after material tiling, like the fabric ones.",
+            "default": {
+              "emissive": {
+                "second": false,
+                "u": [
+                  1.0,
+                  0.0,
+                  0.0
+                ],
+                "v": [
+                  0.0,
+                  1.0,
+                  0.0
+                ]
+              },
+              "metallic_roughness": {
+                "second": false,
+                "u": [
+                  1.0,
+                  0.0,
+                  0.0
+                ],
+                "v": [
+                  0.0,
+                  1.0,
+                  0.0
+                ]
+              },
+              "normal": {
+                "second": false,
+                "u": [
+                  1.0,
+                  0.0,
+                  0.0
+                ],
+                "v": [
+                  0.0,
+                  1.0,
+                  0.0
+                ]
+              },
+              "normal_scale": 1.0,
+              "occlusion": {
+                "second": false,
+                "u": [
+                  1.0,
+                  0.0,
+                  0.0
+                ],
+                "v": [
+                  0.0,
+                  1.0,
+                  0.0
+                ]
+              }
+            },
+            "read_only": false,
+            "hidden": true,
+            "transient": false
+          },
+          {
             "name": "transmission",
             "kind": "float",
             "luau_type": "number",
@@ -22764,7 +23630,7 @@
           {
             "name": "shape",
             "kind": "enum",
-            "luau_type": "\"box\" | \"circle\" | \"capsule\"",
+            "luau_type": "\"box\" | \"circle\" | \"capsule\" | \"polygon\"",
             "doc": "Shape used when no compound collider parts are present.",
             "default": {
               "size": [
@@ -22848,6 +23714,35 @@
                       "min": 0.0001,
                       "clamp": false
                     },
+                    "read_only": false,
+                    "hidden": false,
+                    "transient": false
+                  }
+                ]
+              },
+              {
+                "name": "polygon",
+                "doc": "Convex polygon.",
+                "fields": [
+                  {
+                    "name": "points",
+                    "kind": "list",
+                    "luau_type": "{ vector }",
+                    "doc": "Three to eight corners in any order, relative to the center of the body.",
+                    "default": [
+                      [
+                        -0.5,
+                        -0.5
+                      ],
+                      [
+                        0.5,
+                        -0.5
+                      ],
+                      [
+                        0.0,
+                        0.5
+                      ]
+                    ],
                     "read_only": false,
                     "hidden": false,
                     "transient": false
@@ -24888,6 +25783,90 @@
         ]
       },
       {
+        "name": "blocks",
+        "doc": "A level made of pieces that stand in the cells of a grid.",
+        "required": false,
+        "lua_scope": "handle:blocks",
+        "fields": [
+          {
+            "name": "palette",
+            "kind": "string",
+            "luau_type": "string",
+            "doc": "The `.blocks` file with the pieces.",
+            "default": "",
+            "read_only": false,
+            "hidden": false,
+            "transient": false
+          },
+          {
+            "name": "cell",
+            "kind": "vec3",
+            "luau_type": "vector",
+            "doc": "Width, height and length of a cell in metres.",
+            "default": [
+              1.0,
+              1.0,
+              1.0
+            ],
+            "range": {
+              "min": 0.01,
+              "max": 1000.0,
+              "clamp": false
+            },
+            "unit": "m",
+            "read_only": false,
+            "hidden": false,
+            "transient": false
+          },
+          {
+            "name": "shadows",
+            "kind": "bool",
+            "luau_type": "boolean",
+            "doc": "The pieces cast shadows.",
+            "default": true,
+            "read_only": false,
+            "hidden": false,
+            "transient": false
+          },
+          {
+            "name": "distance",
+            "kind": "float",
+            "luau_type": "number",
+            "doc": "Pieces farther than this from the camera are not drawn.",
+            "default": 1000.0,
+            "range": {
+              "min": 1.0,
+              "max": 100000.0,
+              "clamp": false
+            },
+            "unit": "m",
+            "read_only": false,
+            "hidden": false,
+            "transient": false
+          },
+          {
+            "name": "layer",
+            "kind": "string",
+            "luau_type": "string",
+            "doc": "Collision layer of the pieces; empty is the default one.",
+            "default": "",
+            "read_only": false,
+            "hidden": false,
+            "transient": false
+          },
+          {
+            "name": "cells",
+            "kind": "list",
+            "luau_type": "{ string }",
+            "doc": "Which piece stands where: a line per chunk of 16 x 16 x 16 cells.",
+            "default": [],
+            "read_only": false,
+            "hidden": true,
+            "transient": false
+          }
+        ]
+      },
+      {
         "name": "camera_rig",
         "doc": "Authored camera rig component attached to a scene object (persisted in `.scene`/`.prefab` and Inspector).",
         "required": false,
@@ -25432,6 +26411,208 @@
             "luau_type": "{ SequenceTrack }",
             "doc": "",
             "default": [],
+            "read_only": false,
+            "hidden": false,
+            "transient": false
+          }
+        ]
+      },
+      {
+        "name": "sound",
+        "doc": "The `sound` component. With the name of a sound event the event says how it sounds, and only the volume and the\npitch here are applied on top.",
+        "required": false,
+        "lua_scope": "handle:sound",
+        "fields": [
+          {
+            "name": "sound",
+            "kind": "asset",
+            "luau_type": "Sound",
+            "doc": "A file, or the name of a sound event.",
+            "default": "",
+            "read_only": false,
+            "hidden": false,
+            "transient": false
+          },
+          {
+            "name": "autoplay",
+            "kind": "bool",
+            "luau_type": "boolean",
+            "doc": "Starts with the scene.",
+            "default": true,
+            "read_only": false,
+            "hidden": false,
+            "transient": false
+          },
+          {
+            "name": "looping",
+            "kind": "bool",
+            "luau_type": "boolean",
+            "doc": "",
+            "default": true,
+            "read_only": false,
+            "hidden": false,
+            "transient": false
+          },
+          {
+            "name": "volume",
+            "kind": "float",
+            "luau_type": "number",
+            "doc": "",
+            "default": 1.0,
+            "range": {
+              "min": 0.0,
+              "max": 100.0,
+              "clamp": true
+            },
+            "step": 0.05,
+            "read_only": false,
+            "hidden": false,
+            "transient": false
+          },
+          {
+            "name": "pitch",
+            "kind": "float",
+            "luau_type": "number",
+            "doc": "",
+            "default": 1.0,
+            "range": {
+              "min": 0.01,
+              "max": 100.0,
+              "clamp": true
+            },
+            "step": 0.05,
+            "read_only": false,
+            "hidden": false,
+            "transient": false
+          },
+          {
+            "name": "range",
+            "kind": "float",
+            "luau_type": "number",
+            "doc": "Silent from here on; 0 = heard everywhere.",
+            "default": 20.0,
+            "range": {
+              "min": 0.0,
+              "max": 100000.0,
+              "clamp": true
+            },
+            "step": 0.5,
+            "unit": "m",
+            "read_only": false,
+            "hidden": false,
+            "transient": false
+          },
+          {
+            "name": "near",
+            "kind": "float",
+            "luau_type": "number",
+            "doc": "Full volume up to here.",
+            "default": 1.0,
+            "range": {
+              "min": 0.0,
+              "max": 100000.0,
+              "clamp": true
+            },
+            "step": 0.5,
+            "unit": "m",
+            "read_only": false,
+            "hidden": false,
+            "transient": false
+          },
+          {
+            "name": "falloff",
+            "kind": "enum",
+            "luau_type": "\"smooth\" | \"linear\" | \"inverse\" | \"flat\"",
+            "doc": "",
+            "default": "smooth",
+            "read_only": false,
+            "hidden": false,
+            "transient": false,
+            "variants": [
+              {
+                "name": "smooth",
+                "doc": "Fast at first, then slowly to nothing.",
+                "fields": []
+              },
+              {
+                "name": "linear",
+                "doc": "",
+                "fields": []
+              },
+              {
+                "name": "inverse",
+                "doc": "Half as loud at every doubling of the distance beyond `near`.",
+                "fields": []
+              },
+              {
+                "name": "flat",
+                "doc": "The same everywhere within the range.",
+                "fields": []
+              }
+            ]
+          },
+          {
+            "name": "bus",
+            "kind": "string",
+            "luau_type": "string",
+            "doc": "Mixer bus; empty = none.",
+            "default": "",
+            "read_only": false,
+            "hidden": false,
+            "transient": false
+          },
+          {
+            "name": "priority",
+            "kind": "float",
+            "luau_type": "number",
+            "doc": "Who is heard when there are too many, 0..1.",
+            "default": 0.5,
+            "range": {
+              "min": 0.0,
+              "max": 1.0,
+              "clamp": true
+            },
+            "step": 0.05,
+            "read_only": false,
+            "hidden": false,
+            "transient": false
+          },
+          {
+            "name": "occlusion",
+            "kind": "bool",
+            "luau_type": "boolean",
+            "doc": "",
+            "default": false,
+            "read_only": false,
+            "hidden": false,
+            "transient": false
+          },
+          {
+            "name": "bend",
+            "kind": "bool",
+            "luau_type": "boolean",
+            "doc": "Behind a wall it comes around the corner.",
+            "default": false,
+            "read_only": false,
+            "hidden": false,
+            "transient": false
+          },
+          {
+            "name": "doppler",
+            "kind": "bool",
+            "luau_type": "boolean",
+            "doc": "",
+            "default": false,
+            "read_only": false,
+            "hidden": false,
+            "transient": false
+          },
+          {
+            "name": "hrtf",
+            "kind": "bool",
+            "luau_type": "boolean",
+            "doc": "",
+            "default": false,
             "read_only": false,
             "hidden": false,
             "transient": false

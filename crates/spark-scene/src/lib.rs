@@ -52,7 +52,7 @@ pub use reload::{PrefabUpdate, ReloadReport, reload_prefabs, reload_prefabs_with
 pub use spark_core::doc::finish_replacing;
 pub use spark_core::doc::{Environment, FileKind, FileNode, SceneFile};
 pub use stream::{CellGrid, DEFAULT_CELL_SIZE, PERSISTENT_SCENE, SplitWorld, WORLD_MANIFEST_FILE, WorldManifest, split_scene, write_world};
-pub use world::{SavedScene, SceneLoad, WorldError, load_scene, load_scene_staged, save_scene, save_scene_as, spawn_prefab};
+pub use world::{SavedScene, SceneLoad, WorldError, load_scene, load_scene_staged, piece_prefab, save_scene, save_scene_as, spawn_prefab};
 pub use write::{to_string, to_string_lossy};
 
 /// A file brought to the current format.

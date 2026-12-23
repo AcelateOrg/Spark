@@ -73,7 +73,7 @@ struct Session {
 }
 
 /// A session made on the build thread, handed to the UI thread.
-struct Built(Session);
+struct Built(Box<Session>);
 
 // SAFETY: `ScriptGame` is not `Send` only because of the `Rc`s and the Luau state inside it. The build thread makes the
 // whole session, keeps no reference into it (no clone of any of those `Rc`s survives the build closure) and sends it
@@ -743,7 +743,7 @@ impl Viewport {
         });
         let spawned = std::thread::Builder::new().name("spark-viewport-build".into()).spawn(move || {
             let built = match run_guarded(move || build_session(entry, play, mute, size, profile, debug_host)) {
-                Ok(result) => result.map(Built).map_err(BuildError::Manifest),
+                Ok(result) => result.map(|session| Built(Box::new(session))).map_err(BuildError::Manifest),
                 Err(message) => Err(BuildError::Panic(message)),
             };
             // A newer build replaced this one: the receiver is gone and the session is dropped here.
@@ -777,7 +777,7 @@ impl Viewport {
                 self.play_tree = PlayTree::default();
                 self.captured = (!play).then(SystemTime::now);
                 self.cam = FlyCam::from_camera(&session.world.scene.camera, self.cam.speed);
-                if let Some(old) = self.session.replace(session) {
+                if let Some(old) = self.session.replace(*session) {
                     let _ = run_guarded(move || drop(old));
                 }
                 // The panel may have been opened or closed while the game was building.
@@ -887,10 +887,10 @@ impl Viewport {
             }
         }
         let (Some(worker), Some(session)) = (&self.frames, self.session.take()) else { return false };
-        match worker.run(Built(session), dt) {
+        match worker.run(Built(Box::new(session)), dt) {
             Ok(()) => self.held = true,
             Err(Built(session)) => {
-                self.session = Some(session);
+                self.session = Some(*session);
                 self.frames = None;
             }
         }
@@ -904,7 +904,7 @@ impl Viewport {
             script_debug::Frame::Held => return false,
             script_debug::Frame::Done((Built(session), result)) => {
                 self.held = false;
-                self.session = Some(session);
+                self.session = Some(*session);
                 self.after_frame(result);
             }
             script_debug::Frame::Lost => {

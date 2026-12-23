@@ -78,7 +78,7 @@ use crate::material::{Material, TextureTransform};
 use crate::mesh::Aabb;
 use crate::node_id::NodeId;
 use crate::physics::{Body, BodyKind, ColliderPart, Shape};
-use crate::physics2d::{Body2d, ColliderPart2d, Shape2d};
+use crate::physics2d::{Body2d, ColliderPart2d, Outline2d, Shape2d};
 use crate::scene::{Fog, Interp, Light, LightKind, Object, ObjectId, ScriptComponent, Sky, Sun, Transform};
 use crate::ui::{Rect, WidgetInfo, WidgetStyle};
 use crate::world::World;
@@ -1063,14 +1063,15 @@ struct BodySnap {
 const BODY_VALUES: [&str; 5] = ["surface", "conveyor", "one_way", "climbable", "zone"];
 
 /// [`Shape2d`].
-#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 enum Shape2dSnap {
     Box { size: [f32; 2] },
     Circle { radius: f32 },
     Capsule { radius: f32, height: f32 },
+    Polygon { points: Vec<[f32; 2]> },
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 struct Collider2dSnap {
     shape: Shape2dSnap,
     position: [f32; 2],
@@ -1154,9 +1155,10 @@ struct ParticleSnap {
 /// Fields of an emitter that a snapshot keeps as values, when they are not at their defaults.
 const EMITTER_VALUES: [&str; 8] = ["size_curve", "colors", "style", "lit", "forces", "collide", "children", "light"];
 /// Components that a snapshot keeps as values.
-const VALUE_COMPONENTS: [&str; 12] = [
+const VALUE_COMPONENTS: [&str; 13] = [
     "sequence",
     "sound",
+    "blocks",
     "vehicle",
     "spline",
     "decal",
@@ -1634,12 +1636,12 @@ fn body2d_snap(body: &Body2d) -> Body2dSnap {
 fn body2d_from_snap(snap: &Body2dSnap) -> Body2d {
     Body2d {
         kind: snap.kind.back(),
-        shape: shape2d_from_snap(snap.shape),
+        shape: shape2d_from_snap(&snap.shape),
         colliders: snap
             .colliders
             .iter()
             .map(|part| ColliderPart2d {
-                shape: shape2d_from_snap(part.shape),
+                shape: shape2d_from_snap(&part.shape),
                 position: Vec2::from_array(part.position),
                 rotation: part.rotation,
             })
@@ -1668,14 +1670,19 @@ fn shape2d_snap(shape: Shape2d) -> Shape2dSnap {
         Shape2d::Box { size } => Shape2dSnap::Box { size: size.to_array() },
         Shape2d::Circle { radius } => Shape2dSnap::Circle { radius },
         Shape2d::Capsule { radius, height } => Shape2dSnap::Capsule { radius, height },
+        Shape2d::Polygon { points } => Shape2dSnap::Polygon { points: points.points().iter().map(|p| p.to_array()).collect() },
     }
 }
 
-fn shape2d_from_snap(snap: Shape2dSnap) -> Shape2d {
-    match snap {
+fn shape2d_from_snap(snap: &Shape2dSnap) -> Shape2d {
+    match *snap {
         Shape2dSnap::Box { size } => Shape2d::Box { size: Vec2::from_array(size) },
         Shape2dSnap::Circle { radius } => Shape2d::Circle { radius },
         Shape2dSnap::Capsule { radius, height } => Shape2d::Capsule { radius, height },
+        Shape2dSnap::Polygon { ref points } => {
+            let points: Vec<Vec2> = points.iter().copied().map(Vec2::from_array).collect();
+            Shape2d::Polygon { points: Outline2d::new(&points).unwrap_or_default() }
+        }
     }
 }
 
