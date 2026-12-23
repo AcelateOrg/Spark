@@ -13,6 +13,11 @@ use crate::toasts::Toasts;
 use crate::welcome::WelcomeScreen;
 use crate::workspace::Workspace;
 
+/// The window with a project open, on the welcome screen, and at least.
+pub const WORK_SIZE: [f32; 2] = [1440.0, 880.0];
+pub const HUB_SIZE: [f32; 2] = [900.0, 640.0];
+pub const MIN_SIZE: [f32; 2] = [820.0, 520.0];
+
 /// What a screen asks the app to do.
 #[derive(Debug)]
 pub enum AppAction {
@@ -22,6 +27,8 @@ pub enum AppAction {
         dir: PathBuf,
         title: String,
         template: Template,
+        /// Make it a Git repository too.
+        git: bool,
     },
     CloseProject,
     /// Language / scale / ... changed: apply and save.
@@ -40,6 +47,8 @@ pub struct EditorApp {
     saved_settings: Option<Settings>,
     screen: Screen,
     toasts: Toasts,
+    /// The window has the size for a project, not for the welcome screen.
+    wide: bool,
     applied_scale: f32,
     window_title: String,
     /// The window close button was pressed with unsaved files: ask first.
@@ -104,6 +113,7 @@ impl EditorApp {
         let mut app = Self {
             screen: Screen::Welcome(WelcomeScreen::new(&settings)),
             applied_scale: settings.ui_scale,
+            wide: target.is_some(),
             settings,
             saved_settings,
             toasts: Toasts::default(),
@@ -158,11 +168,42 @@ impl EditorApp {
         }
     }
 
-    fn create_project(&mut self, dir: PathBuf, title: String, template: Template) {
+    /// The welcome screen is a small window, a project a large one. A size the person chose stays as it is.
+    fn fit_window(&mut self, ctx: &egui::Context) {
+        let work = matches!(self.screen, Screen::Workspace(_));
+        if self.wide == work || self.smoke.is_some() || self.shot.is_some() {
+            return;
+        }
+        self.wide = work;
+        let (from, to) = if work { (HUB_SIZE, WORK_SIZE) } else { (WORK_SIZE, HUB_SIZE) };
+        let (size, outer, screen, free) = ctx.input(|i| {
+            let v = i.viewport();
+            let free = !v.maximized.unwrap_or(false) && !v.fullscreen.unwrap_or(false);
+            (v.inner_rect.map(|r| r.size()), v.outer_rect, v.monitor_size, free)
+        });
+        // The viewport counts in points of the interface, the first size was given in points of the system.
+        let zoom = ctx.zoom_factor();
+        let (from, to) = (egui::Vec2::from(from) / zoom, egui::Vec2::from(to) / zoom);
+        let untouched = size.is_some_and(|size| (size - from).abs().max_elem() < 3.0);
+        if !free || !untouched {
+            return;
+        }
+        let to = screen.map_or(to, |screen| to.min(screen * 0.94));
+        ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(to));
+        if let Some(outer) = outer {
+            let at = (outer.center() - to * 0.5).max(egui::pos2(0.0, 0.0));
+            ctx.send_viewport_cmd(egui::ViewportCommand::OuterPosition(at));
+        }
+    }
+
+    fn create_project(&mut self, dir: PathBuf, title: String, template: Template, git: bool) {
         match spark_project::create_from(&dir, &title, template) {
             Ok(dir) => {
                 if let Some(parent) = dir.parent() {
                     self.settings.projects_dir = Some(parent.to_path_buf());
+                }
+                if git && let Err(e) = crate::os::git_init(&dir) {
+                    self.toasts.error(tf("welcome.git_failed", &[("error", &e)]));
                 }
                 self.toasts.success(tf("welcome.created", &[("name", &title)]));
                 self.open_project(&dir, Some(template));
@@ -399,12 +440,13 @@ impl eframe::App for EditorApp {
         };
         match action {
             Some(AppAction::OpenProject(p)) => self.open_project(&p, None),
-            Some(AppAction::CreateProject { dir, title, template }) => self.create_project(dir, title, template),
+            Some(AppAction::CreateProject { dir, title, template, git }) => self.create_project(dir, title, template, git),
             Some(AppAction::CloseProject) => self.close_project(),
             Some(AppAction::SettingsChanged) => self.apply_settings(&ctx),
             Some(AppAction::Quit) => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
             None => {}
         }
+        self.fit_window(&ctx);
         let zoom = ctx.data_mut(|d| d.remove_temp::<f32>(egui::Id::new("scale-preview"))).unwrap_or(self.settings.ui_scale);
         if !ctx.input(|i| i.pointer.any_down()) && self.applied_scale != zoom {
             self.applied_scale = zoom;

@@ -89,8 +89,8 @@ fn main() -> eframe::Result {
         viewport: viewport
             .with_title("Spark Editor")
             .with_app_id("spark-editor")
-            .with_inner_size(shot_size().unwrap_or([1440.0, 880.0]))
-            .with_min_inner_size([820.0, 520.0]),
+            .with_inner_size(shot_size().unwrap_or(if target.is_some() { app::WORK_SIZE } else { app::HUB_SIZE }))
+            .with_min_inner_size(app::MIN_SIZE),
         centered: true,
         wgpu_options: wgpu_options(),
         ..Default::default()
