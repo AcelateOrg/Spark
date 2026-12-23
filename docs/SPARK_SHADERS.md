@@ -18,12 +18,12 @@ fall back to `default_vertex` / `default_fragment`.
 ## Params
 
 Declare `struct Params { ... }` (f32, i32, u32, vec2/3/4<f32>; up to 256 bytes) and read `params.x` in WGSL.
-From Luau every field is a property of the Shader, starting at 0:
+From Luau every field is a property of the Shader. It starts at 0, or at what a comment behind the field says:
 
 ```wgsl
 struct Params {
-    strength: f32,
-    tint: vec4<f32>,
+    strength: f32,       // = 0.5
+    tint: vec4<f32>,     // = 1, 0.5, 0.2, 1
 }
 ```
 ```lua
@@ -59,15 +59,12 @@ frame.shadow_cascades[i], frame.shadow_splits, frame.shadow_offsets, frame.shado
 frame.light_shadow_view_proj[cube * 6 + face], frame.light_shadow  // light shadow cubes (faces +X -X +Y -Y +Z -Z); enabled, 1/size
 frame.prev_view_proj                                        // view_proj of the previous frame (motion vectors, reprojection)
 frame.sky_top.rgb, frame.sky_bottom.rgb, frame.sky          // sky gradient (linear); enabled, cubemap blend, lighting, cubemap mips
-frame.prev_view_proj                                        // view_proj of the previous frame (motion vectors, reprojection)
 params                                                      // your struct Params
 texture1, texture2, linear_sampler, nearest_sampler
 linear_to_srgb(rgb), srgb_to_linear(rgb)
 ```
 
 All colors are linear; the engine converts to the screen at the end. The scene and intermediate post images are
-16-bit float where the GPU supports it, so `input_color` can return values above 1 (bright lights); they are clipped
-when written to the screen unless a tonemapper runs. The scene and intermediate post images are
 16-bit float where the GPU supports it, so `input_color` can return values above 1 (bright lights); they are clipped
 when written to the screen unless a tonemapper runs.
 
@@ -123,6 +120,21 @@ sky_color(dir, blur) -> vec3<f32>          // sky in a world direction (blur 0 =
 ambient_light(normal) -> vec3<f32>         // indirect light: the sky with sky lighting on, else frame.ambient
 ambient_reflection(dir, roughness) -> vec3<f32>  // environment reflection along `dir` (PBR specular ambient)
 default_fragment(f) -> vec4<f32>
+shade_surface(f, s) -> vec4<f32>           // all the light of the built-in shader on a surface of your own, with fog
+struct SparkSurface { color: vec4<f32>, normal: vec3<f32>, metallic: f32, roughness: f32, occlusion: f32, emissive: vec3<f32> }
+```
+
+`shade_surface` is the short way to a material that looks like the built-in ones and only computes its colors itself:
+
+```wgsl
+fn fragment(f: Fragment) -> vec4<f32> {
+    var s: SparkSurface;
+    s.color = vec4<f32>(mix(vec3<f32>(0.1, 0.3, 0.05), vec3<f32>(1.0), smoothstep(0.6, 0.8, f.normal.y)), 1.0);   // snow on top
+    s.normal = normalize(f.normal);
+    s.roughness = 0.8;
+    s.occlusion = 1.0;
+    return shade_surface(f, s);
+}
 ```
 
 Toon:
@@ -157,9 +169,129 @@ which disables early depth testing: every covered pixel runs the full fragment s
 effect an option, keep one file and switch it at runtime: `s.vertex = false` uses the engine's vertex stage and plain
 depth (the `fn vertex` stays in the file, unused).
 
+## Material graphs
+
+A surface shader can be put together from nodes and wires instead of code: a file `*.graph.toml`. The editor opens it as a
+graph with a preview (New, Material graph); it is also short enough to write by hand. The engine turns it into WGSL when it
+loads it, so everything else is the same: `Shader.load("shaders/lava.graph.toml")`, params, hot reload, `spark check`.
+
+```toml
+[params.hot]               # lava.hot = Color.rgb(...) in a script
+value = [6.0, 1.6, 0.2]    # 1 to 4 numbers; colors are linear
+color = true               # the editor shows it as a color
+
+[[nodes]]
+id = "cells"
+kind = "cells"
+scale = 8                  # an input without a wire holds a value
+
+[[nodes]]
+id = "crack"
+kind = "smoothstep"
+from = 0.18
+to = 0.02
+x = "cells.border"         # a wire from the output "border" of the node "cells"
+
+[[nodes]]
+id = "hot"
+kind = "param"
+param = "hot"
+
+[[nodes]]
+id = "glow"
+kind = "multiply"
+a = "hot.value"
+b = "crack.value"
+
+[[nodes]]
+id = "surface"             # what goes in here is drawn
+kind = "surface"
+color = [0.05, 0.04, 0.04]
+emissive = "glow.value"
+```
+
+Numbers, vectors and colors fit into each other: one number fills all places, a longer vector is cut. Inputs of `math` nodes
+take what comes in. `offset` of the surface moves the vertices, in meters in the world; shadows keep the shape of the mesh.
+`unlit = true` leaves out the light. A `code` node is an expression, or lines with `return`, over `a`, `b`, `c` and `d`;
+`width` says how many numbers it gives. `at = [x, y]` is where the editor draws the node, without it the editor arranges them.
+
+| kind | takes | gives | |
+|---|---|---|---|
+| **output** | | | |
+| `surface` | `color`, `metallic`, `roughness`, `emissive`, `opacity`, `occlusion`, `normal`, `offset`, `unlit` |  | What is drawn: everything ends here |
+| **input** | | | |
+| `uv` |  | `uv`, `uv2` | Where on the texture this point is |
+| `position` |  | `world`, `local`, `object` | The point in the world, from the middle of the object, or that middle |
+| `normal` |  | `normal` | Where the surface faces |
+| `view` |  | `direction`, `distance`, `screen` | Direction and distance to the camera, and the place on the screen |
+| `time` | `speed` | `time`, `wave` | Seconds since the start, or a wave from 0 to 1 |
+| `vertex_color` |  | `color`, `alpha` | The color painted on the mesh |
+| `material` |  | `color`, `alpha`, `data` | Color and data of the material that wears the shader |
+| `param` | `param` | `value` | A value the game changes |
+| `number` | `value` | `value` | One number |
+| `vector` | `value` | `value` | Three numbers |
+| `color` | `value` | `value` | One color |
+| **texture** | | | |
+| `texture` | `uv`, `map` | `color`, `alpha`, `r`, `g`, `b` | Reads a texture of the material |
+| `triplanar` | `position`, `scale`, `sharpness`, `map` | `color`, `alpha` | Projects a texture from three sides: no texture coordinates needed |
+| `normal_map` | `uv`, `strength` | `normal` | Bumps from the normal map of the material |
+| `bump` | `height`, `strength` | `normal` | Bumps from any value: high is bright |
+| **coordinates** | | | |
+| `tiling` | `uv`, `tile`, `offset` | `uv` | Repeats and moves coordinates |
+| `scroll` | `uv`, `speed` | `uv` | Moves coordinates with time |
+| `rotate` | `uv`, `center`, `angle` | `uv` | Turns coordinates around a point, in degrees |
+| `polar` | `uv`, `center` | `angle`, `radius` | Angle and distance from a point |
+| **pattern** | | | |
+| `noise` | `uv`, `scale` | `value` | Smooth random spots |
+| `clouds` | `uv`, `scale`, `octaves`, `roughness` | `value` | Noise of several sizes in one |
+| `cells` | `uv`, `scale`, `jitter` | `distance`, `border`, `random` | Cells around random points: scales, cracks, stones |
+| `checker` | `uv`, `scale` | `value` | A chessboard |
+| `bricks` | `uv`, `tile`, `gap`, `shift` | `value`, `random` | Rows of bricks with gaps |
+| **light** | | | |
+| `fresnel` | `normal`, `power` | `value` | Bright where the surface turns away from the camera |
+| `lighting` | `normal` | `light` | The light that falls on the point |
+| `sun` |  | `direction`, `color` | Direction to the sun and its color |
+| **color** | | | |
+| `gradient` | `t`, `low`, `middle`, `high`, `position` | `color` | Turns a value into one of three colors and what is between them |
+| `adjust` | `color`, `hue`, `saturation`, `brightness`, `contrast` | `color` | Hue in degrees, saturation, brightness and contrast |
+| `gray` | `color` | `value` | How bright a color is |
+| **math** | | | |
+| `add` | `a`, `b` | `value` | a + b |
+| `subtract` | `a`, `b` | `value` | a - b |
+| `multiply` | `a`, `b` | `value` | a * b |
+| `divide` | `a`, `b` | `value` | a / b |
+| `power` | `a`, `b` | `value` | a to the power of b |
+| `min` | `a`, `b` | `value` | The smaller of two |
+| `max` | `a`, `b` | `value` | The larger of two |
+| `modulo` | `a`, `b` | `value` | What is left of a after dividing by b |
+| `step` | `edge`, `x` | `value` | 0 below the edge, 1 above |
+| `smoothstep` | `from`, `to`, `x` | `value` | From 0 to 1 between two values |
+| `mix` | `a`, `b`, `t` | `value` | From a to b by t |
+| `clamp` | `x`, `low`, `high` | `value` | Keeps a value between two others |
+| `remap` | `x`, `low`, `high`, `to_low`, `to_high` | `value` | Moves a value from one range into another |
+| `abs` | `x` | `value` | Without the minus |
+| `floor` | `x` | `value` | The whole number below |
+| `ceil` | `x` | `value` | The whole number above |
+| `fract` | `x` | `value` | What is after the point |
+| `sqrt` | `x` | `value` | Square root |
+| `sin` | `x` | `value` | A wave from -1 to 1 |
+| `cos` | `x` | `value` | A wave from -1 to 1 |
+| `invert` | `x` | `value` | 1 - x |
+| **vector** | | | |
+| `split` | `vector` | `x`, `y`, `z`, `w` | A vector as single numbers |
+| `combine` | `x`, `y`, `z`, `w` | `xyz`, `xy`, `xyzw` | A vector out of numbers |
+| `dot` | `a`, `b` | `value` | 1 for the same direction, 0 for a right angle |
+| `cross` | `a`, `b` | `value` | The direction at right angles to both |
+| `normalize` | `vector` | `value` | The same direction with length 1 |
+| `length` | `vector` | `value` | How long a vector is |
+| `distance` | `a`, `b` | `value` | Between two points |
+| `reflect` | `direction`, `normal` | `value` | A direction bounced off the surface |
+| **code** | | | |
+| `code` | `a`, `b`, `c`, `d`, `code`, `width` | `value` | WGSL of your own with the inputs a, b, c and d |
+
 ## Post shaders
 
-Run full-screen, one after another; each pass reads the previous image. Enabled built-in effects run first. Enabled built-in effects run first.
+Run full-screen, one after another; each pass reads the previous image. Enabled built-in effects run first.
 
 ```wgsl
 struct PostInput { position: vec4<f32>, uv: vec2<f32> }   // uv 0..1, top-left = (0, 0)
@@ -206,8 +338,6 @@ let s = world.assets.add_shader("gray", GRAY_WGSL)?;          // or world.assets
 world.assets.shader_mut(s).unwrap().set_param("amount", &[0.8])?;
 world.render.height = Some(240);
 world.render.post = vec![PostPass { shader: s, size: PassSize::Screen }];
-world.render.postfx.bloom = Some(spark_core::render::Bloom { strength: 0.6, ..Default::default() });   // built-in effects
-world.render.postfx.tonemap = spark_core::render::Tonemap::Aces;
 world.render.postfx.bloom = Some(spark_core::render::Bloom { strength: 0.6, ..Default::default() });   // built-in effects
 world.render.postfx.tonemap = spark_core::render::Tonemap::Aces;
 let mat = Material::color(Color::RED).with_shader(Some(toon)).with_data([1.0, 0.0, 0.0, 0.0]);

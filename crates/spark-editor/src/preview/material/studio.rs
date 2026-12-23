@@ -205,7 +205,7 @@ fn cyclorama() -> MeshData {
 
 /// Portable neutral reflection cards. The studio needs neither a project HDRI
 /// nor a network download. Spark prefilters these for each roughness level.
-fn light_box(face: usize) -> ImageData {
+pub(super) fn light_box(face: usize) -> ImageData {
     const SIDE: u32 = 32;
     let mut pixels = Vec::with_capacity((SIDE * SIDE * 4) as usize);
     for y in 0..SIDE {

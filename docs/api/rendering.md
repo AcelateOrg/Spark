@@ -198,6 +198,8 @@ Shader.load(path: string) -> Shader
 Shader.new(code: string, name: string?) -> Shader
 ```
 
+- `load`: a .wgsl file, or a material graph (.graph.toml)
+
 ### `GpuBuffer` (table)
 
 ```luau

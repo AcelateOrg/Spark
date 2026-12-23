@@ -3266,6 +3266,7 @@ declare Model: {
 }
 
 declare Shader: {
+    -- a .wgsl file, or a material graph (.graph.toml)
     load: (path: string) -> Shader,
     new: (code: string, name: string?) -> Shader,
 }

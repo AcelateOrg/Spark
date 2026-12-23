@@ -36,6 +36,7 @@ pub(crate) use sequencer::Moment;
 mod data_table;
 mod file_view;
 mod interface;
+mod shader_graph;
 mod state_graph;
 mod terrain_brush;
 mod tilemap;
@@ -158,6 +159,7 @@ pub enum Action {
     NewFile(PathBuf),
     NewInterface(PathBuf),
     NewData(PathBuf),
+    NewGraph(PathBuf),
     NewMap(PathBuf),
     NewFolder(PathBuf),
     /// An empty list opens the picker. A drop skips the picker, never the confirmation.
@@ -724,6 +726,7 @@ impl Workspace {
             step if step.starts_with("tilemap:")
                 || step.starts_with("asset:")
                 || step.starts_with("interface:")
+                || step.starts_with("graph:")
                 || step.starts_with("data:") =>
             {
                 let Some((kind, relative)) = step.split_once(':') else { return };
@@ -736,6 +739,7 @@ impl Workspace {
                         "tilemap" => tilemap::is_map(&file),
                         "interface" => interface::is_interface(&file),
                         "data" => data_table::is_data(&file),
+                        "graph" => shader_graph::is_graph(&file),
                         "asset" => assets::kind(&file).is_some(),
                         _ => false,
                     }

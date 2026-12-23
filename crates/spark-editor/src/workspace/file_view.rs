@@ -7,6 +7,7 @@ use eframe::egui;
 
 use super::data_table::{self, DataEditor};
 use super::interface::{self, InterfaceEditor};
+use super::shader_graph::{self, GraphEditor};
 
 pub(super) trait FileView {
     fn as_text(&self) -> bool;
@@ -25,12 +26,15 @@ pub(super) trait FileView {
 }
 
 pub(super) fn has_view(path: &Path) -> bool {
-    interface::is_interface(path) || data_table::is_data(path)
+    interface::is_interface(path) || data_table::is_data(path) || shader_graph::is_graph(path)
 }
 
 pub(super) fn view_of(path: &Path) -> Option<Box<dyn FileView>> {
     if interface::is_interface(path) {
         return Some(Box::<InterfaceEditor>::default());
+    }
+    if shader_graph::is_graph(path) {
+        return Some(Box::<GraphEditor>::default());
     }
     data_table::is_data(path).then(|| Box::<DataEditor>::default() as Box<dyn FileView>)
 }
@@ -41,6 +45,8 @@ pub(super) fn empty(path: &Path) -> String {
         interface::empty()
     } else if data_table::is_data(path) {
         data_table::empty()
+    } else if shader_graph::is_graph(path) {
+        shader_graph::empty()
     } else if crate::extensions::is_extension(path) {
         crate::extensions::TEMPLATE.to_owned()
     } else {

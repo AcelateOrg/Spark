@@ -478,7 +478,7 @@ impl InspectorPanel {
                 let slot = row(ui, &label, key, |ui| {
                     ui.add(egui::Label::new(if file.is_empty() { "—" } else { &file }).truncate());
                 });
-                let extensions: &[&str] = if path == "shader" { &["wgsl"] } else { engine::ImageData::SOURCE_EXTENSIONS };
+                let extensions: &[&str] = if path == "shader" { &["wgsl", "graph.toml"] } else { engine::ImageData::SOURCE_EXTENSIONS };
                 if let Some(file) = file_slot(ui, &slot, doc, &label, extensions) {
                     cx.push(key, Value::Asset(file), false);
                 }

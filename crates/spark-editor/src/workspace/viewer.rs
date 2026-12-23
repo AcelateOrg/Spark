@@ -238,7 +238,9 @@ impl Viewer<'_> {
             ui.spinner();
             return;
         };
-        let files = snapshot.paths.iter().filter(|name| name.ends_with(".luau") || name.ends_with(".lua") || name.ends_with(".wgsl"));
+        let files = snapshot.paths.iter().filter(|name| {
+            name.ends_with(".luau") || name.ends_with(".lua") || name.ends_with(".wgsl") || name.ends_with(engine::shader_graph::EXTENSION)
+        });
         let mut groups = std::collections::BTreeMap::new();
         for path in files {
             let (folder, name) = path.rsplit_once('/').unwrap_or(("", path));
@@ -320,6 +322,7 @@ impl TabViewer for Viewer<'_> {
             Tab::Hierarchy if self.play_panels => plain(icon::RUN, t("studio.runtime")),
             Tab::Hierarchy if self.tilemap.is_some_and(super::interface::is_interface) => plain(icon::HIERARCHY, t("interface.elements")),
             Tab::Hierarchy if self.tilemap.is_some_and(super::data_table::is_data) => plain(icon::TABLE, t("data.rows")),
+            Tab::Hierarchy if self.tilemap.is_some_and(super::shader_graph::is_graph) => plain(icon::SHADER, t("graph.nodes")),
             Tab::Hierarchy if self.tilemap.is_some() => plain(icon::BODY_2D, t("studio.map_layers")),
             Tab::Inspector if self.play_panels => plain(icon::INFO, t("studio.runtime")),
             Tab::Hierarchy if self.asset.is_some() => plain(icon::FOLDER, t("asset.location")),

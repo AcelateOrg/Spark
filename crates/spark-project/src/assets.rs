@@ -62,6 +62,9 @@ const KINDS: &[(&str, &str)] = &[
 
 /// The kind of a file by its extension (`None`: not an asset).
 pub fn kind_of(path: &str) -> Option<&'static str> {
+    if spark_core::shader_graph::is_graph_file(Path::new(path)) {
+        return Some("shader");
+    }
     let ext = path.rsplit_once('.')?.1.to_ascii_lowercase();
     if spark_core::ImageData::SOURCE_EXTENSIONS.contains(&ext.as_str()) {
         return Some("texture");

@@ -251,6 +251,7 @@ impl Workspace {
             }
             Action::NewFile(dir) => self.open_dialog(Dialog::NewFile { dir, name: "new.luau".into(), error: None }),
             Action::NewData(dir) => self.open_dialog(Dialog::NewFile { dir, name: "items.data.toml".into(), error: None }),
+            Action::NewGraph(dir) => self.open_dialog(Dialog::NewFile { dir, name: "material.graph.toml".into(), error: None }),
             Action::NewMap(dir) => self.open_dialog(Dialog::NewMap(Box::new(super::tilemap::create::Form::new(dir)))),
             Action::NewInterface(dir) => self.open_dialog(Dialog::NewFile { dir, name: "menu.ui.toml".into(), error: None }),
             Action::NewFolder(dir) => self.open_dialog(Dialog::NewFolder { dir, name: String::new(), error: None }),

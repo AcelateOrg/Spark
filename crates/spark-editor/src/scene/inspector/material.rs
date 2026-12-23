@@ -323,7 +323,8 @@ impl InspectorPanel {
                     if filtered && !matches(field, needle) {
                         continue;
                     }
-                    let extensions: &[&str] = if field == "shader" { &["wgsl"] } else { engine::ImageData::SOURCE_EXTENSIONS };
+                    let extensions: &[&str] =
+                        if field == "shader" { &["wgsl", "graph.toml"] } else { engine::ImageData::SOURCE_EXTENSIONS };
                     let current = doc.world.material_asset(&material, field);
                     let mixed = selection
                         .iter()

@@ -21,6 +21,7 @@ toon.bands = 4                                   -- fields of `struct Params` in
 graphics.shader = toon                             -- every material without its own shader
 spawn(Mesh.cube(), Material.color("red"):with_shader(toon):with_data(1, 0, 0, 0))
 
+local lava = Shader.load("shaders/lava.graph.toml") -- a material graph: nodes and wires instead of code
 local vhs = Shader.load("shaders/vhs.wgsl")      -- post shader: has `fn post(p: PostInput) -> vec4<f32>`
 vhs:set({ grain = 0.4, tint = "#ffd0a0" })
 graphics.post = { vhs }                            -- chain of full-screen passes, in order
@@ -195,9 +196,12 @@ graphics.post = { vhs }                            -- chain of full-screen passe
   `graphics.post` gives the same form back (a scene-size pass as a table), so `graphics.post = graphics.post` keeps it.
 - `Shader.load(path)` -> Shader (path relative to the game folder; hot-reloads on save, compile errors shown on screen),
   `Shader.new(code, name?)` -> Shader from a string. Compile errors are Luau errors with the WGSL line.
+- A file `*.graph.toml` is a surface shader made of nodes and wires. The editor opens it as a graph (Create, New material graph);
+  the format and all nodes are in [SPARK_SHADERS.md](../SPARK_SHADERS.md#material-graphs)
 - `#include "common.wgsl"` on a line of its own takes another file into a shader: beside the shader first, then from the game folder.
   Each file is taken once; saving it reloads every shader that uses it
 - `shader.<param>` read/write: number / bool (f32, i32, u32), vector (vec2 / vec3), vector / Color / `{x, y, z, w}` (vec4).
+  A field starts at 0, or at the value in a comment behind it: `speed: f32, // = 0.5`.
   Colors are converted to linear. `shader:set({ a = 1, b = vec3(...) })` sets many. Unknown names error with the list of params.
 - `shader.texture1`, `shader.texture2` = Texture / image path / nil (bound as `texture1` / `texture2` in WGSL)
 - `shader.name`, `shader.kind` (`"surface"` | `"post"`), `shader.params` -> list of param names

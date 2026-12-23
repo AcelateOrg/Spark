@@ -31,6 +31,9 @@ pub(crate) enum AssetKind {
 
 impl AssetKind {
     pub(crate) fn of(path: &Path) -> Self {
+        if engine::shader_graph::is_graph_file(path) {
+            return Self::Shader;
+        }
         let ext = path.extension().and_then(|e| e.to_str()).map(str::to_ascii_lowercase).unwrap_or_default();
         match ext.as_str() {
             "prefab" => Self::Prefab,

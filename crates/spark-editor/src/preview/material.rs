@@ -175,6 +175,11 @@ fn choice<T: Copy + PartialEq>(ui: &mut egui::Ui, id: &str, current: &mut T, opt
         .response
 }
 
+/// Six pictures of a neutral photo studio, for previews without a scene.
+pub(crate) fn studio_sky() -> [engine::ImageData; 6] {
+    std::array::from_fn(studio::light_box)
+}
+
 /// A contextual Inspector may paint before the canvas. Apply is allowed only
 /// for the exact target, draft and uploaded maps that reached the turntable.
 struct Presented {

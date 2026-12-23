@@ -110,6 +110,12 @@ pub fn t(key: &'static str) -> &'static str {
     tables.get(lang().index()).and_then(|m| m.get(key)).or_else(|| tables.first().and_then(|m| m.get(key))).copied().unwrap_or(key)
 }
 
+/// The text of a key put together at run time, if there is one.
+pub fn find(key: &str) -> Option<&'static str> {
+    let tables = tables();
+    tables.get(lang().index()).and_then(|m| m.get(key)).or_else(|| tables.first().and_then(|m| m.get(key))).copied()
+}
+
 /// [`t`] in a given language: a search box finds a command by either name.
 pub fn t_in(lang: Lang, key: &'static str) -> &'static str {
     tables().get(lang.index()).and_then(|m| m.get(key)).copied().unwrap_or(key)

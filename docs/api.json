@@ -15087,7 +15087,7 @@
               }
             ],
             "ret": "Shader",
-            "doc": ""
+            "doc": "a .wgsl file, or a material graph (.graph.toml)"
           }
         },
         {

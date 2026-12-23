@@ -777,12 +777,17 @@ fn variant_combo(
 
 /// Resolve an existing, project-local resource before opening it or mutating the scene.
 /// The engine receives a portable relative path, not a canonical host path.
+/// Whether a file has this extension; one with a point (`graph.toml`) counts too.
+fn ends_with(path: &str, extension: &str) -> bool {
+    path.to_ascii_lowercase().strip_suffix(extension).is_some_and(|name| name.ends_with('.'))
+}
+
 pub(crate) fn checked_file(root: &std::path::Path, relative: &str, extensions: &[&str]) -> Option<String> {
     let relative = relative.trim().replace('\\', "/");
     let path = std::path::Path::new(&relative);
     if relative.contains(':')
         || path.components().any(|c| !matches!(c, std::path::Component::Normal(_)))
-        || !path.extension().is_some_and(|ext| extensions.iter().any(|e| ext.eq_ignore_ascii_case(e)))
+        || !extensions.iter().any(|e| ends_with(&relative, e))
     {
         return None;
     }
@@ -827,8 +832,7 @@ impl ProjectFiles {
                 .iter()
                 .enumerate()
                 .filter_map(|(n, path)| {
-                    let ext = std::path::Path::new(path).extension()?;
-                    (self.extensions.iter().any(|e| ext.eq_ignore_ascii_case(e))
+                    (self.extensions.iter().any(|e| ends_with(path, e))
                         && kind.is_none_or(|k| crate::workspace::file_kind(std::path::Path::new(path)) == k)
                         && path.to_lowercase().contains(text))
                     .then_some(n)
