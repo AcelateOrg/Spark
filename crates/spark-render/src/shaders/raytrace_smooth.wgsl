@@ -187,8 +187,9 @@ fn fs_average(@builtin(position) clip: vec4<f32>) -> @location(0) vec4<f32> {
     old = clamp(old, mean - slack, mean + slack);
     var most = job.info.x;
     if (job.info.y > 0.5) {
-        // A mirror has no noise, and what it shows does not move like its surface.
-        most = mix(3.0, most, smoothstep(0.05, 0.35, here.w));
+        // What a mirror shows does not move like its surface: with a moving camera only the last few pictures fit.
+        let moved = smoothstep(0.2, 1.5, distance(was.xy, vec2<f32>(p)));
+        most = mix(mix(most, 3.0, moved), most, smoothstep(0.05, 0.35, here.w));
     }
     let keep = max(vec4<f32>(1.0 / min(frames, most)), job.fresh);
     return max(mix(old, now, keep), vec4<f32>(0.0));

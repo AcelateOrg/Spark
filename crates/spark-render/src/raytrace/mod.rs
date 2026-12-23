@@ -25,6 +25,8 @@ mod store;
 pub(crate) const INFO_BINDING: u32 = 27;
 pub(crate) const IMAGE_BINDING: u32 = 28;
 /// Appended to every surface shader on a device that traces.
+/// Rounds of rays before a still.
+const STILL_FRAMES: u32 = 32;
 pub(crate) const SURFACE: &str = include_str!("../shaders/surface_raytrace.wgsl");
 /// Pictures the materials in reach may use together, white included. Ten bits of a record name one.
 const PICTURES: u32 = 512;
@@ -381,6 +383,21 @@ impl Renderer {
             }
             None => {}
         }
+    }
+
+    /// A still is often the only picture of a run, and one round of rays is grainy: the same picture is drawn until the
+    /// average of the rays is as smooth as in a running game.
+    pub(crate) fn settle_rays(&mut self, world: &World) -> Result<(), String> {
+        if self.tracer.is_none() || !Wanted::of(&world.render).any() {
+            return Ok(());
+        }
+        for _ in 0..STILL_FRAMES {
+            let mut encoder = self.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("spark rays of a still") });
+            self.draw_scene(&mut encoder, world, true)?;
+            self.queue.submit([encoder.finish()]);
+            self.device.poll(wgpu::PollType::wait_indefinitely()).map_err(|e| format!("GPU wait failed: {e}"))?;
+        }
+        Ok(())
     }
 
     /// What this picture traces.

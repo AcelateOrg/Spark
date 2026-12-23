@@ -72,7 +72,7 @@ impl Renderer {
         self.capture_frame(world, false)
     }
 
-    /// Draws a still image: like [`Self::screenshot`], but eye adaptation settles first (see `Exposure::settle`), so the
+    /// Draws a still image: like [`Self::screenshot`], but eye adaptation settles first (see `Exposure::settle`) and so do traced rays, so the
     /// picture shows the exposure the scene adapts to instead of the 0 EV of its first frame. A still may wait for the
     /// GPU; the extra post pass only runs while auto exposure is on and changes the EV.
     pub fn still(&mut self, world: &World) -> Result<ImageData, String> {
@@ -101,6 +101,9 @@ impl Renderer {
     /// Draws and submits the main camera's picture into the capture target.
     fn capture_main(&mut self, world: &World, settle: bool) -> Result<(), String> {
         self.warm_occlusion(world)?;
+        if settle {
+            self.settle_rays(world)?;
+        }
         self.ensure_canvas_pipeline(COLOR_FORMAT);
         let mut encoder = self.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("spark screenshot") });
         let mut stats = self.draw_scene(&mut encoder, world, true)?;
