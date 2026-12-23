@@ -156,6 +156,9 @@ object.orm_map: Texture?
 object.emissive_map: Texture?
 object.alpha_cutoff: number
 object.render_layers: number
+object.iridescence: number
+object.iridescence_thickness: number
+object.iridescence_ior: number
 object.anisotropy: number
 object.anisotropy_rotation: number
 object.height_map: Texture?
@@ -301,6 +304,9 @@ object:move2d(delta: vector, opts: { up: vector?, step_height: number?, step_wid
 - `emissive_map`: Where the surface emits light: multiplied with `emissive` (so set `emissive` too, usually white). Colors.
 - `alpha_cutoff`: Opaque surfaces: pixels with less alpha are cut out (leaves, fences). Blended surfaces ignore it. Range 0 to 1. Default 0.3.
 - `render_layers`: Render layers the object is on, one bit each (`MAX_RENDER_LAYERS` of them): a camera draws, a light lights and a decal marks only objects that share a layer with it. Default 1048575.
+- `iridescence`: A thin film over the surface whose reflection changes color with the angle: soap bubbles, petrol on water, beetles, tempered steel. 0 = none, 1 = full. Used when `pbr` is on. Range 0 to 1. Default 0.
+- `iridescence_thickness`: Thickness of that film in nanometres. It sets the colors: 100 to 300 pale gold and blue, 300 to 600 vivid, above 1000 pink and green bands. Range 0 to 2000. Default 400.
+- `iridescence_ior`: Index of refraction of that film (1.33 = water and soap, 1.5 = oil and lacquer). Range 1 to 3. Default 1.33.
 - `anisotropy`: Stretches highlights along one direction of the surface: brushed metal, hair, a vinyl record. -1..1, 0 = round highlights; positive stretches them along the texture's U, negative along V. Used when `pbr` is on. Range -1 to 1. Default 0.
 - `anisotropy_rotation`: Turns the stretch direction counter-clockwise from the texture's U, radians.
 - `height_map`: Relief of the surface (R, 1 = on the surface, 0 = deepest): bricks and cobbles that hide each other when seen from the side, without more triangles. Its depth is `Self::height_scale`.
@@ -370,7 +376,7 @@ object:move2d(delta: vector, opts: { up: vector?, step_height: number?, step_wid
 ### `SpawnProps` (type)
 
 ```luau
-type SpawnProps = { name: string?, visible: boolean?, position: vector?, rotation: vector?, scale: (number | vector)?, color: ColorLike?, data: (number | vector | { number } | { x: number, y: number, z: number, w: number })?, blend: BlendMode?, double_sided: boolean?, cast_shadow: boolean?, pbr: boolean?, metallic: number?, roughness: number?, emissive: ColorLike?, alpha_cutoff: number?, render_layers: number?, anisotropy: number?, anisotropy_rotation: number?, height_scale: number?, detail_tiling: number?, detail_strength: number?, offset: vector?, billboard: ("none" | "full" | "upright")?, outline_width: number?, outline_color: ColorLike?, outline_through: boolean?, wind: number?, parent: Object?, body: (BodyType | true | BodySpec)?, body2d: (BodyType | true | Body2dSpec)?, light: (true | "point" | "spot" | "rect" | LightOptions)?, shader: Shader?, normal_map: (Texture | string | false)?, orm_map: (Texture | string | false)?, emissive_map: (Texture | string | false)?, height_map: (Texture | string | false)?, detail_map: (Texture | string | false)?, detail_normal_map: (Texture | string | false)?, node: string?, lod: { LodLevel }?, }
+type SpawnProps = { name: string?, visible: boolean?, position: vector?, rotation: vector?, scale: (number | vector)?, color: ColorLike?, data: (number | vector | { number } | { x: number, y: number, z: number, w: number })?, blend: BlendMode?, double_sided: boolean?, cast_shadow: boolean?, pbr: boolean?, metallic: number?, roughness: number?, emissive: ColorLike?, alpha_cutoff: number?, render_layers: number?, iridescence: number?, iridescence_thickness: number?, iridescence_ior: number?, anisotropy: number?, anisotropy_rotation: number?, height_scale: number?, detail_tiling: number?, detail_strength: number?, offset: vector?, billboard: ("none" | "full" | "upright")?, outline_width: number?, outline_color: ColorLike?, outline_through: boolean?, wind: number?, parent: Object?, body: (BodyType | true | BodySpec)?, body2d: (BodyType | true | Body2dSpec)?, light: (true | "point" | "spot" | "rect" | LightOptions)?, shader: Shader?, normal_map: (Texture | string | false)?, orm_map: (Texture | string | false)?, emissive_map: (Texture | string | false)?, height_map: (Texture | string | false)?, detail_map: (Texture | string | false)?, detail_normal_map: (Texture | string | false)?, node: string?, lod: { LodLevel }?, }
 ```
 
 - `name`: `string?` - Name shown in the hierarchy and used by `find(name)`.
@@ -389,6 +395,9 @@ type SpawnProps = { name: string?, visible: boolean?, position: vector?, rotatio
 - `emissive`: `ColorLike?` - Light the surface emits by itself, added after lighting (black = none). Works in every mode. Default rgba(0, 0, 0, 1).
 - `alpha_cutoff`: `number?` - Opaque surfaces: pixels with less alpha are cut out (leaves, fences). Blended surfaces ignore it. Range 0 to 1. Default 0.3.
 - `render_layers`: `number?` - Render layers the object is on, one bit each (`MAX_RENDER_LAYERS` of them): a camera draws, a light lights and a decal marks only objects that share a layer with it. Default 1048575.
+- `iridescence`: `number?` - A thin film over the surface whose reflection changes color with the angle: soap bubbles, petrol on water, beetles, tempered steel. 0 = none, 1 = full. Used when `pbr` is on. Range 0 to 1. Default 0.
+- `iridescence_thickness`: `number?` - Thickness of that film in nanometres. It sets the colors: 100 to 300 pale gold and blue, 300 to 600 vivid, above 1000 pink and green bands. Range 0 to 2000. Default 400.
+- `iridescence_ior`: `number?` - Index of refraction of that film (1.33 = water and soap, 1.5 = oil and lacquer). Range 1 to 3. Default 1.33.
 - `anisotropy`: `number?` - Stretches highlights along one direction of the surface: brushed metal, hair, a vinyl record. -1..1, 0 = round highlights; positive stretches them along the texture's U, negative along V. Used when `pbr` is on. Range -1 to 1. Default 0.
 - `anisotropy_rotation`: `number?` - Turns the stretch direction counter-clockwise from the texture's U, radians.
 - `height_scale`: `number?` - Depth of the height map as a share of one texture repeat (0.05 = a 5 cm deep joint on a 1 m tile). Range 0 to 0.5. Default 0.05.

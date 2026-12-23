@@ -21,7 +21,7 @@ spawn(Mesh.cube(0.1), "cyan", { parent = hand })   -- a marker follows the hand 
   "+Y up", forward = -Z for Spark (models face -Z like every Spark object; `obj:look_at` turns -Z to the target).
 - Supported: meshes (triangles, strips and fans), node hierarchy, base color factor + texture, normal map, emissive factor + texture,
   metallic / roughness factors + texture and occlusion (packed into one ORM map; used when `pbr = true`),
-  alpha mask with its cutoff, `KHR_materials_unlit`, `KHR_materials_emissive_strength`, `KHR_materials_anisotropy` (factors),
+  alpha mask with its cutoff, `KHR_materials_unlit`, `KHR_materials_emissive_strength`, `KHR_materials_anisotropy` and `KHR_materials_iridescence` (factors),
   `KHR_mesh_quantization`, sparse accessors, `EXT_texture_webp`,
   skins (the 4 strongest bones of every vertex, also from `JOINTS_1`; CPU or GPU skinning), morph targets and animations of translation / rotation / scale / morph
   weights (step, linear, cubic). Vertex colors (`COLOR_0`, linear RGB or RGBA) multiply the base color factor and texture;

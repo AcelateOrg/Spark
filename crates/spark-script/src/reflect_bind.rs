@@ -201,6 +201,24 @@ const ACCESSORS: &[Accessor] = &[
         set: store!(o, Staged::Layers(l) => o.material.layers = l),
     },
     Accessor {
+        path: "material.iridescence",
+        get: |_, o| Ok(Value::Number(o.material.iridescence as f64)),
+        stage: |v, c| number(v, c).map(Staged::Num),
+        set: store!(o, Staged::Num(n) => o.material.iridescence = n.clamp(0.0, 1.0)),
+    },
+    Accessor {
+        path: "material.iridescence_thickness",
+        get: |_, o| Ok(Value::Number(o.material.iridescence_thickness as f64)),
+        stage: |v, c| number(v, c).map(Staged::Num),
+        set: store!(o, Staged::Num(n) => o.material.iridescence_thickness = n.clamp(0.0, 2000.0)),
+    },
+    Accessor {
+        path: "material.iridescence_ior",
+        get: |_, o| Ok(Value::Number(o.material.iridescence_ior as f64)),
+        stage: |v, c| number(v, c).map(Staged::Num),
+        set: store!(o, Staged::Num(n) => o.material.iridescence_ior = n.clamp(1.0, 3.0)),
+    },
+    Accessor {
         path: "material.anisotropy",
         get: |_, o| Ok(Value::Number(o.material.anisotropy as f64)),
         stage: |v, c| number(v, c).map(Staged::Num),

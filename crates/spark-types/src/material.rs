@@ -259,6 +259,20 @@ pub struct Material {
     #[serde(default = "all_layers")]
     #[reflect(lua = "render_layers")]
     pub layers: u32,
+    /// A thin film over the surface whose reflection changes color with the angle: soap bubbles, petrol on water, beetles,
+    /// tempered steel. 0 = none, 1 = full. Used when `pbr` is on.
+    #[serde(default)]
+    #[reflect(range = 0.0..=1.0, clamp, step = 0.01, lua = "iridescence")]
+    pub iridescence: f32,
+    /// Thickness of that film in nanometres. It sets the colors: 100 to 300 pale gold and blue, 300 to 600 vivid, above
+    /// 1000 pink and green bands.
+    #[serde(default = "default_film_thickness")]
+    #[reflect(range = 0.0..=2000.0, clamp, step = 5.0, lua = "iridescence_thickness")]
+    pub iridescence_thickness: f32,
+    /// Index of refraction of that film (1.33 = water and soap, 1.5 = oil and lacquer).
+    #[serde(default = "default_film_ior")]
+    #[reflect(range = 1.0..=3.0, clamp, step = 0.01, lua = "iridescence_ior")]
+    pub iridescence_ior: f32,
     /// Stretches highlights along one direction of the surface: brushed metal, hair, a vinyl record. -1..1, 0 = round
     /// highlights; positive stretches them along the texture's U, negative along V. Used when `pbr` is on.
     #[serde(default)]
@@ -375,6 +389,14 @@ fn default_clearcoat_roughness() -> f32 {
     0.05
 }
 
+fn default_film_thickness() -> f32 {
+    400.0
+}
+
+fn default_film_ior() -> f32 {
+    1.33
+}
+
 fn default_ior() -> f32 {
     1.5
 }
@@ -452,6 +474,9 @@ impl Default for Material {
             subsurface_radius: DEFAULT_SUBSURFACE_RADIUS,
             subsurface_thickness: DEFAULT_SUBSURFACE_THICKNESS,
             layers: ALL_LAYERS,
+            iridescence: 0.0,
+            iridescence_thickness: default_film_thickness(),
+            iridescence_ior: default_film_ior(),
             anisotropy: 0.0,
             anisotropy_rotation: 0.0,
             height_map: None,
@@ -686,6 +711,16 @@ impl Material {
     /// [`DEFAULT_SUBSURFACE_THICKNESS`].
     pub fn with_subsurface_thickness(mut self, thickness: f32) -> Self {
         self.subsurface_thickness = if thickness.is_nan() { 0.0 } else { thickness.clamp(0.0, MAX_SUBSURFACE_THICKNESS) };
+        self
+    }
+
+    /// A thin film that reflects other colors from other angles (`amount` 0..1), `thickness` nanometres thick with index
+    /// of refraction `ior`; turns PBR shading on.
+    pub fn with_iridescence(mut self, amount: f32, thickness: f32, ior: f32) -> Self {
+        self.iridescence = unit(amount);
+        self.iridescence_thickness = if thickness.is_finite() { thickness.clamp(0.0, 2000.0) } else { default_film_thickness() };
+        self.iridescence_ior = if ior.is_finite() { ior.clamp(1.0, 3.0) } else { default_film_ior() };
+        self.pbr = true;
         self
     }
 

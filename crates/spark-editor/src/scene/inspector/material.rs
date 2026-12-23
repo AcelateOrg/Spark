@@ -71,6 +71,9 @@ pub(super) fn label(name: &str) -> Option<&'static str> {
         "detail_normal_map" => t("inspect_ui.detail_normal_map"),
         "detail_tiling" => t("inspect_ui.detail_tiling"),
         "detail_strength" => t("inspect_ui.detail_strength"),
+        "iridescence" => t("inspect_ui.iridescence"),
+        "iridescence_thickness" => t("inspect_ui.iridescence_thickness"),
+        "iridescence_ior" => t("inspect_ui.iridescence_ior"),
         "anisotropy" => t("inspect_ui.anisotropy"),
         "anisotropy_rotation" => t("inspect_ui.anisotropy_rotation"),
         "layers" => t("inspect_ui.layers"),
@@ -93,7 +96,16 @@ pub(super) fn matches(name: &str, needle: &str) -> bool {
 fn group(name: &str) -> usize {
     match name {
         "blend" | "cast_shadow" | "double_sided" | "alpha_cutoff" => 1,
-        "clearcoat" | "clearcoat_roughness" | "sheen" | "sheen_color" | "sheen_roughness" | "anisotropy" | "anisotropy_rotation" => 2,
+        "clearcoat"
+        | "clearcoat_roughness"
+        | "sheen"
+        | "sheen_color"
+        | "sheen_roughness"
+        | "iridescence"
+        | "iridescence_thickness"
+        | "iridescence_ior"
+        | "anisotropy"
+        | "anisotropy_rotation" => 2,
         "transmission"
         | "ior"
         | "thickness"

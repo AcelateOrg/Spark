@@ -57,6 +57,12 @@ struct Base {
     #[serde(skip, default = "super::all_layers")]
     layers: u32,
     #[serde(skip)]
+    iridescence: f32,
+    #[serde(skip, default = "super::default_film_thickness")]
+    iridescence_thickness: f32,
+    #[serde(skip, default = "super::default_film_ior")]
+    iridescence_ior: f32,
+    #[serde(skip)]
     anisotropy: f32,
     #[serde(skip)]
     anisotropy_rotation: f32,
@@ -91,6 +97,7 @@ struct Base {
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Extra {
     layers: u32,
+    film: [f32; 3],
     anisotropy: [f32; 2],
     maps: [Option<TextureId>; 3],
     height_scale: f32,
@@ -106,6 +113,7 @@ impl Extra {
     pub fn capture(m: &Material) -> Option<Self> {
         let of = |m: &Material| Self {
             layers: m.layers,
+            film: [m.iridescence, m.iridescence_thickness, m.iridescence_ior],
             anisotropy: [m.anisotropy, m.anisotropy_rotation],
             maps: [m.height_map, m.detail_map, m.detail_normal_map],
             height_scale: m.height_scale,
@@ -122,6 +130,7 @@ impl Extra {
 
     pub fn restore(self, m: &mut Material) {
         m.layers = self.layers & ALL_LAYERS;
+        [m.iridescence, m.iridescence_thickness, m.iridescence_ior] = self.film;
         [m.anisotropy, m.anisotropy_rotation] = self.anisotropy;
         [m.height_map, m.detail_map, m.detail_normal_map] = self.maps;
         m.height_scale = self.height_scale;

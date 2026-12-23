@@ -636,6 +636,9 @@ impl UserData for LuaMaterial {
         f.add_field_method_get("height_scale", |_, this| Ok(this.0.height_scale));
         f.add_field_method_get("detail_tiling", |_, this| Ok(this.0.detail_tiling));
         f.add_field_method_get("detail_strength", |_, this| Ok(this.0.detail_strength));
+        f.add_field_method_get("iridescence", |_, this| Ok(this.0.iridescence));
+        f.add_field_method_get("iridescence_thickness", |_, this| Ok(this.0.iridescence_thickness));
+        f.add_field_method_get("iridescence_ior", |_, this| Ok(this.0.iridescence_ior));
         f.add_field_method_get("anisotropy", |_, this| Ok(this.0.anisotropy));
         f.add_field_method_get("anisotropy_rotation", |_, this| Ok(this.0.anisotropy_rotation));
         f.add_field_method_get("render_layers", |lua, this| layers_table(lua, this.0.layers));
@@ -700,6 +703,9 @@ impl UserData for LuaMaterial {
                 let rough = to_normal_map(w, &roughness, "with_sheen_maps roughness")?;
                 Ok(LuaMaterial(this.0.with_sheen_maps(tint, rough)))
             })
+        });
+        m.add_method("with_iridescence", |_, this, (Num(amount), ONum(thickness), ONum(ior)): (Num, ONum, ONum)| {
+            Ok(LuaMaterial(this.0.with_iridescence(amount, thickness.unwrap_or(400.0), ior.unwrap_or(1.33))))
         });
         m.add_method("with_anisotropy", |_, this, (Num(amount), ONum(rotation)): (Num, ONum)| {
             Ok(LuaMaterial(this.0.with_anisotropy(amount, rotation.unwrap_or(0.0))))

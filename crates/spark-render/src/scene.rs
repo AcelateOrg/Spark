@@ -860,6 +860,7 @@ impl Renderer {
                             flag(self.normal_map_is_two_channel(&world.assets, fine_maps[2])),
                         ],
                         extra: [rs.wind.x * m.wind, rs.wind.y * m.wind, (t_wind % 6000.0) as f32, impostor.map_or(0.0, |i| i.views as f32)],
+                        film: [m.iridescence, m.iridescence_thickness, m.iridescence_ior, 0.0],
                     },
                     shader,
                     variant,

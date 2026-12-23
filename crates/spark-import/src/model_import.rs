@@ -511,14 +511,16 @@ fn check_source(
 
 /// Whether a model uses something that importers before `SPKMDL05` left out or refused.
 fn newer(meshes: &[gltf::json::Mesh], materials: &[gltf::json::Material], used: &[String], scenes: usize) -> Result<bool, String> {
-    use crate::model::{ANISOTROPY, EMISSIVE_STRENGTH, read::QUANTIZATION, sheen::SHEEN, uvs::Slots};
+    use crate::model::{ANISOTROPY, EMISSIVE_STRENGTH, IRIDESCENCE, read::QUANTIZATION, sheen::SHEEN, uvs::Slots};
     use gltf::json::{mesh::Mode, validation::Checked};
     if scenes > 1 || used.iter().any(|e| e == QUANTIZATION) {
         return Ok(true);
     }
     for m in materials {
         let others = m.extensions.as_ref().map(|e| &e.others);
-        if !Slots::read(m)?.plain() || others.is_some_and(|e| e.contains_key(ANISOTROPY) || e.contains_key(EMISSIVE_STRENGTH)) {
+        if !Slots::read(m)?.plain()
+            || others.is_some_and(|e| [ANISOTROPY, EMISSIVE_STRENGTH, IRIDESCENCE].iter().any(|k| e.contains_key(*k)))
+        {
             return Ok(true);
         }
     }

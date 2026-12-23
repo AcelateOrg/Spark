@@ -628,11 +628,79 @@ fn fresnel_schlick(cos_theta: f32, f0: vec3<f32>) -> vec3<f32> {
 // Reflected light for one light direction `l` with irradiance `radiance` (light color * attenuation).
 // Light colors use the same convention as the classic shader: a white light at normal incidence
 // lights a white diffuse surface to its full color (the BRDF is scaled by PI).
+// ─── Thin film: soap, petrol, beetles ───
+// Belcour and Barla, "A Practical Extension to Microfacet Theory for the Modeling of Varying Iridescence" (2017), as the
+// glTF extension KHR_materials_iridescence describes it.
+
+// What the film reflects head-on at this pixel's view angle, and how much of it there is.
+var<private> spark_film: vec4<f32>;
+
+fn spark_base_reflectance(base: vec3<f32>, metallic: f32) -> vec3<f32> {
+    return mix(mix(vec3<f32>(0.04), base, metallic), spark_film.rgb, spark_film.a);
+}
+
+// Response of the eye to light that has travelled `path` nanometres further, in linear sRGB.
+fn spark_film_color(path: f32, shift: vec3<f32>) -> vec3<f32> {
+    let phase = 2.0 * PI * path * 1e-9;
+    let value = vec3<f32>(5.4856e-13, 4.4201e-13, 5.2481e-13);
+    let place = vec3<f32>(1.6810e6, 1.7953e6, 2.2084e6);
+    let spread = vec3<f32>(4.3278e9, 9.3046e9, 6.6121e9);
+    var xyz = value * sqrt(2.0 * PI * spread) * cos(place * phase + shift) * exp(-phase * phase * spread);
+    xyz.x += 9.7470e-14 * sqrt(2.0 * PI * 4.5282e9) * cos(2.2399e6 * phase + shift.x) * exp(-4.5282e9 * phase * phase);
+    let to_rgb = mat3x3<f32>(
+        vec3<f32>(3.2404542, -0.9692660, 0.0556434),
+        vec3<f32>(-1.5371385, 1.8760108, -0.2040259),
+        vec3<f32>(-0.4985314, 0.0415560, 1.0572252),
+    );
+    return to_rgb * (xyz / 1.0685e-7);
+}
+
+fn spark_film_reflectance(n_dot_v: f32, f0: vec3<f32>) -> vec3<f32> {
+    // A film thinner than light can tell fades into air.
+    let ior = mix(1.0, object.film.z, smoothstep(0.0, 0.03, object.film.y));
+    let inside2 = 1.0 - (1.0 - n_dot_v * n_dot_v) / (ior * ior);
+    if (inside2 < 0.0) {
+        return vec3<f32>(1.0);
+    }
+    let inside = sqrt(inside2);
+    let top0 = pow((ior - 1.0) / (ior + 1.0), 2.0);
+    let top = fresnel_schlick(n_dot_v, vec3<f32>(top0)).x;
+    let through = 1.0 - top;
+    let root = sqrt(clamp(f0, vec3<f32>(0.0), vec3<f32>(0.9999)));
+    let below = (1.0 + root) / (1.0 - root);
+    let floor0 = pow((below - ior) / (below + ior), vec3<f32>(2.0));
+    let bottom = fresnel_schlick(inside, floor0);
+    let shift = vec3<f32>(PI) + select(vec3<f32>(0.0), vec3<f32>(PI), below < vec3<f32>(ior));
+    let path = 2.0 * ior * object.film.y * inside;
+    let both = clamp(top * bottom, vec3<f32>(1e-5), vec3<f32>(0.9999));
+    let step = sqrt(both);
+    let bounced = through * through * bottom / (1.0 - both);
+    var sum = top + bounced;
+    var weight = bounced - through;
+    for (var m = 1.0; m < 2.5; m += 1.0) {
+        weight *= step;
+        sum += weight * 2.0 * spark_film_color(m * path, m * shift);
+    }
+    return max(sum, vec3<f32>(0.0));
+}
+
+// Prepares `spark_film` for a pixel.
+fn spark_set_film(n_dot_v: f32, base: vec3<f32>, metallic: f32) {
+    spark_film = vec4<f32>(0.0);
+    if (object.film.x <= 0.0) {
+        return;
+    }
+    let seen = spark_film_reflectance(n_dot_v, mix(vec3<f32>(0.04), base, metallic));
+    // The lighting raises reflectance towards the edge by itself: take that share out.
+    let edge = clamp(pow(1.0 - n_dot_v, 5.0), 0.0, 0.95);
+    spark_film = vec4<f32>(clamp((seen - edge) / (1.0 - edge), vec3<f32>(0.0), vec3<f32>(1.0)), min(object.film.x, 1.0));
+}
+
 fn pbr_direct(n: vec3<f32>, v: vec3<f32>, l: vec3<f32>, radiance: vec3<f32>, base: vec3<f32>, metallic: f32, roughness: f32) -> vec3<f32> {
     let n_dot_l = max(dot(n, l), 0.0);
     let n_dot_v = max(dot(n, v), 1e-4);
     let sss = clamp(object.subsurface.x, 0.0, 1.0);
-    let f0 = mix(vec3<f32>(0.04), base, metallic);
+    let f0 = spark_base_reflectance(base, metallic);
     // Diffuse loses the light reflected at the view angle (Fresnel transmittance), not the
     // direction-dependent highlight's Fresnel: keeping the two fractions complementary here is
     // what keeps the whole lobe at or below unit reflectance at grazing angles.
@@ -679,7 +747,7 @@ fn subsurface_transmission(n: vec3<f32>, v: vec3<f32>, l: vec3<f32>, radiance: v
 // the scene. Keeps metals from going black without direct lights.
 fn pbr_ambient(world_pos: vec3<f32>, n: vec3<f32>, v: vec3<f32>, base: vec3<f32>, metallic: f32, roughness: f32) -> vec3<f32> {
     let n_dot_v = max(dot(n, v), 1e-4);
-    let f0 = mix(vec3<f32>(0.04), base, metallic);
+    let f0 = spark_base_reflectance(base, metallic);
     let r = spark_reflection(n, v, roughness);
     if (frame.sky.z > 0.0 && frame.ibl.x > 0.0) {
         let ab = ibl_brdf(n_dot_v, roughness);
@@ -750,18 +818,19 @@ fn spark_pbr_lighting(world_pos: vec3<f32>, normal: vec3<f32>, base: vec3<f32>, 
     let v = normalize(frame.camera_pos.xyz - world_pos);
     let r = clamp(roughness, 0.045, 1.0); // a perfect mirror has no highlight for point lights
     let m = clamp(metallic, 0.0, 1.0);
+    spark_set_film(clamp(dot(n, v), 1e-4, 1.0), base, m);
     var rgb = pbr_ambient(world_pos, n, v, base, m, r);
     // Diffuse GI from the irradiance probe grid (`graphics.gi_probes`): light bounced by nearby geometry, including
     // geometry off screen. It is added to the sky's indirect light; SSGI below still adds screen-space detail.
     let probe = probe_irradiance(world_pos, n);
     if (probe.a > 0.0) {
-        let f0 = mix(vec3<f32>(0.04), base, m);
+        let f0 = spark_base_reflectance(base, m);
         rgb = rgb + probe.rgb * (vec3<f32>(1.0) - f0) * (1.0 - m) * base * probe.a;
     }
     // Screen-space GI: where bounce rays hit nearby surfaces, their light replaces that share of the sky's diffuse light.
     let gi = ssgi_gather(world_pos, n);
     if (gi.a > 0.0) {
-        let f0 = mix(vec3<f32>(0.04), base, m);
+        let f0 = spark_base_reflectance(base, m);
         let sky_diffuse = select(ambient_light(n), ibl_diffuse(n) * frame.sky.z, frame.sky.z > 0.0 && frame.ibl.x > 0.0);
         rgb = rgb + (gi.rgb - sky_diffuse) * (vec3<f32>(1.0) - f0) * (1.0 - m) * base * gi.a;
     }
@@ -770,7 +839,7 @@ fn spark_pbr_lighting(world_pos: vec3<f32>, normal: vec3<f32>, base: vec3<f32>, 
     let ssr = ssr_trace(world_pos, n, mirrored, r);
     if (ssr.a > 0.0) {
         let n_dot_v = max(dot(n, v), 1e-4);
-        let f0 = mix(vec3<f32>(0.04), base, m);
+        let f0 = spark_base_reflectance(base, m);
         let ab = ibl_brdf(n_dot_v, r);
         let env = (f0 * ab.x + vec3<f32>(ab.y)) * (vec3<f32>(1.0) + f0 * (1.0 / max(ab.x + ab.y, 1e-3) - 1.0));
         let sky = probe_specular(world_pos, mirrored, r);
@@ -818,7 +887,7 @@ fn spark_pbr_lighting(world_pos: vec3<f32>, normal: vec3<f32>, base: vec3<f32>, 
             }
             let visibility = local_visibility(i, world_pos, n, rect.dir, dist, &contact_rays);
             let radiance = li.color.rgb * spark_lamp_picture(li, -ldir) * (window * window * visibility);
-            let f0 = mix(vec3<f32>(0.04), base, m);
+            let f0 = spark_base_reflectance(base, m);
             let sheen = sheen_direct(n, v, rect.dir, radiance * rect.amount, fabric);
             let tint = mix(vec3<f32>(1.0), object.subsurface_tint.rgb, clamp(object.subsurface.x, 0.0, 1.0));
             let diffuse = (vec3<f32>(1.0) - fresnel_schlick(max(dot(n, v), 1e-4), f0)) * (1.0 - m) * base * tint * rect.diffuse;
@@ -1170,7 +1239,13 @@ fn transmission_shade(screen_uv: vec2<f32>, world_pos: vec3<f32>, normal: vec3<f
     let ssr = ssr_trace(world_pos, n, r, roughness);
     let reflection = mix(sky, ssr.rgb, ssr.a);
     // The share of light the surface reflects rather than transmits (Fresnel): stronger at grazing angles.
-    return mix(volume, reflection, spark_schlick(max(dot(n, v), 0.0), ior));
+    let facing = clamp(dot(n, v), 0.0, 1.0);
+    var share = vec3<f32>(spark_schlick(facing, ior));
+    if (object.film.x > 0.0) {
+        let bare = pow((ior - 1.0) / (ior + 1.0), 2.0);
+        share = mix(share, clamp(spark_film_reflectance(max(facing, 1e-4), vec3<f32>(bare)), vec3<f32>(0.0), vec3<f32>(1.0)), min(object.film.x, 1.0));
+    }
+    return mix(volume, reflection, share);
 }
 
 // ─── Terrain layers ────────────────────────────────────────────

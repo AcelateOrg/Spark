@@ -529,7 +529,7 @@
     },
     {
       "name": "SpawnProps",
-      "def": "{ name: string?, visible: boolean?, position: vector?, rotation: vector?, scale: (number | vector)?, color: ColorLike?, data: (number | vector | { number } | { x: number, y: number, z: number, w: number })?, blend: BlendMode?, double_sided: boolean?, cast_shadow: boolean?, pbr: boolean?, metallic: number?, roughness: number?, emissive: ColorLike?, alpha_cutoff: number?, render_layers: number?, anisotropy: number?, anisotropy_rotation: number?, height_scale: number?, detail_tiling: number?, detail_strength: number?, offset: vector?, billboard: (\"none\" | \"full\" | \"upright\")?, outline_width: number?, outline_color: ColorLike?, outline_through: boolean?, wind: number?, parent: Object?, body: (BodyType | true | BodySpec)?, body2d: (BodyType | true | Body2dSpec)?, light: (true | \"point\" | \"spot\" | \"rect\" | LightOptions)?, shader: Shader?, normal_map: (Texture | string | false)?, orm_map: (Texture | string | false)?, emissive_map: (Texture | string | false)?, height_map: (Texture | string | false)?, detail_map: (Texture | string | false)?, detail_normal_map: (Texture | string | false)?, node: string?, lod: { LodLevel }?, }",
+      "def": "{ name: string?, visible: boolean?, position: vector?, rotation: vector?, scale: (number | vector)?, color: ColorLike?, data: (number | vector | { number } | { x: number, y: number, z: number, w: number })?, blend: BlendMode?, double_sided: boolean?, cast_shadow: boolean?, pbr: boolean?, metallic: number?, roughness: number?, emissive: ColorLike?, alpha_cutoff: number?, render_layers: number?, iridescence: number?, iridescence_thickness: number?, iridescence_ior: number?, anisotropy: number?, anisotropy_rotation: number?, height_scale: number?, detail_tiling: number?, detail_strength: number?, offset: vector?, billboard: (\"none\" | \"full\" | \"upright\")?, outline_width: number?, outline_color: ColorLike?, outline_through: boolean?, wind: number?, parent: Object?, body: (BodyType | true | BodySpec)?, body2d: (BodyType | true | Body2dSpec)?, light: (true | \"point\" | \"spot\" | \"rect\" | LightOptions)?, shader: Shader?, normal_map: (Texture | string | false)?, orm_map: (Texture | string | false)?, emissive_map: (Texture | string | false)?, height_map: (Texture | string | false)?, detail_map: (Texture | string | false)?, detail_normal_map: (Texture | string | false)?, node: string?, lod: { LodLevel }?, }",
       "doc": "",
       "fields": [
         {
@@ -611,6 +611,21 @@
           "name": "render_layers",
           "ty": "number?",
           "doc": "Render layers the object is on, one bit each (`MAX_RENDER_LAYERS` of them): a camera draws, a light lights and a\ndecal marks only objects that share a layer with it.\nDefault 1048575."
+        },
+        {
+          "name": "iridescence",
+          "ty": "number?",
+          "doc": "A thin film over the surface whose reflection changes color with the angle: soap bubbles, petrol on water, beetles,\ntempered steel. 0 = none, 1 = full. Used when `pbr` is on.\nRange 0 to 1. Default 0."
+        },
+        {
+          "name": "iridescence_thickness",
+          "ty": "number?",
+          "doc": "Thickness of that film in nanometres. It sets the colors: 100 to 300 pale gold and blue, 300 to 600 vivid, above\n1000 pink and green bands.\nRange 0 to 2000. Default 400."
+        },
+        {
+          "name": "iridescence_ior",
+          "ty": "number?",
+          "doc": "Index of refraction of that film (1.33 = water and soap, 1.5 = oil and lacquer).\nRange 1 to 3. Default 1.33."
         },
         {
           "name": "anisotropy",
@@ -7110,6 +7125,21 @@
           "doc": ""
         },
         {
+          "name": "iridescence",
+          "ty": "number",
+          "doc": "thin film: amount 0..1, thickness in nanometres (0 to 2000), index of refraction"
+        },
+        {
+          "name": "iridescence_thickness",
+          "ty": "number",
+          "doc": ""
+        },
+        {
+          "name": "iridescence_ior",
+          "ty": "number",
+          "doc": ""
+        },
+        {
           "name": "anisotropy",
           "ty": "number",
           "doc": "-1..1: highlights stretched along (or across) the brushing of metal or hair; `anisotropy_rotation` in radians"
@@ -7268,6 +7298,29 @@
           ],
           "ret": "Material",
           "doc": ""
+        },
+        {
+          "name": "with_iridescence",
+          "generics": "",
+          "params": [
+            {
+              "name": "amount",
+              "ty": "number",
+              "optional": false
+            },
+            {
+              "name": "thickness",
+              "ty": "number?",
+              "optional": true
+            },
+            {
+              "name": "ior",
+              "ty": "number?",
+              "optional": true
+            }
+          ],
+          "ret": "Material",
+          "doc": "soap bubbles, petrol, beetles: the reflection changes color with the angle; thickness in nanometres (default 400)\nsets the colors, ior default 1.33; turns PBR on"
         },
         {
           "name": "with_anisotropy",
@@ -10280,6 +10333,21 @@
           "name": "render_layers",
           "ty": "number",
           "doc": "Render layers the object is on, one bit each (`MAX_RENDER_LAYERS` of them): a camera draws, a light lights and a\ndecal marks only objects that share a layer with it.\nDefault 1048575."
+        },
+        {
+          "name": "iridescence",
+          "ty": "number",
+          "doc": "A thin film over the surface whose reflection changes color with the angle: soap bubbles, petrol on water, beetles,\ntempered steel. 0 = none, 1 = full. Used when `pbr` is on.\nRange 0 to 1. Default 0."
+        },
+        {
+          "name": "iridescence_thickness",
+          "ty": "number",
+          "doc": "Thickness of that film in nanometres. It sets the colors: 100 to 300 pale gold and blue, 300 to 600 vivid, above\n1000 pink and green bands.\nRange 0 to 2000. Default 400."
+        },
+        {
+          "name": "iridescence_ior",
+          "ty": "number",
+          "doc": "Index of refraction of that film (1.33 = water and soap, 1.5 = oil and lacquer).\nRange 1 to 3. Default 1.33."
         },
         {
           "name": "anisotropy",
@@ -23565,6 +23633,57 @@
             "luau_type": "number",
             "doc": "Render layers the object is on, one bit each ([`MAX_RENDER_LAYERS`] of them): a camera draws, a light lights and a\ndecal marks only objects that share a layer with it.",
             "default": 1048575,
+            "read_only": false,
+            "hidden": false,
+            "transient": false
+          },
+          {
+            "name": "iridescence",
+            "lua": "iridescence",
+            "kind": "float",
+            "luau_type": "number",
+            "doc": "A thin film over the surface whose reflection changes color with the angle: soap bubbles, petrol on water, beetles,\ntempered steel. 0 = none, 1 = full. Used when `pbr` is on.",
+            "default": 0.0,
+            "range": {
+              "min": 0.0,
+              "max": 1.0,
+              "clamp": true
+            },
+            "step": 0.01,
+            "read_only": false,
+            "hidden": false,
+            "transient": false
+          },
+          {
+            "name": "iridescence_thickness",
+            "lua": "iridescence_thickness",
+            "kind": "float",
+            "luau_type": "number",
+            "doc": "Thickness of that film in nanometres. It sets the colors: 100 to 300 pale gold and blue, 300 to 600 vivid, above\n1000 pink and green bands.",
+            "default": 400.0,
+            "range": {
+              "min": 0.0,
+              "max": 2000.0,
+              "clamp": true
+            },
+            "step": 5.0,
+            "read_only": false,
+            "hidden": false,
+            "transient": false
+          },
+          {
+            "name": "iridescence_ior",
+            "lua": "iridescence_ior",
+            "kind": "float",
+            "luau_type": "number",
+            "doc": "Index of refraction of that film (1.33 = water and soap, 1.5 = oil and lacquer).",
+            "default": 1.33,
+            "range": {
+              "min": 1.0,
+              "max": 3.0,
+              "clamp": true
+            },
+            "step": 0.01,
             "read_only": false,
             "hidden": false,
             "transient": false

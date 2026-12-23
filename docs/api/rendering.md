@@ -37,6 +37,7 @@ Primitives are centered at the origin (a cube of size 1 spans -0.5..0.5). Same p
 | `Material.pbr(c="white", metallic=0, roughness=0.5)` (pixels with alpha < 0.3 are cut out of opaque materials: foliage, fences) | physically based (Cook-Torrance GGX): metals reflect the ambient light and have tinted highlights |
 | `mat:with_metallic(m)`, `mat:with_roughness(r)` | 0..1 (clamped); either one turns PBR shading on |
 | `mat:with_clearcoat(amount, roughness=0.05)`, `mat.clearcoat`, `mat.clearcoat_roughness` | clear lacquer layer over the material (car paint, varnished wood, glazed tiles): its own sharp highlight and reflection on top; 0..1, turns PBR on |
+| `mat:with_iridescence(amount, thickness=400, ior=1.33)`, `mat.iridescence`, `mat.iridescence_thickness`, `mat.iridescence_ior` | a thin film whose reflection changes color with the angle: soap bubbles, petrol on a puddle, beetles, tempered steel. The thickness in nanometres sets the colors. Turns PBR on. On an object: `obj.iridescence` and the others |
 | `mat:with_sheen(amount, roughness=0.5)`, `mat.sheen`, `mat.sheen_roughness` | fabric sheen: a soft glow at grazing angles tinted by the color (velvet, cotton, felt, dust); 0..1, turns PBR on |
 | `mat:with_sheen_color(c, roughness=0)`, `mat.sheen_color` | independent fabric tint (sRGB like other colors); sets amount to 1 and enables PBR. With no tint, sheen follows the base color. Use `with_sheen` to adjust its strength. |
 | `mat:with_sheen_maps(color, roughness)`, `mat.sheen_color_map`, `mat.sheen_roughness_map` | multiply fabric color by sRGB RGB and fabric roughness by linear alpha. Pass textures, paths or `nil` to clear a slot. The two maps may be the same texture. |
@@ -316,6 +317,9 @@ material.subsurface: number
 material.subsurface_color: Color
 material.subsurface_radius: number
 material.subsurface_thickness: number
+material.iridescence: number
+material.iridescence_thickness: number
+material.iridescence_ior: number
 material.anisotropy: number
 material.anisotropy_rotation: number
 material.height_map: Texture?
@@ -337,6 +341,7 @@ material:with_unlit(on: boolean?) -> Material
 material:with_blend(mode: BlendMode) -> Material
 material:with_double_sided(on: boolean?) -> Material
 material:with_cast_shadow(on: boolean?) -> Material
+material:with_iridescence(amount: number, thickness: number?, ior: number?) -> Material
 material:with_anisotropy(amount: number, rotation: number?) -> Material
 material:with_height_map(map: (Texture | string)?, depth: number?) -> Material
 material:with_detail(color: (Texture | string)?, normal: (Texture | string)?, tiling: number?) -> Material
@@ -368,12 +373,14 @@ material:with_data(a: number, b: number?, c: number?, d: number?) -> Material
 - `ior`: index of refraction that bends the scene behind: 1.33 water, 1.5 glass, 2.4 diamond
 - `thickness`: metres of the volume the refracted light crosses (Beer-Lambert tint over this distance)
 - `transmission_tint`: color the volume keeps after 5 cm (the tint of `with_transmission`)
+- `iridescence`: thin film: amount 0..1, thickness in nanometres (0 to 2000), index of refraction
 - `anisotropy`: -1..1: highlights stretched along (or across) the brushing of metal or hair; `anisotropy_rotation` in radians
 - `height_map`: grey image, white = high; `height_scale` is the depth in repeats of the texture (0 to 0.5)
 - `detail_map`: fine color and normal map repeated `detail_tiling` times, `detail_strength` 0..1
 - `offset`: shift of the texture in repeats (x and y)
 - `outline_width`: pixels of a 1080 pixels high screen, 0 = no outline
 - `wind`: how much the wind bends it: 0 = not at all, 1 = like grass (see graphics.wind)
+- `with_iridescence`: soap bubbles, petrol, beetles: the reflection changes color with the angle; thickness in nanometres (default 400) sets the colors, ior default 1.33; turns PBR on
 - `with_anisotropy`: brushed metal, hair, satin: amount -1..1, rotation in radians; turns PBR on
 - `with_height_map`: relief without more triangles (parallax): a grey image, white = high, depth in repeats of the texture (default 0.05)
 - `with_detail`: fine color and relief for close-ups, repeated `tiling` times (default 8)

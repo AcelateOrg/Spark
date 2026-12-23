@@ -212,6 +212,8 @@ pub(crate) struct ObjectUniform {
     pub(crate) detail: [f32; 4],
     /// Sway of the wind along x and z per metre of height, its clock, views of an impostor (0 = none).
     pub(crate) extra: [f32; 4],
+    /// Thin film: amount (0 = none), thickness in nanometres, index of refraction, unused.
+    pub(crate) film: [f32; 4],
 }
 
 /// A texture offset as two 12-bit parts of a repeat in one exact float (`spark_texture_offset` in surface.wgsl).

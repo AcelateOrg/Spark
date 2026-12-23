@@ -388,6 +388,17 @@ export type SpawnProps = {
     -- decal marks only objects that share a layer with it.
     -- Default 1048575.
     render_layers: number?,
+    -- A thin film over the surface whose reflection changes color with the angle: soap bubbles, petrol on water, beetles,
+    -- tempered steel. 0 = none, 1 = full. Used when `pbr` is on.
+    -- Range 0 to 1. Default 0.
+    iridescence: number?,
+    -- Thickness of that film in nanometres. It sets the colors: 100 to 300 pale gold and blue, 300 to 600 vivid, above
+    -- 1000 pink and green bands.
+    -- Range 0 to 2000. Default 400.
+    iridescence_thickness: number?,
+    -- Index of refraction of that film (1.33 = water and soap, 1.5 = oil and lacquer).
+    -- Range 1 to 3. Default 1.33.
+    iridescence_ior: number?,
     -- Stretches highlights along one direction of the surface: brushed metal, hair, a vinyl record. -1..1, 0 = round
     -- highlights; positive stretches them along the texture's U, negative along V. Used when `pbr` is on.
     -- Range -1 to 1. Default 0.
@@ -1144,6 +1155,10 @@ declare extern type Material with
     subsurface_color: Color
     subsurface_radius: number
     subsurface_thickness: number
+    -- thin film: amount 0..1, thickness in nanometres (0 to 2000), index of refraction
+    iridescence: number
+    iridescence_thickness: number
+    iridescence_ior: number
     -- -1..1: highlights stretched along (or across) the brushing of metal or hair; `anisotropy_rotation` in radians
     anisotropy: number
     anisotropy_rotation: number
@@ -1165,6 +1180,9 @@ declare extern type Material with
     outline_through: boolean
     -- how much the wind bends it: 0 = not at all, 1 = like grass (see graphics.wind)
     wind: number
+    -- soap bubbles, petrol, beetles: the reflection changes color with the angle; thickness in nanometres (default 400)
+    -- sets the colors, ior default 1.33; turns PBR on
+    function with_iridescence(self, amount: number, thickness: number?, ior: number?): Material
     -- brushed metal, hair, satin: amount -1..1, rotation in radians; turns PBR on
     function with_anisotropy(self, amount: number, rotation: number?): Material
     -- relief without more triangles (parallax): a grey image, white = high, depth in repeats of the texture (default 0.05)
@@ -2050,6 +2068,17 @@ declare extern type Object with
     -- decal marks only objects that share a layer with it.
     -- Default 1048575.
     render_layers: number
+    -- A thin film over the surface whose reflection changes color with the angle: soap bubbles, petrol on water, beetles,
+    -- tempered steel. 0 = none, 1 = full. Used when `pbr` is on.
+    -- Range 0 to 1. Default 0.
+    iridescence: number
+    -- Thickness of that film in nanometres. It sets the colors: 100 to 300 pale gold and blue, 300 to 600 vivid, above
+    -- 1000 pink and green bands.
+    -- Range 0 to 2000. Default 400.
+    iridescence_thickness: number
+    -- Index of refraction of that film (1.33 = water and soap, 1.5 = oil and lacquer).
+    -- Range 1 to 3. Default 1.33.
+    iridescence_ior: number
     -- Stretches highlights along one direction of the surface: brushed metal, hair, a vinyl record. -1..1, 0 = round
     -- highlights; positive stretches them along the texture's U, negative along V. Used when `pbr` is on.
     -- Range -1 to 1. Default 0.

@@ -891,6 +891,19 @@ impl ModelData {
                         ["clearcoatTexture", "clearcoatRoughnessTexture", "clearcoatNormalTexture"].iter().any(|k| coat.get(*k).is_some()),
                     );
                 }
+                // KHR_materials_iridescence: soap, oil, beetles. The thickest film stands for all of it without a texture.
+                if let Some(ext) = m.extensions().and_then(|e| e.get(IRIDESCENCE)) {
+                    let factor = |key: &str, default: f32| ext.get(key).and_then(|v| v.as_f64()).map_or(default, |v| v as f32);
+                    let amount = factor("iridescenceFactor", 0.0);
+                    if amount > 0.0 {
+                        material =
+                            material.with_iridescence(amount, factor("iridescenceThicknessMaximum", 400.0), factor("iridescenceIor", 1.3));
+                    }
+                    unsupported(
+                        "an iridescence texture (KHR_materials_iridescence)",
+                        ["iridescenceTexture", "iridescenceThicknessTexture"].iter().any(|k| ext.get(*k).is_some()),
+                    );
+                }
                 // KHR_materials_anisotropy: brushed metal, hair. The factors carry the look, like the coat's.
                 if let Some(ext) = m.extensions().and_then(|e| e.get(ANISOTROPY)) {
                     (material.anisotropy, material.anisotropy_rotation) = anisotropy_factors(ext);
@@ -1144,9 +1157,10 @@ impl ModelData {
 
 /// Required extensions Spark reads itself; the glTF reader would refuse the file for them. Lights are left out with a
 /// warning: Blender requires them in every file that has one, and the model is whole without them.
-const READ_HERE: &[&str] = &[SHEEN, TEXTURE_TRANSFORM, read::QUANTIZATION, EMISSIVE_STRENGTH, ANISOTROPY, WEBP, LIGHTS];
+const READ_HERE: &[&str] = &[SHEEN, TEXTURE_TRANSFORM, read::QUANTIZATION, EMISSIVE_STRENGTH, ANISOTROPY, IRIDESCENCE, WEBP, LIGHTS];
 const LIGHTS: &str = "KHR_lights_punctual";
 pub(crate) const EMISSIVE_STRENGTH: &str = "KHR_materials_emissive_strength";
+pub(crate) const IRIDESCENCE: &str = "KHR_materials_iridescence";
 pub(crate) const ANISOTROPY: &str = "KHR_materials_anisotropy";
 const WEBP: &str = "EXT_texture_webp";
 const BASISU: &str = "KHR_texture_basisu";

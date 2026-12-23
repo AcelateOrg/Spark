@@ -27,7 +27,7 @@ struct CullRecord {
     info: vec4<u32>,
 };
 
-// Matches `ObjectUniform` (and `struct Object` in spark-core's object.wgsl): 352 bytes, so `objects[i]` lands on
+// Matches `ObjectUniform` (and `struct Object` in spark-core's object.wgsl): 368 bytes, so `objects[i]` lands on
 // record i.
 struct Object {
     model: mat4x4<f32>,
@@ -46,6 +46,7 @@ struct Object {
     relief: vec4<f32>,
     detail: vec4<f32>,
     extra: vec4<f32>,
+    film: vec4<f32>,
 };
 
 @group(0) @binding(0) var<uniform> params: CullParams;
