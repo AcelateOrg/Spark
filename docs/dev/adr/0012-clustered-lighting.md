@@ -52,7 +52,7 @@ indexed by the global light index and does not change.
   short of the binding fail, and the message names 3 and the cluster bytes next to what was granted.
 - The limited (WebGL2-baseline) profile already raises storage buffers to 4 when the adapter offers 4
   (`limits.rs:170-181`, `downlevel_keeps_storage_buffers_when_the_adapter_has_them`, `limits.rs:337`). This addressed
-  storage only. The later surface layout also requires 19 sampled textures per stage, above the 16 exposed by
+  storage only. The later surface layout also requires 24 sampled textures per stage, above the 16 exposed by
   wgpu 30 on GL; see [current device requirements](../ARCHITECTURE.md#hard-limits).
 
 ### 2. The cluster block is group 0 binding 10, declared in the engine prelude

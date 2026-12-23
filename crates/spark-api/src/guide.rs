@@ -699,6 +699,7 @@ pub const PAGES: &[Page] = &[
             "type:ConsoleSettingOptions",
             "table:window",
             "table:storage",
+            "table:crashes",
             "table:debug",
             "fn:quit",
             "fn:restart",

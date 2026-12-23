@@ -117,7 +117,7 @@ Each fails explicitly or is counted, never silently.
 | Hierarchy depth | 256 |
 | Snapshot size | 8 MiB |
 
-The lit desktop surface requires at least three storage buffers and 19 sampled textures per shader
+The lit desktop surface requires at least four storage buffers and 24 sampled textures per shader
 stage. [Device initialization](../../crates/spark-render/src/init.rs) also checks binding size.
 The pinned OpenGL backend exposes only 16 textures and is refused with `SPK-1501`. Use Vulkan on
 Linux, or DirectX 12 or Vulkan on Windows. See [ADR 0012](adr/0012-clustered-lighting.md) for the

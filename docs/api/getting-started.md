@@ -115,6 +115,23 @@ A script error pauses the game and shows a red error screen with the message and
 `error.log` next to `main.luau`); save the file to reload. Engine crashes write `spark-crash.log` next to the
 executable and show a message box when there is no console.
 
+A crash of a game in a window also leaves a report for its next start, in the player's `logs` folder: the message, the
+call stack, the system, the graphics card and driver, the last 200 lines of the log and the notes of the game. The home
+folder is cut out of the paths. Nothing leaves the computer by itself; the game asks the player and sends it where the
+studio collects such reports (the host must be in `http_hosts`):
+
+```lua
+crashes.note("level", "harbour") -- what the report should know, up to 64 notes
+local report = crashes.last()
+if report then
+    -- ask the player first
+    http.post("https://api.example.com/crashes", { time = report.time, text = report.text })
+    crashes.clear()
+end
+```
+
+The ten newest reports are kept. Checks and tests never see any.
+
 Splash (opt-in: `splash = true` in game.toml or `--splash`): "POWERED BY SPARK" on a dark screen (~4 s; any key / click
 after the logo has faded in skips the pause), then `start()`. `--no-splash` turns it off for one run.
 In headless mode the first script error exits with code 1 and prints file:line + a stack trace.
@@ -178,7 +195,7 @@ same text is the error the game prints, the error the editor shows in place of t
 
 | Code | Meaning |
 | --- | --- |
-| `SPK-1501` | The 3D pass needs 3 storage buffers per shader stage, a 1,797,152-byte storage binding and 19 sampled textures per stage. The current wgpu OpenGL backend exposes only 16 textures. Clear `WGPU_BACKEND`, update the graphics driver and run `spark doctor`. Use Vulkan on Linux, DirectX 12 or Vulkan on Windows. A host opening its own device must request sufficient limits. |
+| `SPK-1501` | The 3D pass needs 4 storage buffers per shader stage, a 1,797,152-byte storage binding and 24 sampled textures per stage. The current wgpu OpenGL backend exposes only 16 textures. Clear `WGPU_BACKEND`, update the graphics driver and run `spark doctor`. Use Vulkan on Linux, DirectX 12 or Vulkan on Windows. A host opening its own device must request sufficient limits. |
 | `SPK-1502` | one frame needs more instance records than the single instance storage binding holds (color, shadow cascade and light-cube passes share one buffer). Fix: fewer visible objects or shadow casters (fewer cascades or light shadows, a shorter shadow distance) |
 
 ## Conventions

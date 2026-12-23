@@ -26,6 +26,7 @@ pub mod soft;
 pub use spark_types::color;
 pub mod command;
 pub mod console;
+pub mod crash;
 pub mod curve;
 pub mod data_file;
 pub mod debug;

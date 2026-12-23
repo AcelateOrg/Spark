@@ -312,6 +312,20 @@ storage.list() -> Loading
 storage.remove(name: string) -> Loading
 ```
 
+### `crashes` (table)
+
+Reports of crashes of the engine on this computer. Nothing is sent by itself: ask the player, then use http.post.
+
+```luau
+crashes.last() -> { time: number, text: string }?
+crashes.clear()
+crashes.note(key: string, value: string?)
+```
+
+- `last`: the newest report (time = unix time, seconds), nil when there is none
+- `clear`: deletes the reports, after they were sent or refused
+- `note`: a line for the next report: the level, the quest, the number of players; nil removes it
+
 ### `debug` (table)
 
 Spark's debug overlay merged with the standard Luau debug library.

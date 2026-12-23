@@ -21847,6 +21847,50 @@
       "doc": ""
     },
     {
+      "name": "crashes",
+      "members": [
+        {
+          "Function": {
+            "name": "last",
+            "generics": "",
+            "params": [],
+            "ret": "{ time: number, text: string }?",
+            "doc": "the newest report (time = unix time, seconds), nil when there is none"
+          }
+        },
+        {
+          "Function": {
+            "name": "clear",
+            "generics": "",
+            "params": [],
+            "ret": "()",
+            "doc": "deletes the reports, after they were sent or refused"
+          }
+        },
+        {
+          "Function": {
+            "name": "note",
+            "generics": "",
+            "params": [
+              {
+                "name": "key",
+                "ty": "string",
+                "optional": false
+              },
+              {
+                "name": "value",
+                "ty": "string?",
+                "optional": true
+              }
+            ],
+            "ret": "()",
+            "doc": "a line for the next report: the level, the quest, the number of players; nil removes it"
+          }
+        }
+      ],
+      "doc": "Reports of crashes of the engine on this computer. Nothing is sent by itself: ask the player, then use http.post."
+    },
+    {
       "name": "dialogs",
       "members": [
         {

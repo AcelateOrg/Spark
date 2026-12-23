@@ -26,6 +26,8 @@ mod character;
 mod cloth;
 mod console;
 mod convert;
+#[cfg(not(target_arch = "wasm32"))]
+mod crashes;
 mod data;
 mod debug_api;
 #[cfg_attr(target_arch = "wasm32", path = "debugger_web.rs")]
@@ -37,7 +39,6 @@ mod draw;
 pub mod error_screen;
 mod flow;
 mod foliage;
-#[cfg(not(target_arch = "wasm32"))]
 mod http;
 mod label;
 mod light;

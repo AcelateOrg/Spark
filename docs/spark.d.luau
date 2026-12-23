@@ -4772,6 +4772,16 @@ declare storage: {
     remove: (name: string) -> Loading,
 }
 
+-- Reports of crashes of the engine on this computer. Nothing is sent by itself: ask the player, then use http.post.
+declare crashes: {
+    -- the newest report (time = unix time, seconds), nil when there is none
+    last: () -> { time: number, text: string }?,
+    -- deletes the reports, after they were sent or refused
+    clear: () -> (),
+    -- a line for the next report: the level, the quest, the number of players; nil removes it
+    note: (key: string, value: string?) -> (),
+}
+
 declare dialogs: {
     open_text: (title: string?) -> Loading,
     save_text: (text: string, title: string?) -> Loading,

@@ -428,7 +428,7 @@ impl App {
         };
         if let Err(e) = result {
             log::error!("{e}");
-            report_fatal(&e.to_string(), interactive);
+            report_fatal(&e.to_string(), "", interactive);
             std::process::exit(1);
         }
     }
@@ -439,12 +439,16 @@ impl App {
 /// Not packed: next to the executable first (the exe folder may be read-only, e.g. Program Files);
 /// packed games, and when that fails: the per-user logs folder (`spark_core::paths::log_dir`).
 #[allow(unsafe_code)] // Win32 GetConsoleWindow / MessageBoxW, see the SAFETY comments
-fn report_fatal(msg: &str, interactive: bool) {
+fn report_fatal(msg: &str, stack: &str, interactive: bool) {
     let exe_dir = std::env::current_exe().ok().and_then(|e| e.parent().map(|d| d.to_path_buf()));
     let logs = spark_core::paths::log_dir(&spark_core::paths::game_name().unwrap_or_else(|| "Spark".into()));
     let dirs = spark_core::paths::log_candidates(exe_dir.as_deref(), spark_core::vfs::is_packed(), logs.as_deref());
     let text = format!("Spark {VERSION} stopped with an error:\n\n{msg}\n");
-    let written = spark_core::paths::write_log(&dirs, "spark-crash.log", &text);
+    let report = spark_core::crash::report(msg, stack);
+    let written = spark_core::paths::write_log(&dirs, "spark-crash.log", &report);
+    if interactive && let Some(logs) = &logs {
+        spark_core::crash::save(logs, &report);
+    }
     #[cfg(windows)]
     let text = match &written {
         Some(p) => format!("{text}\nThis message was saved to {}\n", p.display()),
@@ -470,7 +474,78 @@ fn report_fatal(msg: &str, interactive: bool) {
     }
 }
 
+/// Where the program is. A shipped game has no names, so the places in its file follow: the symbols the studio kept turn
+/// them into names.
+#[allow(unsafe_code)]
+fn call_stack() -> String {
+    let names = std::backtrace::Backtrace::force_capture().to_string();
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::System::Diagnostics::Debug::RtlCaptureStackBackTrace;
+        let mut frames = [std::ptr::null_mut(); 62];
+        // SAFETY: the call writes at most as many addresses as it is told, and the array has that many.
+        let n = unsafe { RtlCaptureStackBackTrace(0, frames.len() as u32, frames.as_mut_ptr(), std::ptr::null_mut()) };
+        let places: Vec<String> = frames.iter().take(n.into()).map(|f| place(*f)).collect();
+        format!("{}\n\nAddresses:\n{}", names.trim_end(), places.join("\n"))
+    }
+    #[cfg(not(windows))]
+    names
+}
+
+/// `game.exe+0x1234`.
+#[cfg(windows)]
+#[allow(unsafe_code)]
+fn place(address: *mut std::ffi::c_void) -> String {
+    use windows_sys::Win32::System::LibraryLoader::{
+        GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS, GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT, GetModuleFileNameW, GetModuleHandleExW,
+    };
+    let mut module = std::ptr::null_mut();
+    let mut name = [0u16; 512];
+    let flags = GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT;
+    // SAFETY: with FROM_ADDRESS the second argument is any address; the buffer is as long as the call is told.
+    let len = unsafe {
+        if GetModuleHandleExW(flags, address.cast_const().cast(), &mut module) == 0 {
+            0
+        } else {
+            GetModuleFileNameW(module, name.as_mut_ptr(), name.len() as u32)
+        }
+    };
+    let path = String::from_utf16_lossy(&name[..(len as usize).min(name.len())]);
+    let file = path.rsplit('\\').next().filter(|f| !f.is_empty()).unwrap_or("?");
+    format!("{file}+{:#x}", (address as usize).wrapping_sub(module as usize))
+}
+
+/// A crash below Rust (a driver, a native library) leaves a report too.
+#[cfg(windows)]
+#[allow(unsafe_code)]
+fn install_native_hook() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use windows_sys::Win32::System::Diagnostics::Debug::{EXCEPTION_POINTERS, SetUnhandledExceptionFilter};
+    static SEEN: AtomicBool = AtomicBool::new(false);
+
+    unsafe extern "system" fn crashed(info: *const EXCEPTION_POINTERS) -> i32 {
+        const CONTINUE_SEARCH: i32 = 0;
+        if info.is_null() || SEEN.swap(true, Ordering::SeqCst) {
+            return CONTINUE_SEARCH;
+        }
+        // SAFETY: the system passes a valid record of the exception to the filter.
+        let (code, address) = unsafe {
+            let record = (*info).ExceptionRecord;
+            if record.is_null() { (0, std::ptr::null_mut()) } else { ((*record).ExceptionCode, (*record).ExceptionAddress) }
+        };
+        report_fatal(&format!("native exception {:#010x} in {}", code as u32, place(address)), &call_stack(), true);
+        CONTINUE_SEARCH
+    }
+
+    // SAFETY: the filter is a function of this program that lives as long as it does.
+    unsafe { SetUnhandledExceptionFilter(Some(crashed)) };
+}
+
 fn install_panic_hook(interactive: bool) {
+    #[cfg(windows)]
+    if interactive {
+        install_native_hook();
+    }
     let default = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
         default(info);
@@ -480,7 +555,7 @@ fn install_panic_hook(interactive: bool) {
         };
         let at = info.location().map(|l| format!(" ({}:{})", l.file(), l.line())).unwrap_or_default();
         if is_fatal(spark_core::panics::is_caught(), std::thread::current().name()) {
-            report_fatal(&format!("internal error: {msg}{at}"), interactive);
+            report_fatal(&format!("internal error: {msg}{at}"), &call_stack(), interactive);
         } else {
             log::error!("internal error (the game goes on): {msg}{at}");
         }
@@ -529,9 +604,33 @@ fn new_world(args: &RunArgs) -> World {
     world
 }
 
+/// The terminal's logger, with a copy of what it prints for crash reports.
+struct Logger(env_logger::Logger);
+
+impl log::Log for Logger {
+    fn enabled(&self, m: &log::Metadata) -> bool {
+        self.0.enabled(m)
+    }
+
+    fn log(&self, record: &log::Record) {
+        if self.0.matches(record) {
+            spark_core::crash::log(record.level(), &record.args().to_string());
+            self.0.log(record);
+        }
+    }
+
+    fn flush(&self) {
+        self.0.flush();
+    }
+}
+
 fn init_logging() {
     let env = env_logger::Env::default().default_filter_or("info,wgpu_core=warn,wgpu_hal=error,naga=warn");
-    let _ = env_logger::Builder::from_env(env).format_timestamp(None).format_target(false).try_init();
+    let inner = env_logger::Builder::from_env(env).format_timestamp(None).format_target(false).build();
+    let max = inner.filter();
+    if log::set_boxed_logger(Box::new(Logger(inner))).is_ok() {
+        log::set_max_level(max);
+    }
 }
 
 fn output_size(app: &App) -> (u32, u32) {
@@ -1828,6 +1927,8 @@ impl<G: Game> ApplicationHandler<accesskit_winit::Event> for Runner<G> {
             Ok(r) => {
                 log::info!("Spark {VERSION} | GPU: {}", r.info());
                 r.configure_skinning(&mut self.world);
+                let gpu = r.info();
+                let _ = spark_core::crash::note("graphics", Some(&format!("{}, {}, {}", gpu.name, gpu.backend, gpu.driver)));
                 self.renderer = Some(r);
             }
             Err(e) => return self.fail(event_loop, e),
