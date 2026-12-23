@@ -22,7 +22,7 @@ clusters that a view asked for are in its memory.
   This goes on until one group is left or nothing more comes off.
 - Vertices that share a place but not a UV or a normal are locked together, so a seam cannot open.
 - The error is measured: the largest distance from the vertices of the old surface to the new one. What the simplifier says
-  about normals and UVs only counts up to a quarter of an edge. Its own number mixes places, normals and UVs, which made
+  about normals and UVs only counts up to half an edge. Its own number mixes places, normals and UVs, which made
   distant copies many times too fine.
 - Each group stores one sphere and one error for its simplified version, both at least as large as those of everything it
   was made from. A cluster is drawn when the simplified version *of* its group is too rough and the version its group was
@@ -81,8 +81,13 @@ It can be reconsidered when 64-bit atomics are in WebGPU and Spark has a deferre
 
 ## Consequences
 
-- The cost follows the picture. MEASURED
-- Building is slow: BUILDTIME
+- The cost follows the picture. Measured with `spark bench` at 1920x1080 on a GTX 1660 SUPER (Vulkan), three cascades,
+  4x MSAA, GPU time p50: 100 rocks of 517 thousand triangles (51 million on screen) take 79 ms drawn whole and 8.7 ms as
+  virtual geometry, with 0.88 million triangles for the camera and 0.84 million in the shadow maps. 2500 of them (1.1 billion
+  triangles in view) take 17.6 ms with 3.5 and 2.2 million. Choosing the clusters is 0.3 to 0.6 ms of that.
+- Fine relief that is less than a pixel high is still visible in the shading of the full mesh and fades earlier here.
+- The lists of a frame take GPU memory beside the budget for pages, about 190 MB in these scenes.
+- Building takes time: importing a glTF of two million triangles took 10 seconds on a six-core desktop.
 - Index-pulled vertices do not use the fixed-function vertex fetch, and a simple mesh is faster without clusters. Below 1024
   triangles a mesh is refused.
 - `graphics.meshlet_lod` stays for terrain and for models with plain levels.

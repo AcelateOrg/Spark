@@ -19,7 +19,7 @@ const _: () = assert!(GROUP + GROUP / 3 < MAX_GROUP);
 const WORTH: f32 = 0.85;
 /// Share of the edge of a triangle that a wrong normal or UV on it may count as error: what is wrong about a triangle of
 /// a few pixels can hardly be seen.
-const SHADING: f32 = 0.25;
+const SHADING: f32 = 0.5;
 /// A surface that moved by less than this share of an edge kept its shape.
 const CLOSE: f32 = 0.35;
 /// Weights of normal, UV, tangent and color against the position. Tangents follow the normal and the UVs.
