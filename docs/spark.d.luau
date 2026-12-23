@@ -1123,7 +1123,29 @@ declare extern type Socket with
     function close(self): ()
 end
 
+-- What virtual geometry did in the last drawn frame (`graphics.virtual_stats`). The GPU counts arrive a few frames late.
+export type VirtualStats = {
+    -- meshes with clusters, copies the camera could see and the triangles they have in full detail
+    meshes: number, objects: number, full_triangles: number,
+    -- what the camera drew, and all shadow maps together
+    clusters: number, triangles: number, shadow_clusters: number, shadow_triangles: number,
+    -- pages of clusters: all, on the GPU, asked for lately, asked for and not there yet
+    pages: number, resident_pages: number, wanted_pages: number, missing_pages: number,
+    -- bytes the pages take, and `graphics.virtual_memory` in bytes
+    memory: number, budget: number,
+    -- the error in use: `graphics.virtual_error`, larger only when a frame would not fit the largest buffers
+    pixel_error: number,
+}
+
 declare extern type Mesh with
+    -- triangles in full detail; 0 after free()
+    read triangles: number
+    -- true when the mesh is drawn as virtual geometry. Set false to draw its coarse stand-in instead, true to go back
+    virtual_geometry: boolean
+    -- Cuts the mesh into clusters in the background, so that the GPU draws every part with the detail its size on the
+    -- screen needs. For meshes with 1024 triangles and more; from then on every object with this mesh uses it.
+    -- `fallback` = triangles of the coarse mesh kept for physics, blended materials and devices without support (32768)
+    function virtualize(self, options: { fallback: number? }?): Loading
     -- drops the data of a mesh made with Mesh.custom; objects that still use it draw nothing
     function free(self): ()
 end
@@ -1139,7 +1161,7 @@ declare extern type Loading with
     -- why it failed (also "cancelled")
     error: string?
     path: string
-    kind: "texture" | "model" | "text" | "compute" | "https" | "storage" | "dialog"
+    kind: "texture" | "model" | "virtual mesh" | "text" | "compute" | "https" | "storage" | "dialog"
     -- stops a job that has not finished; true when it was stopped
     function cancel(self): boolean
     -- the loaded Texture or Model; an error while it is loading or after it failed
@@ -3670,6 +3692,14 @@ declare graphics: {
     msaa: number,
     -- GPU culling and mixed detail within terrain and static glTF meshes (default false; falls back to whole meshes).
     meshlet_lod: boolean,
+    -- draw meshes that have clusters as virtual geometry (default true; false = their coarse stand-ins)
+    virtual_geometry: boolean,
+    -- pixels a simplified surface may be off (default 1; larger = fewer triangles)
+    virtual_error: number,
+    -- megabytes of the GPU for clusters (default 512); what does not fit is drawn coarser
+    virtual_memory: number,
+    -- read-only counters of the last frame
+    read virtual_stats: VirtualStats,
     shadows: boolean,
     shadow_distance: number,
     shadow_size: number,
@@ -3733,8 +3763,9 @@ declare graphics: {
     mirrors: number,
     -- size of the picture in a mirror as a share of the 3D image, 0.1 to 1 (default 0.5)
     mirror_resolution: number,
-    -- "off" | "albedo" | "normals" | "roughness" | "metallic" | "lighting" | "reflections" | "probes" | "probe_coverage" | "light_complexity" | "wireframe" | "overdraw"
+    -- "off" | "albedo" | "normals" | "roughness" | "metallic" | "lighting" | "reflections" | "probes" | "probe_coverage" | "light_complexity" | "wireframe" | "overdraw" | "clusters" | "cluster_levels"
     -- probe_coverage: effective diffuse GI weight (red = none, green = full), independent of the gathered color
+    -- clusters: every cluster of virtual geometry in its own color; cluster_levels: red = full detail ... blue = coarsest
     -- light_complexity: local light overlap before shadows; 0 black, 1 blue, 2–3 cyan, 4–7 green, 8–15 yellow, 16+ red
     debug_view: string,
     scene_width: number,

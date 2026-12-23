@@ -198,7 +198,23 @@ pub fn draw_overlay(world: &mut crate::World, gpu_name: &str, draw_calls: u32, t
     }
     let object_count = world.scene.len();
     let physics_active = world.scene.iter().filter(|(_, o)| o.body.is_some()).count();
-    let lines = world.debug.build_lines(gpu_name, object_count, draw_calls, triangles, physics_active);
+    let mut lines = world.debug.build_lines(gpu_name, object_count, draw_calls, triangles, physics_active);
+    let v = world.virtual_stats;
+    if world.debug.show_scene && v.meshes > 0 {
+        let text = format!(
+            "Virtual geometry: {} of {} triangles, {} clusters | shadows: {} | pages: {} of {}, {} to load | {} of {} MB",
+            v.triangles,
+            v.full_triangles,
+            v.clusters,
+            v.shadow_triangles,
+            v.resident_pages,
+            v.pages,
+            v.missing_pages,
+            v.page_bytes >> 20,
+            v.budget_bytes >> 20
+        );
+        lines.push(DebugLine { text, color: crate::Color::WHITE });
+    }
 
     {
         let c = &mut world.canvas;

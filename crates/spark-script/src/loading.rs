@@ -13,9 +13,9 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, mpsc};
 
 use mlua::{Lua, UserData, UserDataFields, UserDataMethods, Value};
-use spark_core::assets::PreparedModelWithStreams;
+use spark_core::assets::{ClusterJob, FinishedClusters, PreparedModelWithStreams};
 use spark_core::texture_import::{self, TextureMips};
-use spark_core::{ImageData, ModelId, TextureId};
+use spark_core::{ImageData, MeshId, ModelId, TextureId};
 
 use crate::convert::*;
 use crate::model::LuaModel;
@@ -35,6 +35,8 @@ enum Kind {
     Model,
     /// A UTF-8 text file (`jobs.read_text`).
     Text,
+    /// Virtual geometry for a mesh (`mesh:virtualize()`).
+    Clusters,
     #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
     Service(&'static str),
 }
@@ -52,6 +54,7 @@ struct JobState {
     texture: Option<TextureId>,
     model: Option<ModelId>,
     text: Option<String>,
+    mesh: Option<MeshId>,
     service: Option<serde_json::Value>,
 }
 
@@ -64,6 +67,7 @@ enum Msg {
     Text(String),
     Service(serde_json::Value),
     Model(Box<PreparedModelWithStreams>),
+    Clusters(Box<FinishedClusters>),
     Failed(String),
 }
 
@@ -75,6 +79,8 @@ struct Job {
     full: PathBuf,
     root: PathBuf,
     service: Option<Service>,
+    clusters: Option<ClusterJob>,
+    built: Option<Box<FinishedClusters>>,
     started: bool,
     finished_thread: bool,
     rx: Option<mpsc::Receiver<Msg>>,
@@ -135,6 +141,7 @@ impl UserData for LuaLoading {
                 Kind::Texture => "texture",
                 Kind::Model => "model",
                 Kind::Text => "text",
+                Kind::Clusters => "virtual mesh",
                 Kind::Service(name) => name,
             })
         });
@@ -166,6 +173,9 @@ impl UserData for LuaLoading {
             }
             if let Some(result) = &s.service {
                 return crate::save::json_to_lua(lua, result);
+            }
+            if let Some(mesh) = s.mesh {
+                return lua.create_userdata(crate::types::LuaMesh::new(mesh)).map(Value::UserData);
             }
             match (s.texture, s.model, &s.text) {
                 (Some(t), _, _) => lua.create_userdata(LuaTexture(t)).map(Value::UserData),
@@ -208,6 +218,16 @@ pub(crate) fn service(
     queue(lua, Kind::Service(name), name.into(), PathBuf::new(), PathBuf::new(), Some(Box::new(action)))
 }
 
+/// Builds the clusters of a mesh on a worker; the mesh changes over between two frames.
+pub(crate) fn virtualize(lua: &Lua, clusters: ClusterJob, name: String) -> mlua::Result<LuaLoading> {
+    let loading = queue(lua, Kind::Clusters, name, PathBuf::new(), PathBuf::new(), None)?;
+    let loader = lua.app_data_ref::<SharedLoader>().ok_or_else(|| rt("virtualize: not available here"))?;
+    if let Some(job) = crate::convert::try_mut(&loader, "loader")?.jobs.last_mut() {
+        job.clusters = Some(clusters);
+    }
+    Ok(loading)
+}
+
 /// Where the answer of an [`awaited`] job goes. Without an answer the job fails.
 #[cfg(target_arch = "wasm32")]
 pub(crate) struct Answer(mpsc::Sender<Msg>);
@@ -243,6 +263,8 @@ fn queue(lua: &Lua, kind: Kind, path: String, full: PathBuf, root: PathBuf, serv
         full,
         root,
         service,
+        clusters: None,
+        built: None,
         started: false,
         finished_thread: false,
         rx: None,
@@ -290,9 +312,18 @@ fn spawn_worker(job: &mut Job) -> bool {
     let (full, cancel, kind) = (job.full.clone(), job.cancel.clone(), job.kind);
     let root = job.root.clone();
     let service = job.service.take();
+    let clusters = job.clusters.take();
     let task = move || {
         let _permit = permit;
         if cancel.load(Ordering::Relaxed) {
+            return;
+        }
+        if let Some(clusters) = clusters {
+            let _ = tx.send(Msg::Read);
+            let _ = tx.send(match clusters.run(&|| cancel.load(Ordering::Relaxed)) {
+                Ok(built) => Msg::Clusters(Box::new(built)),
+                Err(error) => Msg::Failed(error),
+            });
             return;
         }
         if let Some(action) = service {
@@ -346,7 +377,7 @@ fn spawn_worker(job: &mut Job) -> bool {
                     Err(_) => Msg::Failed(format!("'{}' is not UTF-8 text", full.display())),
                 });
             }
-            Kind::Service(_) => {}
+            Kind::Service(_) | Kind::Clusters => {}
         }
     };
     // The browser has one thread: run the job at once, the result is waiting for `pump`.
@@ -440,6 +471,11 @@ pub(crate) fn pump(lua: &Lua) -> mlua::Result<()> {
                         job.prepared = Some(model);
                         job.finished_thread = true;
                     }
+                    Msg::Clusters(built) => {
+                        s.progress = s.progress.max(0.9);
+                        job.built = Some(built);
+                        job.finished_thread = true;
+                    }
                     Msg::Failed(e) => {
                         s.error = Some(e);
                         s.done = true;
@@ -462,6 +498,17 @@ pub(crate) fn pump(lua: &Lua) -> mlua::Result<()> {
             match id {
                 Ok(t) => {
                     s.texture = Some(t);
+                    s.progress = 1.0;
+                }
+                Err(e) => s.error = Some(e.to_string()),
+            }
+            s.done = true;
+        } else if let Some(built) = job.built.take() {
+            let id = with(lua, |w| w.assets.insert_clusters(*built).map_err(rt));
+            let mut s = crate::convert::try_mut(&job.state, "load job")?;
+            match id {
+                Ok(mesh) => {
+                    s.mesh = Some(mesh);
                     s.progress = 1.0;
                 }
                 Err(e) => s.error = Some(e.to_string()),

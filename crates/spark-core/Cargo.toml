@@ -12,6 +12,7 @@ repository.workspace = true
 [dependencies]
 spark-codecs = { workspace = true }
 spark-types = { workspace = true }
+spark-clusters = { workspace = true }
 spark-ui = { workspace = true }
 spark-import = { workspace = true }
 spark-nav = { workspace = true }

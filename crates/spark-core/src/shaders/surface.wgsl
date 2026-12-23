@@ -1281,6 +1281,11 @@ fn debug_view(view: u32, world_pos: vec3<f32>, n: vec3<f32>, base: vec3<f32>, me
             return spark_debug_data(select(probe.rgb, coverage, view == 11u));
         }
         case 8u: { return spark_light_complexity(world_pos); }
+        case 12u, 13u: {
+            // Clusters and their levels come in as vertex colors; everything else shows its own.
+            let v = normalize(frame.camera_pos.xyz - world_pos);
+            return spark_debug_data(spark_debug_color * (0.55 + 0.45 * abs(dot(v, n))));
+        }
         default: { return base; }
     }
 }
@@ -1630,11 +1635,15 @@ fn spark_turned(v: VertexInput) -> VertexInput {
     return out;
 }
 
+// The vertex color for `debug_view`.
+var<private> spark_debug_color: vec3<f32> = vec3<f32>(1.0);
+
 // Loads the object of a pixel. While two levels of detail swap, each keeps its share of the pixels.
 fn spark_begin(f: Fragment) {
     object = spark_objects[f.spark_instance & SPARK_SLOT];
     spark_light_uv = f.light_uv;
     spark_light_normal = normalize(f.normal);
+    spark_debug_color = f.vertex_color.rgb;
     let fade = f.spark_instance >> 24u;
     if (fade != 0u) {
         let noise = fract(52.9829189 * fract(dot(floor(f.clip.xy), vec2<f32>(0.06711056, 0.00583715))));
@@ -1651,7 +1660,11 @@ fn spark_vs(v: VertexInput, @builtin(vertex_index) spark_vertex: u32, @builtin(i
 }
 
 fn spark_vs_body(v: VertexInput, spark_ii: u32, spark_vertex: u32) -> Fragment {
-    let word = spark_load_object(spark_ii, frame.camera_pos.xyz, true);
+    return spark_vs_loaded(v, spark_load_object(spark_ii, frame.camera_pos.xyz, true), spark_vertex);
+}
+
+// The same once `object` is loaded; `word` is what the load returned.
+fn spark_vs_loaded(v: VertexInput, word: u32, spark_vertex: u32) -> Fragment {
     let bent = spark_bend(v.position, v.normal, v.tangent.xyz, spark_vertex);
     var posed = v;
     posed.position = bent.position;

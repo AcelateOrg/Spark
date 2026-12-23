@@ -2,7 +2,6 @@
 //! Append surviving triangles to the object's one indexed indirect draw. The ordinary mesh
 //! remains intact for shadows, captures, CPU rendering, unsupported and over-budget draws.
 
-#[cfg(any(windows, target_os = "linux"))]
 mod imported;
 
 use bytemuck::{Pod, Zeroable};
@@ -166,7 +165,6 @@ pub(crate) struct Meshlets {
     gpu: Option<Gpu>,
     generation: ((u64, u64), u64),
     patterns: Vec<u32>,
-    #[cfg(any(windows, target_os = "linux"))]
     imports: imported::Cache,
     tiles: Vec<Tile>,
     indices: u32,
@@ -174,13 +172,7 @@ pub(crate) struct Meshlets {
 
 impl Meshlets {
     fn reset(&mut self, generation: ((u64, u64), u64), patterns: Vec<u32>) {
-        *self = Self {
-            generation,
-            patterns,
-            #[cfg(any(windows, target_os = "linux"))]
-            imports: self.imports.next_generation(),
-            ..Default::default()
-        };
+        *self = Self { generation, patterns, imports: self.imports.next_generation(), ..Default::default() };
     }
 }
 
@@ -238,7 +230,7 @@ impl Renderer {
 
     /// Keep a full-size slice per selected draw so no atomic append can overrun another draw.
     /// Unsupported or over-budget draws retain the preselected mesh and its normal argument block.
-    pub(crate) fn plan_meshlets(&mut self, world: &World, active: bool, _still: bool, stats: &mut MeshletStats) {
+    pub(crate) fn plan_meshlets(&mut self, world: &World, active: bool, still: bool, stats: &mut MeshletStats) {
         if !world.render.meshlet_lod || !self.gpu_culling() {
             if !self.meshlets.patterns.is_empty() {
                 self.meshlets.reset(Default::default(), Vec::new());
@@ -252,14 +244,11 @@ impl Renderer {
         self.meshlets.tiles.clear();
         self.meshlets.indices = 0;
         stats.buffer_bytes = self.meshlets.gpu.as_ref().map_or(0, Gpu::bytes);
-        #[cfg(any(windows, target_os = "linux"))]
-        {
-            // Invalidate before any new append, even on an empty frame. A replacement can
-            // have exactly the old size but completely different indices.
-            let prefix = self.meshlets.imports.retire(&world.assets, &mut self.meshlets.patterns);
-            if let Some(gpu) = &mut self.meshlets.gpu {
-                gpu.written = gpu.written.min(prefix * size_of::<u32>());
-            }
+        // Invalidate before any new append, even on an empty frame. A replacement can
+        // have exactly the old size but completely different indices.
+        let prefix = self.meshlets.imports.retire(&world.assets, &mut self.meshlets.patterns);
+        if let Some(gpu) = &mut self.meshlets.gpu {
+            gpu.written = gpu.written.min(prefix * size_of::<u32>());
         }
         if !active {
             return;
@@ -268,8 +257,7 @@ impl Renderer {
         let max_tiles = (self.device.limits().max_compute_workgroups_per_dimension as usize)
             .min(self.instance_binding_limit as usize / size_of::<Tile>());
         let max_words = (self.instance_binding_limit.min(MAX_PATTERN_BYTES) / 4) as usize;
-        #[cfg(any(windows, target_os = "linux"))]
-        self.meshlets.imports.poll(&world.assets, &mut self.meshlets.patterns, _still);
+        self.meshlets.imports.poll(&world.assets, &mut self.meshlets.patterns, still);
         let eye = world.scene.camera.position;
         for (arg, b) in self.batches.iter_mut().enumerate() {
             if b.count != 1
@@ -286,41 +274,38 @@ impl Renderer {
             }
             let Some(obj) = world.scene.get(c.id) else { continue };
             if c.uniform.terrain[0] <= 0.0 {
-                #[cfg(any(windows, target_os = "linux"))]
-                {
-                    let id = MeshId(b.mesh as u32);
-                    if !imported::eligible(&world.assets, obj, id) {
-                        continue;
-                    }
-                    let Some(mesh) = self.meshes.get(b.mesh).and_then(Option::as_ref) else { continue };
-                    // A change in the interpolation of a masked surface could cut holes in it.
-                    if obj.material.alpha_cutoff > 0.0 && (mesh.has_alpha || c.texture.is_some_and(|t| self.textures[t].has_alpha)) {
-                        continue;
-                    }
-                    if self.meshlets.patterns.len() > max_words || mesh.index_count > max_indices - self.meshlets.indices {
-                        stats.budget_fallbacks += 1;
-                        continue;
-                    }
-                    let Some(patches) = self.meshlets.imports.get(&world.assets, id, &mut self.meshlets.patterns, max_words, _still, stats)
-                    else {
-                        continue;
-                    };
-                    if self.meshlets.tiles.len() + patches.len() > max_tiles {
-                        stats.budget_fallbacks += 1;
-                        continue;
-                    }
-                    let slot = self.object_slots.slot(ci);
-                    self.meshlets.tiles.extend(patches.iter().map(|&patch| {
-                        let mut tile = patch;
-                        tile.draw[0] = arg as u32;
-                        tile.draw[1] = slot;
-                        tile
-                    }));
-                    b.meshlet = Some(Draw { mesh: b.mesh, first_index: self.meshlets.indices });
-                    self.meshlets.indices += mesh.index_count;
-                    stats.imports += 1;
-                    stats.reference_triangles += c.triangles;
+                let id = MeshId(b.mesh as u32);
+                if !imported::eligible(&world.assets, obj, id) {
+                    continue;
                 }
+                let Some(mesh) = self.meshes.get(b.mesh).and_then(Option::as_ref) else { continue };
+                // A change in the interpolation of a masked surface could cut holes in it.
+                if obj.material.alpha_cutoff > 0.0 && (mesh.has_alpha || c.texture.is_some_and(|t| self.textures[t].has_alpha)) {
+                    continue;
+                }
+                if self.meshlets.patterns.len() > max_words || mesh.index_count > max_indices - self.meshlets.indices {
+                    stats.budget_fallbacks += 1;
+                    continue;
+                }
+                let Some(patches) = self.meshlets.imports.get(&world.assets, id, &mut self.meshlets.patterns, max_words, still, stats)
+                else {
+                    continue;
+                };
+                if self.meshlets.tiles.len() + patches.len() > max_tiles {
+                    stats.budget_fallbacks += 1;
+                    continue;
+                }
+                let slot = self.object_slots.slot(ci);
+                self.meshlets.tiles.extend(patches.iter().map(|&patch| {
+                    let mut tile = patch;
+                    tile.draw[0] = arg as u32;
+                    tile.draw[1] = slot;
+                    tile
+                }));
+                b.meshlet = Some(Draw { mesh: b.mesh, first_index: self.meshlets.indices });
+                self.meshlets.indices += mesh.index_count;
+                stats.imports += 1;
+                stats.reference_triangles += c.triangles;
                 continue;
             }
             let (Some(base), &[(d1, second), (d2, last)]) = (obj.mesh, obj.lod.as_slice()) else { continue };

@@ -56,6 +56,7 @@ pub(crate) struct ViewState {
     history_view_proj: spark_core::Mat4,
     last_camera: Option<(spark_core::Vec3, spark_core::Vec3)>,
     occlusion: crate::occlusion::Occlusion,
+    depth_pyramid: Option<crate::virtual_geometry::Pyramid>,
     ssr: crate::ssr::Ssr,
     ssgi: crate::ssgi::Ssgi,
     cloud_view: crate::clouds::CloudView,
@@ -89,6 +90,7 @@ impl ViewState {
             history_view_proj: spark_core::Mat4::IDENTITY,
             last_camera: None,
             occlusion,
+            depth_pyramid: None,
             ssr: crate::ssr::Ssr::new(&r.device, r.scene_format),
             ssgi: crate::ssgi::Ssgi::new(&r.device),
             cloud_view: Default::default(),
@@ -111,6 +113,7 @@ impl ViewState {
     pub(crate) fn shift(&mut self, by: spark_core::Vec3) {
         crate::scene::shift_history(&mut self.camera_history, &mut self.last_camera, by);
         self.occlusion.forget();
+        self.depth_pyramid = None;
     }
 
     fn swap(&mut self, r: &mut Renderer) {
@@ -126,6 +129,7 @@ impl ViewState {
             history_view_proj,
             last_camera,
             occlusion,
+            depth_pyramid,
             ssr,
             ssgi,
             cloud_view,

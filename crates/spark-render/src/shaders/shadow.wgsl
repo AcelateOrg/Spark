@@ -44,12 +44,16 @@ fn vs_mask(
     @builtin(vertex_index) vertex: u32, @builtin(instance_index) i: u32,
 ) -> ShadowVertex {
     let at = placed(position, uv, i, vertex);
+    return shadow_vertex(at.position, at.uv, tint.a);
+}
+
+fn shadow_vertex(world: vec3<f32>, uv: vec2<f32>, tint: f32) -> ShadowVertex {
     let o = object;
     var v: ShadowVertex;
-    v.clip = light_view_proj * vec4<f32>(at.position, 1.0);
+    v.clip = light_view_proj * vec4<f32>(world, 1.0);
     let u = floor(o.subsurface_tint.a / 4096.0);
-    v.uv = at.uv * o.info.xy + vec2<f32>(u, o.subsurface_tint.a - u * 4096.0) / 4096.0;
-    v.alpha = o.color.a * tint.a;
+    v.uv = uv * o.info.xy + vec2<f32>(u, o.subsurface_tint.a - u * 4096.0) / 4096.0;
+    v.alpha = o.color.a * tint;
     v.cutoff = o.emissive.a;
     return v;
 }

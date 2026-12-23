@@ -84,6 +84,16 @@ impl Renderer {
             return Err("GPU device lost".into());
         }
         self.mirrors.known = None;
+        self.still = true;
+        let drawn = self.capture_views(world, settle);
+        self.still = false;
+        drawn?;
+        let encoder = self.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("spark screenshot read") });
+        self.read_capture(encoder)
+    }
+
+    /// Every camera of a still picture into the capture target.
+    fn capture_views(&mut self, world: &World, settle: bool) -> Result<(), String> {
         self.draw_texture_views(world)?;
         self.ensure_capture();
         let part = self.begin_main_part(world);
@@ -93,9 +103,7 @@ impl Renderer {
         let capture = self.capture.take().ok_or_else(|| "capture target was not ensured".to_string())?;
         let views = self.draw_screen_views(world, &capture.view, COLOR_FORMAT);
         self.capture = Some(capture);
-        views?;
-        let encoder = self.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("spark screenshot read") });
-        self.read_capture(encoder)
+        views
     }
 
     /// Draws and submits the main camera's picture into the capture target.

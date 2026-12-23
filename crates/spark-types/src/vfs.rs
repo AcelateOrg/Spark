@@ -244,6 +244,26 @@ impl Pack {
         self.read_bounded(name, MAX_FILE_BYTES)
     }
 
+    /// A piece of one packed file. Compressed entries have to be unpacked whole first.
+    fn read_range(&self, name: &str, offset: u64, len: usize) -> Option<Result<Vec<u8>, String>> {
+        let e = self.entries.get(&name.to_lowercase())?;
+        let damaged = || format!("'{name}' is damaged in the game pack (rebuild with spark build)");
+        let inside = offset.checked_add(len as u64).is_some_and(|end| end <= e.size)
+            && self.start.checked_add(e.offset).and_then(|o| o.checked_add(e.stored)).is_some_and(|end| end <= self.index_start);
+        if !inside {
+            return Some(Err(damaged()));
+        }
+        if e.deflate {
+            return self
+                .read(name)
+                .map(|r| r.and_then(|b| b.get(offset as usize..offset as usize + len).map(<[u8]>::to_vec).ok_or_else(damaged)));
+        }
+        let mut data = vec![0u8; len];
+        let mut f = self.file.lock().unwrap_or_else(|p| p.into_inner());
+        let read = f.seek(SeekFrom::Start(self.start + e.offset + offset)).and_then(|_| f.read_exact(&mut data));
+        Some(read.map(|_| data).map_err(|e| format!("cannot read '{name}' from the game pack: {e}")))
+    }
+
     /// Reject a large on-disk entry or inflated size before allocating either buffer.
     fn read_bounded(&self, name: &str, limit: u64) -> Option<Result<Vec<u8>, String>> {
         let e = self.entries.get(&name.to_lowercase())?;
@@ -440,6 +460,7 @@ pub const GAME_FILE_EXTENSIONS: &[&str] = &[
     "bin",
     "spmdl",
     "sptex",
+    "spvgm",
     "tmj",
     "tsj",
     "spv",
@@ -453,7 +474,7 @@ pub fn is_game_file(path: &Path) -> bool {
 }
 
 /// Already compressed formats: deflate would only cost time.
-const STORED_EXT: &[&str] = &["png", "jpg", "jpeg", "ogg", "mp3", "flac", "webp", "zip", "gz", "ktx2", "basis", "spmdl", "sptex"];
+const STORED_EXT: &[&str] = &["png", "jpg", "jpeg", "ogg", "mp3", "flac", "webp", "zip", "gz", "ktx2", "basis", "spmdl", "sptex", "spvgm"];
 
 impl PackWriter {
     pub fn new() -> Self {
@@ -721,6 +742,62 @@ fn read_disk(path: &Path) -> Result<Vec<u8>, String> {
         return Err(format!("'{}' is {} MiB; the limit is {} MiB per file", path.display(), len >> 20, MAX_FILE_BYTES >> 20));
     }
     std::fs::read(path).map_err(err)
+}
+
+/// `len` bytes of a game file from `offset` on, from the same place as [`read`]. Large files that are read piece by piece
+/// (cluster pages) never enter memory whole: a pack keeps their extension uncompressed.
+pub fn read_range(path: &Path, offset: u64, len: usize) -> Result<Vec<u8>, String> {
+    let end = offset.checked_add(len as u64).filter(|_| len as u64 <= MAX_FILE_BYTES);
+    let part = |bytes: Vec<u8>| {
+        let range = offset as usize..end.unwrap_or(u64::MAX) as usize;
+        bytes.get(range).map(<[u8]>::to_vec).ok_or_else(|| format!("'{}' is shorter than expected", path.display()))
+    };
+    if web_contains(path) {
+        let written = crate::web_disk::read(path);
+        let files = WEB_FILES.lock().unwrap_or_else(|p| p.into_inner());
+        return match (written, files.as_ref().and_then(|f| f.get(&key_of(path)))) {
+            (Some(bytes), _) => part(bytes),
+            (None, Some(bytes)) => bytes
+                .get(offset as usize..end.unwrap_or(u64::MAX) as usize)
+                .map(<[u8]>::to_vec)
+                .ok_or_else(|| format!("'{}' is shorter than expected", path.display())),
+            (None, None) => Err(format!("cannot read '{}'", path.display())),
+        };
+    }
+    if let Some((_, m, name)) = from_mod(path) {
+        match &m.files {
+            ModFiles::Pack(p) => {
+                if let Some(r) = p.read_range(&name, offset, len) {
+                    return r;
+                }
+            }
+            ModFiles::Folder(f) => {
+                if let Some(real) = f.get(&name) {
+                    return read_disk_range(real, offset, len);
+                }
+            }
+        }
+    }
+    if let Some(m) = MOUNTED.get()
+        && let Some(name) = pack_name(m, path)
+        && let Some(r) = m.pack.read_range(&name, offset, len)
+    {
+        return r;
+    }
+    read_disk_range(path, offset, len)
+}
+
+fn read_disk_range(path: &Path, offset: u64, len: usize) -> Result<Vec<u8>, String> {
+    let err = |e: std::io::Error| format!("cannot read '{}': {e}", path.display());
+    let mut file = File::open(path).map_err(err)?;
+    // The length of the file bounds the allocation, whatever a damaged table asks for.
+    if offset.checked_add(len as u64).is_none_or(|end| file.metadata().is_ok_and(|m| end > m.len())) {
+        return Err(format!("'{}' is shorter than expected", path.display()));
+    }
+    file.seek(SeekFrom::Start(offset)).map_err(err)?;
+    let mut bytes = vec![0u8; len];
+    file.read_exact(&mut bytes).map_err(err)?;
+    Ok(bytes)
 }
 
 /// A text file, without a UTF-8 BOM (Windows editors like to add one; Luau and TOML reject it).

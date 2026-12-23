@@ -44,6 +44,8 @@ pub(crate) const VARIANT_MIRRORED: u16 = 256;
 pub(crate) const VARIANT_LAYERED: u16 = 512;
 /// Baked light; its vertex stream brings the second UV set along.
 pub(crate) const VARIANT_LIGHTMAP: u16 = 1024;
+/// Drawn from the clusters of virtual geometry (see `virtual_geometry.rs`).
+pub(crate) const VARIANT_VIRTUAL: u16 = 2048;
 
 pub(crate) fn geometry_variant(view: spark_core::render::DebugView) -> u16 {
     use spark_core::render::DebugView;

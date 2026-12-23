@@ -16,6 +16,6 @@ bytemuck.workspace = true
 pollster.workspace = true
 log.workspace = true
 
-# Same mesh optimizer as the offline glTF importer. Never pull the C++ backend into WebGPU builds.
-[target.'cfg(any(windows, target_os = "linux"))'.dependencies]
+# Same mesh optimizer as the offline glTF importer. A web build has no C++ compiler.
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 meshopt = "0.6"

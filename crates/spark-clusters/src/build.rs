@@ -1,0 +1,251 @@
+//! The hierarchy: clusters are grouped with their neighbours, every group is simplified to half with its border locked,
+//! the result is cut into new clusters, and so on until little is left.
+
+use std::collections::HashMap;
+
+use meshopt::{SimplifyOptions, VertexDataAdapter};
+use rayon::prelude::*;
+use spark_types::glam::Vec3;
+use spark_types::mesh::{Aabb, MeshData, Vertex};
+use spark_types::virtual_mesh::{MAX_GROUP, MAX_TRIANGLES, MAX_VERTICES, NO_PARENT, NONE};
+
+use crate::{Built, Options, Streams};
+
+/// Clusters put into one group: enough that most edges lie inside it and can be simplified.
+const GROUP: usize = 16;
+const _: () = assert!(GROUP + GROUP / 3 < MAX_GROUP);
+/// Share of the triangles a simplified group has to lose to be worth another level.
+const WORTH: f32 = 0.85;
+/// Weights of normal, UV, tangent and color against the position. Tangents follow the normal and the UVs.
+const WEIGHTS: [f32; 13] = [0.5, 0.5, 0.5, 0.1, 0.1, 0.0, 0.0, 0.0, 0.0, 0.5, 0.5, 0.5, 0.5];
+
+pub(crate) struct Cluster {
+    /// Corners as vertices of the original mesh.
+    pub indices: Vec<u32>,
+    pub bounds: [f32; 4],
+    pub cone: u32,
+    /// Sphere and size of the error of the group it was made from.
+    pub lod: [f32; 4],
+    pub error: f32,
+    pub made_from: u32,
+    pub level: u32,
+}
+
+pub(crate) struct Group {
+    pub clusters: Vec<Cluster>,
+    pub lod: [f32; 4],
+    /// Error of its simplified version.
+    pub error: f32,
+    pub level: u32,
+}
+
+fn sphere(points: &[Vec3]) -> [f32; 4] {
+    let center = Aabb::from_points(points.iter().copied()).center();
+    let radius = points.iter().map(|p| p.distance(center)).fold(0.0, f32::max);
+    center.extend(radius * 1.0001).to_array()
+}
+
+/// A sphere around spheres.
+pub(crate) fn merge(spheres: impl Iterator<Item = [f32; 4]> + Clone) -> [f32; 4] {
+    let part = |s: [f32; 4]| (Vec3::new(s[0], s[1], s[2]), s[3]);
+    let around = spheres.clone().map(part).fold(Aabb::EMPTY, |b, (c, r)| b.union(&Aabb::new(c - r, c + r)));
+    let center = around.center();
+    let radius = spheres.map(part).map(|(c, r)| c.distance(center) + r).fold(0.0, f32::max);
+    // The step up rounds: a parent must never come out smaller than its child.
+    center.extend(radius * 1.00001).to_array()
+}
+
+/// The vertices a few triangles use, side by side: the optimizer's tables then have the size of the group.
+struct Local {
+    vertices: Vec<Vertex>,
+    global: Vec<u32>,
+    indices: Vec<u32>,
+}
+
+impl Local {
+    fn new(mesh: &MeshData, indices: impl Iterator<Item = u32>) -> Self {
+        let mut places = HashMap::new();
+        let mut out = Self { vertices: Vec::new(), global: Vec::new(), indices: Vec::new() };
+        for i in indices {
+            let at = *places.entry(i).or_insert_with(|| {
+                out.vertices.push(mesh.vertices[i as usize]);
+                out.global.push(i);
+                out.global.len() as u32 - 1
+            });
+            out.indices.push(at);
+        }
+        out
+    }
+
+    fn adapter(&self) -> Result<VertexDataAdapter<'_>, String> {
+        VertexDataAdapter::new(bytemuck::cast_slice(&self.vertices), size_of::<Vertex>(), 0).map_err(|e| e.to_string())
+    }
+
+    /// Cuts triangles (local corners) into clusters.
+    fn split(&self, indices: &[u32], from: &Origin) -> Result<Vec<Cluster>, String> {
+        let data = self.adapter()?;
+        let parts = meshopt::build_meshlets(indices, &data, MAX_VERTICES, MAX_TRIANGLES, 0.25);
+        let clusters = parts.iter().map(|part| {
+            let corners: Vec<u32> = part.triangles.iter().map(|&c| part.vertices[c as usize]).collect();
+            let points: Vec<Vec3> = part.vertices.iter().map(|&v| Vec3::from_array(self.vertices[v as usize].position)).collect();
+            let shape = meshopt::compute_cluster_bounds(&corners, &data);
+            let bounds = sphere(&points);
+            let [x, y, z] = shape.cone_axis_s8.map(|v| u32::from(v as u8));
+            Cluster {
+                indices: corners.iter().map(|&c| self.global[c as usize]).collect(),
+                bounds,
+                cone: x | y << 8 | z << 16 | u32::from(shape.cone_cutoff_s8 as u8) << 24,
+                lod: from.lod.unwrap_or(bounds),
+                error: from.error,
+                made_from: from.group,
+                level: from.level,
+            }
+        });
+        Ok(clusters.collect())
+    }
+}
+
+struct Origin {
+    lod: Option<[f32; 4]>,
+    error: f32,
+    group: u32,
+    level: u32,
+}
+
+/// The first vertex at every place: vertices that differ only in UV or normal must be locked together.
+fn places(mesh: &MeshData) -> Vec<u32> {
+    let mut first: HashMap<[u32; 3], u32> = HashMap::with_capacity(mesh.vertices.len());
+    // Adding zero turns -0 into 0.
+    let key = |v: &Vertex| v.position.map(|x| (x + 0.0).to_bits());
+    mesh.vertices.iter().enumerate().map(|(i, v)| *first.entry(key(v)).or_insert(i as u32)).collect()
+}
+
+/// Simplifies a group to about half. The border stays; `None` when not enough comes off.
+fn simplify(local: &Local, locks: &[bool]) -> Option<(Vec<u32>, f32)> {
+    let data = local.adapter().ok()?;
+    let full = local.indices.len();
+    let target = full / 6 * 3;
+    let attributes = &bytemuck::cast_slice::<Vertex, f32>(&local.vertices)[3..];
+    let enough = |indices: &[u32]| !indices.is_empty() && (indices.len() as f32) < full as f32 * WORTH;
+    // First as good as possible, then across the seams of UVs and normals, then by brute force (loose leaves, grass).
+    for permissive in [SimplifyOptions::None, SimplifyOptions::Permissive] {
+        let mut error = 0.0;
+        let coarse = meshopt::simplify_with_attributes_and_locks(
+            &local.indices,
+            &data,
+            attributes,
+            &WEIGHTS,
+            size_of::<Vertex>(),
+            locks,
+            target,
+            f32::MAX,
+            SimplifyOptions::ErrorAbsolute | SimplifyOptions::Regularize | permissive,
+            Some(&mut error),
+        );
+        if enough(&coarse) && error.is_finite() {
+            return Some((coarse, error));
+        }
+    }
+    let mut error = 0.0;
+    let coarse = meshopt::simplify_sloppy_with_locks(&local.indices, &data, locks, target, f32::MAX, Some(&mut error));
+    // This one answers in shares of the size. It ignores the surface, so it counts double.
+    let size = Aabb::from_points(local.vertices.iter().map(|v| Vec3::from_array(v.position))).size().max_element();
+    (enough(&coarse) && error.is_finite()).then_some((coarse, error * size * 2.0))
+}
+
+/// Which clusters go together: neighbours that share many corners.
+fn partition(mesh: &MeshData, places: &[u32], clusters: &[Cluster]) -> Result<Vec<Vec<usize>>, String> {
+    if clusters.len() <= GROUP {
+        return Ok(vec![(0..clusters.len()).collect()]);
+    }
+    let corners: Vec<u32> = clusters.iter().flat_map(|c| &c.indices).map(|&i| places[i as usize]).collect();
+    let counts: Vec<u32> = clusters.iter().map(|c| c.indices.len() as u32).collect();
+    let data = VertexDataAdapter::new(bytemuck::cast_slice(&mesh.vertices), size_of::<Vertex>(), 0).map_err(|e| e.to_string())?;
+    let mut parts = vec![0; clusters.len()];
+    let count = meshopt::partition_clusters_with_positions(&mut parts, &corners, &counts, &data, GROUP);
+    let mut groups = vec![Vec::new(); count];
+    for (cluster, &part) in parts.iter().enumerate() {
+        groups[part as usize].push(cluster);
+    }
+    groups.retain(|g| !g.is_empty());
+    Ok(groups)
+}
+
+/// Vertices on the border between groups, by place.
+fn borders(places: &[u32], clusters: &[Cluster], groups: &[Vec<usize>]) -> Vec<bool> {
+    let mut owner = vec![NONE; places.len()];
+    let mut shared = vec![false; places.len()];
+    for (g, group) in groups.iter().enumerate() {
+        for &i in group.iter().flat_map(|&c| &clusters[c].indices) {
+            let at = places[i as usize] as usize;
+            shared[at] |= owner[at] != NONE && owner[at] != g as u32;
+            owner[at] = g as u32;
+        }
+    }
+    shared
+}
+
+struct Level {
+    group: Group,
+    /// The clusters of its simplified version.
+    next: Vec<Cluster>,
+}
+
+fn level(mesh: &MeshData, places: &[u32], shared: &[bool], members: Vec<Cluster>, number: (u32, u32)) -> Result<Level, String> {
+    let (group, level) = number;
+    let lod = merge(members.iter().map(|c| c.lod));
+    let inherited = members.iter().map(|c| c.error).fold(0.0, f32::max);
+    let last = |clusters| Ok(Level { group: Group { clusters, lod, error: NO_PARENT, level }, next: Vec::new() });
+    if members.len() < 2 {
+        return last(members);
+    }
+    let local = Local::new(mesh, members.iter().flat_map(|c| &c.indices).copied());
+    let locks: Vec<bool> = local.global.iter().map(|&i| shared[places[i as usize] as usize]).collect();
+    let Some((coarse, error)) = simplify(&local, &locks) else { return last(members) };
+    let error = inherited.max(error);
+    let next = local.split(&coarse, &Origin { lod: Some(lod), error, group, level: level + 1 })?;
+    Ok(Level { group: Group { clusters: members, lod, error, level }, next })
+}
+
+pub(crate) fn build(mesh: &MeshData, streams: Streams<'_>, options: Options, cancel: &dyn Fn() -> bool) -> Result<Built, String> {
+    let places = places(mesh);
+    // Triangles without an area only cost: nobody sees them.
+    let solid = mesh.indices.as_chunks::<3>().0.iter().filter(|t| {
+        let [a, b, c] = t.map(|i| places[i as usize]);
+        a != b && b != c && a != c
+    });
+    let all: Vec<u32> = solid.flatten().copied().collect();
+    if all.len() / 3 < crate::MIN_TRIANGLES {
+        return Err("most triangles of the mesh have no area".into());
+    }
+    let whole = Local { vertices: mesh.vertices.clone(), global: (0..mesh.vertices.len() as u32).collect(), indices: Vec::new() };
+    let mut pending = whole.split(&all, &Origin { lod: None, error: 0.0, group: NONE, level: 0 })?;
+    drop(whole);
+    let mut groups: Vec<Group> = Vec::new();
+    while !pending.is_empty() {
+        if cancel() {
+            return Err("cancelled".into());
+        }
+        let parts = partition(mesh, &places, &pending)?;
+        let shared = borders(&places, &pending, &parts);
+        let mut slots: Vec<Option<Cluster>> = pending.into_iter().map(Some).collect();
+        let number = pending_level(&groups);
+        let work: Vec<(u32, Vec<Cluster>)> = parts
+            .into_iter()
+            .enumerate()
+            .map(|(g, part)| ((groups.len() + g) as u32, part.into_iter().filter_map(|c| slots[c].take()).collect()))
+            .collect();
+        let made: Vec<Level> =
+            work.into_par_iter().map(|(id, members)| level(mesh, &places, &shared, members, (id, number))).collect::<Result<_, _>>()?;
+        pending = Vec::new();
+        for one in made {
+            groups.push(one.group);
+            pending.extend(one.next);
+        }
+    }
+    crate::pages::assemble(mesh, streams, options, groups)
+}
+
+fn pending_level(groups: &[Group]) -> u32 {
+    groups.last().map_or(0, |g| g.level + 1)
+}

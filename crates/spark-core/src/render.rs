@@ -206,6 +206,36 @@ impl GiVolumes {
     }
 }
 
+/// Virtual geometry in the last frame. What the GPU counted comes back a few frames later.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct VirtualStats {
+    /// Meshes with clusters on the GPU.
+    pub meshes: u32,
+    /// Copies the camera could see, and the triangles they have in full detail.
+    pub objects: u32,
+    pub full_triangles: u64,
+    /// What the camera drew.
+    pub clusters: u32,
+    pub triangles: u32,
+    /// The part of `clusters` that the depth of the last frame had hidden and the new one did not.
+    pub late_clusters: u32,
+    /// All shadow maps of the frame together.
+    pub shadow_clusters: u32,
+    pub shadow_triangles: u32,
+    pub pages: u32,
+    pub resident_pages: u32,
+    /// Pages asked for lately, and those of them that are not there yet.
+    pub wanted_pages: u32,
+    pub missing_pages: u32,
+    pub page_bytes: u64,
+    pub budget_bytes: u64,
+    /// All buffers, the lists of a frame included.
+    pub buffer_bytes: u64,
+    pub upload_bytes: u64,
+    /// Pixels a cluster may be off: `virtual_error`, more while a frame would not fit the largest buffers.
+    pub pixel_error: f32,
+}
+
 /// How the frame is produced. Frame = 3D scene at the internal resolution -> 2D "scene" layer ->
 /// post passes in order (or a plain upscale when there are none) -> 2D "ui" layer.
 #[derive(Clone, Debug, PartialEq)]
@@ -236,6 +266,12 @@ pub struct RenderSettings {
     /// Allow terrain and supported static imports to mix independently culled detail levels.
     /// Off by default so existing projects keep the exact authored whole-mesh selection.
     pub meshlet_lod: bool,
+    /// Draw meshes that have clusters as virtual geometry (off: their coarse stand-ins).
+    pub virtual_geometry: bool,
+    /// Largest error of virtual geometry on the screen, in pixels.
+    pub virtual_error: f32,
+    /// Megabytes of GPU memory for clusters. What does not fit is drawn coarser.
+    pub virtual_memory: u32,
     /// Sun shadows (shadow map around the camera).
     pub shadows: bool,
     /// How far from the camera shadows are drawn, meters.
@@ -345,11 +381,15 @@ pub enum DebugView {
     Overdraw,
     /// Effective diffuse probe support, independent of how much light the probes found.
     ProbeCoverage,
+    /// Every cluster of virtual geometry in a color of its own.
+    Clusters,
+    /// Virtual geometry by level of detail: from red (full detail) over green to blue (coarse).
+    ClusterLevels,
 }
 
 impl DebugView {
     /// Every view in shader order (index = the value the shader reads), with its script name.
-    pub const ALL: [(DebugView, &'static str); 12] = [
+    pub const ALL: [(DebugView, &'static str); 14] = [
         (DebugView::Off, "off"),
         (DebugView::Albedo, "albedo"),
         (DebugView::Normals, "normals"),
@@ -362,6 +402,8 @@ impl DebugView {
         (DebugView::Wireframe, "wireframe"),
         (DebugView::Overdraw, "overdraw"),
         (DebugView::ProbeCoverage, "probe_coverage"),
+        (DebugView::Clusters, "clusters"),
+        (DebugView::ClusterLevels, "cluster_levels"),
     ];
 
     pub fn name(self) -> &'static str {
@@ -393,6 +435,9 @@ impl Default for RenderSettings {
             postfx: PostProcessing::default(),
             msaa: 4,
             meshlet_lod: false,
+            virtual_geometry: true,
+            virtual_error: 1.0,
+            virtual_memory: 512,
             shadows: true,
             shadow_distance: 40.0,
             shadow_size: 2048,

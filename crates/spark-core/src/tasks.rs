@@ -44,6 +44,16 @@ fn reported<R>(work: impl FnOnce() -> R) -> R {
     }
 }
 
+/// Runs `work` on a worker thread some time later, on the calling thread right away where there are no others. For short
+/// jobs like reading a piece of a file: a long one keeps a core from the game.
+pub fn spawn(work: impl FnOnce() + Send + 'static) {
+    if threads() == 1 {
+        work();
+    } else {
+        rayon::spawn(work);
+    }
+}
+
 /// Applies `f` to every item and returns the results in order. `batch` is the least number of items worth handing to a
 /// thread: shorter lists run on the calling thread.
 pub fn map<T: Sync, R: Send>(items: &[T], batch: usize, f: impl Fn(&T) -> R + Sync + Send) -> Vec<R> {

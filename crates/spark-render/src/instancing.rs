@@ -16,7 +16,7 @@ use crate::resources::{Batch3, Candidate};
 /// Levels of detail one set can have: two bits of the instance index.
 pub(crate) const MAX_LEVELS: usize = 4;
 /// Top bit of an instance index: it addresses a copy directly, not the list of visible objects.
-const DIRECT: u32 = 1 << 31;
+pub(crate) const DIRECT: u32 = 1 << 31;
 const LEVEL_SHIFT: u32 = 29;
 /// Copies the indices can address.
 const MAX_COPIES: u64 = 1 << LEVEL_SHIFT;
@@ -57,7 +57,8 @@ fn storage(device: &wgpu::Device, copies: u32) -> wgpu::Buffer {
     crate::gpu_util::object_storage(device, "spark instances", (u64::from(copies) * RECORD) as usize)
 }
 
-fn take(free: &mut Vec<(u32, u32)>, count: u32) -> Option<u32> {
+/// Takes `count` places out of a list of free ranges.
+pub(crate) fn take(free: &mut Vec<(u32, u32)>, count: u32) -> Option<u32> {
     let at = free.iter().position(|r| r.1 >= count)?;
     let first = free[at].0;
     if free[at].1 == count {
@@ -68,7 +69,8 @@ fn take(free: &mut Vec<(u32, u32)>, count: u32) -> Option<u32> {
     Some(first)
 }
 
-fn give(free: &mut Vec<(u32, u32)>, first: u32, count: u32) {
+/// Gives a range back.
+pub(crate) fn give(free: &mut Vec<(u32, u32)>, first: u32, count: u32) {
     let at = free.partition_point(|r| r.0 < first);
     free.insert(at, (first, count));
     if at + 1 < free.len() && first + count == free[at + 1].0 {
@@ -210,7 +212,7 @@ impl InstanceStore {
     }
 
     /// First copy of a cell in the buffer.
-    fn first(&self, uid: u64) -> Option<u32> {
+    pub(crate) fn first(&self, uid: u64) -> Option<u32> {
         self.cells.get(&uid).map(|r| r.first)
     }
 }
@@ -246,11 +248,11 @@ pub(crate) struct CellDraw<'w> {
     pub(crate) center: Vec3,
     pub(crate) radius: f32,
     /// Distance from the camera to the nearest and the farthest point.
-    near: f32,
+    pub(crate) near: f32,
     far: f32,
-    visible: bool,
+    pub(crate) visible: bool,
     /// Bit per sun cascade.
-    cascades: u8,
+    pub(crate) cascades: u8,
     pub(crate) lamps: bool,
 }
 
@@ -345,7 +347,7 @@ impl CellDraw<'_> {
 }
 
 /// Copies of a cell that are not thinned out at `distance`: the shader's rule, for the nearest point of the cell.
-fn kept(count: usize, fade: (f32, f32), distance: f32) -> u32 {
+pub(crate) fn kept(count: usize, fade: (f32, f32), distance: f32) -> u32 {
     let t = ((distance - fade.0) / (fade.1 - fade.0).max(1e-3)).clamp(0.0, 1.0);
     let share = 1.0 - t * t * (3.0 - 2.0 * t);
     ((count as f32 * share * 1.1).ceil() as usize + 1).min(count) as u32
@@ -372,6 +374,9 @@ impl SetBatches {
         for set in sets {
             for (i, level) in set.levels.iter().enumerate() {
                 let c = &candidates[level.candidate as usize];
+                if c.virt {
+                    continue;
+                }
                 for cell in set.cells.iter().filter(|c| c.visible) {
                     if cell.near >= level.far * (1.0 + set.band) || cell.far < level.near {
                         continue;
@@ -409,9 +414,10 @@ pub(crate) fn shadow_draw(
     fresh: bool,
 ) -> bool {
     let level = cell.shadow_level(set);
-    let Some(first) = store.first(cell.cell.uid) else { return false };
+    let look = &candidates[set.levels[level].candidate as usize];
+    let Some(first) = store.first(cell.cell.uid).filter(|_| !look.virt) else { return false };
     let count = kept(cell.cell.items.len(), set.fade, cell.near);
-    push(list, candidates[set.levels[level].candidate as usize].shadow_key(), first, level, count, fresh)
+    push(list, look.shadow_key(), first, level, count, fresh)
 }
 
 /// Adds copies to the last draw when they directly follow it, else as a draw of their own.

@@ -1474,7 +1474,7 @@ graphics.post = { vhs }                            -- chain of full-screen passe
   0.67, while a scene where the post chain dominates pays about 0.2 ms more than native.
 - `graphics.msaa` = 1 / 2 / 4 (default) / 8 or true/false - anti-aliasing of the 3D scene (falls back to what the GPU supports)
 - `graphics.meshlet_lod = true` (default false): on GPUs with indirect culling, the color pass can mix detail
-  levels within one draw. Terrain uses 8×8-cell tiles with stitched edges. On Windows and Linux, run
+  levels within one draw. Terrain uses 8×8-cell tiles with stitched edges. Outside the browser, run
   `spark import . --lod` to bake whole-mesh levels for static glTF/GLB models. For levels of at least 256
   triangles, Spark can then prepare smaller patches in the background. The GPU culls individual patches and
   chooses detail by projected error. Both versions use the same boundary vertices. The first interactive
@@ -1485,6 +1485,33 @@ graphics.post = { vhs }                            -- chain of full-screen passe
   In `spark bench --json`, see `meshlet_lod.imports` for active imported draws and `preparing` for those still
   waiting. Compare stationary frames: `gpu_coarse` is part of `gpu_visible`; both and `gpu_triangles` are
   asynchronous and can lag the CPU reference by a frame. Fewer triangles need not mean a faster frame.
+- Virtual geometry draws meshes of millions of triangles, thousands of times: a mesh is cut into clusters of at most 128
+  triangles in many levels of detail, and the GPU picks a level for every part of every copy by its size on the screen.
+  The number of triangles follows the pixels, not the scene, and there are no visible steps or cracks between levels.
+  Get it for a model with `spark import . --virtual` or `virtual = true` in `spark.import.toml`, and for a mesh made in
+  code with `mesh:virtualize()`; nothing else in the scene changes:
+
+  ```lua
+  local rock = Mesh.custom(vertices, triangles)     -- say, half a million triangles
+  local job = rock:virtualize()                     -- a Loading; the mesh changes over when it is ready
+  for i = 1, 5000 do
+      spawn { mesh = rock, position = vec3(i % 70 * 4, 0, i // 70 * 4) }
+  end
+  ```
+
+  - `graphics.virtual_error` (default 1) is how many pixels a surface may be off. 2 or 3 is hard to see in motion and
+    saves many triangles. `graphics.virtual_geometry = false` draws the coarse stand-ins instead, `mesh.virtual_geometry`
+    does it for one mesh.
+  - `graphics.virtual_memory` (default 512 MB) is for the clusters on the GPU. They come in pages of about 128 KB, the most
+    needed first; imported models read them from the import cache or the pack. The coarsest level is always there, so a
+    scene that needs more than the budget is drawn coarser, never with holes.
+  - Built-in materials, custom shaders, normal maps, `alpha_cutoff`, all shadows, outlines, TAA, split screen and moving
+    or scaled objects work as with any mesh. The coarse stand-in is used for physics on `collider = "mesh"`, ray casts,
+    blended materials, baked light, reflection probes, skinned and cloth meshes, and on devices that cannot do it (the
+    browser, GPUs without enough storage buffers). `virtualize({ fallback = n })` sets its triangles (default 32768).
+  - `graphics.debug_view = "clusters"` or `"cluster_levels"` shows the choice, `graphics.virtual_stats` and the debug
+    overlay count it, `spark bench --json` has it under `virtual_geometry`.
+  - It pays off for dense meshes. Below 1024 triangles `virtualize` refuses, and a scene of simple meshes is faster without.
 - `graphics.shadows` (default true), `graphics.shadow_distance` (meters around the camera, default 40),
   `graphics.shadow_size` (shadow map pixels, default 2048), `graphics.shadow_cascades` (1..4 maps that share the distance, near
   ones sharper; default 1, use 3 or 4 with a distance of 100 m and more) - sun shadows; `obj.cast_shadow = false` per object
@@ -1635,6 +1662,8 @@ graphics.post = { vhs }                            -- chain of full-screen passe
   - `"wireframe"`: cyan triangle edges on black, including hidden edges and the diagonals inside a quad.
     This is an X-ray view of mesh topology, not a silhouette. It does not need a polygon-line GPU feature.
     Example: `spark screenshot . --debug-view wireframe --out edges.png`.
+  - `"clusters"`: every cluster of virtual geometry in a color of its own; `"cluster_levels"`: red is full detail, then
+    yellow, green and blue for coarser levels. Other meshes are gray.
   - `"overdraw"`: mesh coverage before depth rejection, including opaque surfaces behind other objects.
     Each surviving fragment contributes the same amount, even on blended objects. Normal material back-face
     culling and alpha cutoffs apply; custom fragment discards do not. Black means no mesh. Linear red, green
@@ -4304,7 +4333,10 @@ writes, even with `--asset`. A valid rule with an out-of-date cache instead repo
 For a `.gltf` or `.glb`, `lod = true` requests simplified levels even without `--lod`; `false` keeps the base mesh
 even with `--lod`. Models with no rule still follow the flag. This only affects eligible static meshes, not
 skinned or morph-target geometry. `--json` reports `requested_lod` and `lod_source` on each pinned model. Check `import.lod_levels`
-for the actual result: a small mesh may need no extra levels. After changing a rule, refresh just that model
+for the actual result: a small mesh may need no extra levels.
+`virtual = true` (or `--virtual` for all models) builds [virtual geometry](render-settings.md) for the static meshes with
+1024 triangles and more; `import.virtual_meshes` counts them. The clusters go to a `.spvgm` file next to the `.spmdl` in
+the import cache and into the build. Keys may be combined: `{ lod = true, virtual = true }`; a key left out means false. After changing a rule, refresh just that model
 with `spark import . --asset models/bridge.glb` and verify with the same command plus `--check`.
 
 Run `spark import .` after saving the profile. `require_on_export` defaults to false. When true, a build checks the

@@ -40,6 +40,8 @@ pub(crate) struct Outlines {
     corner_layout: wgpu::BindGroupLayout,
     module: wgpu::ShaderModule,
     mask: wgpu::RenderPipeline,
+    /// The mask from the clusters of virtual geometry, once one of them is outlined.
+    clusters: Option<wgpu::RenderPipeline>,
     rows: wgpu::RenderPipeline,
     lines: Vec<(wgpu::TextureFormat, wgpu::RenderPipeline)>,
     targets: Option<Targets>,
@@ -85,7 +87,7 @@ impl Outlines {
         ];
         let mask = pipeline(device, &module, &[Some(&layout)], ("mask_vs", "mask_fs"), &buffers, DATA_FORMAT, None);
         let rows = pipeline(device, &module, &[Some(&layout)], ("full_vs", "rows_fs"), &[], DATA_FORMAT, None);
-        Self { layout, corner_layout, module, mask, rows, lines: Vec::new(), targets: None }
+        Self { layout, corner_layout, module, mask, clusters: None, rows, lines: Vec::new(), targets: None }
     }
 
     fn line(&mut self, device: &wgpu::Device, format: wgpu::TextureFormat) -> usize {
@@ -137,6 +139,15 @@ fn pipeline(
     })
 }
 
+/// Color and width of the line around an object as the mask keeps them; w = 0 without one.
+pub(crate) fn mask_color(c: &crate::resources::Candidate, pixel: f32) -> [f32; 4] {
+    let [r, g, b, width] = c.outline;
+    if width <= 0.0 {
+        return [0.0; 4];
+    }
+    [r.max(0.0).sqrt(), g.max(0.0).sqrt(), b.max(0.0).sqrt(), ((width * pixel).max(1.0) / REACH).min(1.0)]
+}
+
 impl Renderer {
     /// Whether a visible object of this frame has an outline.
     pub(crate) fn has_outlines(&self) -> bool {
@@ -167,6 +178,14 @@ impl Renderer {
             };
             tool.targets = Some(Targets { size, mask: make("spark outline mask"), steps: make("spark outline steps") });
         }
+        if tool.clusters.is_none()
+            && self.has_virtual_outlines()
+            && let Some(group) = self.virtual_group_layout()
+        {
+            let module = crate::gpu_util::wgsl(&self.device, "spark outline of clusters", crate::virtual_geometry::outline_source());
+            let layouts = [Some(&tool.layout), None, Some(group)];
+            tool.clusters = Some(pipeline(&self.device, &module, &layouts, ("virtual_mask_vs", "mask_fs"), &[], DATA_FORMAT, None));
+        }
         // One run of instances per batch that has outlined objects.
         let pixel = size.1 as f32 / 1080.0;
         let mut instances: Vec<Instance> = Vec::new();
@@ -178,10 +197,9 @@ impl Renderer {
                 if !c.in_view || c.outline[3] <= 0.0 {
                     continue;
                 }
-                let [r, g, b, width] = c.outline;
                 instances.push(Instance {
                     model: c.uniform.model,
-                    color: [r.max(0.0).sqrt(), g.max(0.0).sqrt(), b.max(0.0).sqrt(), ((width * pixel).max(1.0) / REACH).min(1.0)],
+                    color: mask_color(c, pixel),
                     through: [flag(c.outline_through), 0.0, 0.0, 0.0],
                 });
             }
@@ -253,8 +271,10 @@ impl Renderer {
             pass.set_bind_group(0, &group, &[]);
             match step {
                 0 => {
-                    pass.set_pipeline(&tool.mask);
-                    pass.set_vertex_buffer(1, models.slice(..));
+                    if !runs.is_empty() {
+                        pass.set_pipeline(&tool.mask);
+                        pass.set_vertex_buffer(1, models.slice(..));
+                    }
                     for (index, run) in &runs {
                         let batch = &self.batches[*index];
                         let Some(mesh) = self.meshes.get(batch.mesh).and_then(|m| m.as_ref()) else { continue };
@@ -262,6 +282,9 @@ impl Renderer {
                         pass.set_vertex_buffer(0, vertices.slice(..));
                         pass.set_index_buffer(mesh.indices.slice(..), wgpu::IndexFormat::Uint32);
                         pass.draw_indexed(0..mesh.index_count, 0, run.clone());
+                    }
+                    if let Some(clusters) = &tool.clusters {
+                        self.draw_virtual_outlines(&mut pass, clusters);
                     }
                 }
                 1 => {

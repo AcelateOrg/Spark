@@ -103,6 +103,11 @@ impl Renderer {
                     *entry.insert((shader, variant))
                 }
             };
+            // The plain pipeline stays: until the clusters are there, and wherever they cannot be drawn.
+            c.virt = c.virt && {
+                let key = (self.scene_format, c.variant | VARIANT_VIRTUAL | diagnostic, samples);
+                self.ensure_shader_pipeline(c.shader, key)
+            };
             // Only the built-in surface has two free shader slots. Decide *after* pipeline
             // fallback so a failed game shader still renders the original imported material.
             if c.shader == ShaderRef::Default {
@@ -149,6 +154,7 @@ impl Renderer {
         }
         self.origin = origin;
         shift_history(&mut self.camera_history, &mut self.last_camera, by);
+        self.shift_virtual(by);
         for view in self.views.values_mut() {
             view.shift(by);
         }
@@ -179,6 +185,8 @@ impl Renderer {
         self.sync_assets(&world.assets, world.time.frame);
         self.whole_textures(world);
         self.sync_shaders(&world.assets);
+        let still = wait_for_probes || self.still;
+        self.begin_virtual(world, still);
         let rs = &world.render;
         let diagnostic = geometry_variant(rs.debug_view);
         let geometry = diagnostic != 0;
@@ -612,6 +620,7 @@ impl Renderer {
             NormalMaps { views: &self.data_textures, bc: self.device.features().contains(wgpu::Features::TEXTURE_COMPRESSION_BC) };
         let (assets, animator, instances) = (&world.assets, &world.animator, &world.instances);
         let (terrains, lightmap, frame_index) = (&world.terrains, &world.lightmap, world.time.frame);
+        let clusters = self.virtual_geometry.as_deref();
         // Reads only, so every core takes a part of the scene. The parts are joined in the order of the scene.
         let gather = |indices: &std::ops::Range<usize>| {
             let mut part = Gathered::default();
@@ -636,8 +645,20 @@ impl Renderer {
                 let fixed_uvs = !obj.lod.is_empty()
                     && uploaded(obj.mesh).is_some_and(|id| self.meshes[id].as_ref().is_some_and(|m| m.sheen_uvs.is_some()));
                 let set = instances.get(id);
+                // Its clusters have every level of detail between them. What it needs to be drawn from its vertices for
+                // is left to the stand-in: blending, bones, baked light.
+                let transparent = m.is_transparent();
+                let whole = obj.mesh.filter(|mesh| {
+                    !transparent
+                        && obj.cloth.is_none()
+                        && obj.terrain().is_none()
+                        && set.is_none_or(|s| s.skin().is_none())
+                        && clusters.is_some_and(|c| c.ready(mesh.0 as usize))
+                });
                 let mut picks: [Option<Pick>; MAX_LEVELS] = [None; MAX_LEVELS];
-                if set.is_some() {
+                if whole.is_some() {
+                    picks[0] = uploaded(whole).map(|mesh| Pick { mesh, fade: 0, near: 0.0 });
+                } else if set.is_some() {
                     picks[0] = uploaded(obj.mesh).map(|mesh| Pick { mesh, fade: 0, near: 0.0 });
                     let mut lods: Vec<(f32, usize)> = obj
                         .lod
@@ -684,7 +705,6 @@ impl Renderer {
                         shows = slot.map_or(0.0, |(picture, axis)| (picture + 1 + axis * 8) as f32);
                     }
                 }
-                let transparent = m.is_transparent();
                 let mut caster = 0u8;
                 if shadows && m.cast_shadow && !transparent && scene.sun.layers & m.layers != 0 {
                     for (i, c) in cascades.iter().enumerate() {
@@ -734,6 +754,8 @@ impl Renderer {
                 // the color pass exactly like a frustum-culled object would, so it still casts into the sun cascades and
                 // the light cubes; only a drawable one is dropped here.
                 let hidden = !geometry
+                    // Clusters are tested against the depth of this very frame.
+                    && whole.is_none()
                     && set.is_none()
                     && in_view
                     && !transparent
@@ -767,7 +789,10 @@ impl Renderer {
                         &model,
                         &set_view,
                         |bounds, center, radius| {
-                            !geometry && !transparent && depth.is_some_and(|depth| hidden_by(depth, bounds, &model, center, radius))
+                            !geometry
+                                && !transparent
+                                && whole.is_none()
+                                && depth.is_some_and(|depth| hidden_by(depth, bounds, &model, center, radius))
                         },
                         |center, radius| casts && self.lamp_shadows.reaches(center, radius, m.layers),
                     );
@@ -783,6 +808,8 @@ impl Renderer {
                         if set.is_some() || skinned { None } else { self.lightmaps.of(&self.meshes, lightmap, id, pick.mesh, &model) };
                     let mesh = baked.map_or(pick.mesh, |b| b.mesh);
                     let Some(Some(gpu_mesh)) = self.meshes.get(mesh) else { continue };
+                    let virt = whole.is_some_and(|whole| whole.0 as usize == mesh) && !skinned;
+                    let own_clusters = clusters.filter(|_| virt);
                     // A far picture brings its own textures, one per side it was taken from.
                     let impostor = assets.impostor(spark_core::MeshId(mesh as u32));
                     // While two levels swap, the shadow belongs to the one that leaves.
@@ -860,7 +887,10 @@ impl Renderer {
                     let masked_shadow = (caster != 0 || light_caster || (set.is_some() && m.cast_shadow))
                         && terrain.is_none()
                         && cutoff > 0.0
-                        && (gpu_mesh.has_alpha || m.color.a < cutoff || texture.is_some_and(|t| self.textures[t].has_alpha));
+                        && (gpu_mesh.has_alpha
+                            || own_clusters.is_some_and(|c| c.has_alpha(mesh))
+                            || m.color.a < cutoff
+                            || texture.is_some_and(|t| self.textures[t].has_alpha));
                     if light_caster {
                         lamp_casters.push(LampCaster {
                             id,
@@ -870,6 +900,7 @@ impl Renderer {
                             hash: {
                                 let mut h = std::hash::DefaultHasher::new();
                                 (id, mesh, gpu_mesh.version, skin.map(|_| frame_index), masked_shadow).hash(&mut h);
+                                own_clusters.map(|c| c.detail(mesh)).hash(&mut h);
                                 bytemuck::bytes_of(&model.to_cols_array()).hash(&mut h);
                                 if masked_shadow {
                                     (texture.map(|t| self.texture_uids[t]), cutoff.to_bits(), m.color.a.to_bits()).hash(&mut h);
@@ -892,6 +923,7 @@ impl Renderer {
                         sub: sub as u8,
                         fade: pick.fade,
                         set: set.is_some(),
+                        virt,
                         batch: 0,
                         uniform: ObjectUniform {
                             model: model.to_cols_array_2d(),
@@ -992,7 +1024,8 @@ impl Renderer {
                     skin: set.and_then(|s| s.skin()),
                 };
                 for cell in draw.cells.iter().filter(|c| c.lamps) {
-                    let look = (made[0].masked_shadow, made[0].texture.map(|t| self.texture_uids[t]), m.alpha_cutoff.to_bits());
+                    let detail = clusters.filter(|_| made[0].virt).map(|c| c.detail(made[0].mesh));
+                    let look = (made[0].masked_shadow, made[0].texture.map(|t| self.texture_uids[t]), m.alpha_cutoff.to_bits(), detail);
                     let mut h = std::hash::DefaultHasher::new();
                     look.hash(&mut h);
                     let hash = cell.shadow_hash(&draw, &model, h.finish());
@@ -1060,7 +1093,7 @@ impl Renderer {
         let everything = gpu && capturing;
         order.extend((0..cands.len() as u32).filter(|&i| {
             let c = &cands[i as usize];
-            c.in_view || (everything && c.shown && !c.set)
+            !c.virt && (c.in_view || (everything && c.shown && !c.set))
         }));
         // One id per distinct draw identity: the opaque order sorts on it instead of on every material binding.
         let mut ids: HashMap<BatchKey, u32, Mixed> = HashMap::default();
@@ -1083,10 +1116,11 @@ impl Renderer {
         // A probe sees all six directions. The GPU path already has every object in its draw list before the
         // cull dispatch. On the CPU path append only the missing opaque records, kept out of the main camera draws.
         let color_count = order.len();
-        if capturing && !gpu {
+        // Meshes with clusters are captured as their stand-ins, on both paths.
+        if capturing {
             order.extend((0..cands.len() as u32).filter(|&i| {
                 let c = &cands[i as usize];
-                !c.in_view && c.shown && !c.set && !transparent(c)
+                (c.virt || (!gpu && !c.in_view)) && c.shown && !c.set && !transparent(c)
             }));
             for &i in &order[color_count..] {
                 number(&mut cands[i as usize]);
@@ -1101,7 +1135,7 @@ impl Renderer {
         let mut cascade_ends = Vec::with_capacity(cascades.len());
         for i in 0..cascades.len() {
             let start = order.len();
-            order.extend((0..cands.len() as u32).filter(|&c| cands[c as usize].caster & (1 << i) != 0));
+            order.extend((0..cands.len() as u32).filter(|&c| !cands[c as usize].virt && cands[c as usize].caster & (1 << i) != 0));
             order[start..].sort_by_key(|&c| cands[c as usize].shadow_order());
             cascade_ends.push(order.len());
         }
@@ -1113,7 +1147,10 @@ impl Renderer {
             let mut run: Vec<u32> = (0..cands.len() as u32)
                 .filter(|&i| {
                     let c = &cands[i as usize];
-                    c.light_caster && lamp.casts(c.id, c.center, c.radius, c.layers) && lamp.face_mask(c.center, c.radius) & r.faces != 0
+                    c.light_caster
+                        && !c.virt
+                        && lamp.casts(c.id, c.center, c.radius, c.layers)
+                        && lamp.face_mask(c.center, c.radius) & r.faces != 0
                 })
                 .collect();
             run.sort_by_key(|&i| cands[i as usize].shadow_order());
@@ -1219,7 +1256,7 @@ impl Renderer {
             while sun_part && slot >= cascade_ends[sun_owner] {
                 sun_owner += 1;
             }
-            if !shadow_part && c.in_view {
+            if !shadow_part && c.in_view && !c.virt {
                 stats.triangles += c.triangles;
             }
             let list = if light_part {
@@ -1359,11 +1396,29 @@ impl Renderer {
         stats.residency.index_upload_bytes =
             indices.upload(|at, bytes| self.queue.write_buffer(&self.object_visible_buffer, at as u64, bytes));
         self.compacted_bytes = if compact { scene_count * size_of::<u32>() } else { 0 };
+        self.plan_virtual(
+            encoder,
+            world,
+            &crate::virtual_geometry::Views {
+                view_proj,
+                plain,
+                eye: cam.position,
+                near: cam.near,
+                height: internal.1.max(self.taa_output_size.map_or(0, |s| s.1)) as f32,
+                cascades: if shadows { cascades.iter().map(|c| c.0).collect() } else { Vec::new() },
+                shadow_size: shadow_size as f32,
+                lamps: &light_plan,
+                tiles: &light_tiles,
+                sets: &sets,
+                wait: still,
+            },
+        );
 
         // The frame's material bind groups and its probe captures are part of preparing the frame, not of drawing it:
         // both read the batches above, and the capture passes need the same bind groups the color pass will bind.
         let nearest = rs.filter == TextureFilter::Nearest;
-        for b in self.batches.iter().chain(&self.set_batches.color).chain(&self.set_batches.sun) {
+        let clusters = Self::virtual_color_batches(&self.virtual_plan);
+        for b in self.batches.iter().chain(&self.set_batches.color).chain(&self.set_batches.sun).chain(clusters) {
             b.texture_roles(|texture, role| self.stream.want_unknown(texture, role));
         }
         self.stream_textures(world, wait_for_probes);
@@ -1431,13 +1486,13 @@ impl Renderer {
                 ),
                 ScenePassKind::CloudShadow => self.draw_cloud_shadow(encoder),
                 ScenePassKind::Clouds => self.draw_clouds(encoder, samples),
-                ScenePassKind::SceneColor => self.encode_scene_color(encoder, world, ScenePhase::Opaque, split),
+                ScenePassKind::SceneColor => self.encode_scene_color(encoder, world, ScenePhase::Opaque, split, view_proj),
                 ScenePassKind::Transmission => self.encode_transmission(encoder, samples),
                 ScenePassKind::SceneTransparent => {
                     if layered && let Some(layers) = &self.layers {
                         layers.clear(encoder, internal);
                     }
-                    self.encode_scene_color(encoder, world, ScenePhase::Transparent, true);
+                    self.encode_scene_color(encoder, world, ScenePhase::Transparent, true, view_proj);
                 }
                 ScenePassKind::Layers => {
                     if let (Some(layers), Some(target)) = (&self.layers, &self.scene_target) {
@@ -1483,163 +1538,186 @@ impl Renderer {
             ),
             None => self.ssgi.off(),
         }
+        stats.virtual_geometry = self.finish_virtual(encoder, world);
+        stats.triangles += u64::from(stats.virtual_geometry.triangles);
+        stats.draw_calls += Self::virtual_color_batches(&self.virtual_plan).count() as u32;
         Ok(stats)
     }
 
     /// One phase of the 3D color pass into the scene target (and its MSAA target): sky + opaque batches, or the blended
     /// counterparts once `split` moved them into a pass after the transmission copy. It reads what it needs from `self`
     /// / `world`, so the pass executor above can run it without threading the frame's locals through.
-    fn encode_scene_color(&mut self, encoder: &mut wgpu::CommandEncoder, world: &World, phase: ScenePhase, split: bool) {
+    ///
+    /// Virtual geometry cuts the opaque phase in two: what the first half drew decides which of the clusters the last
+    /// frame had hidden are seen after all.
+    fn encode_scene_color(&mut self, encoder: &mut wgpu::CommandEncoder, world: &World, phase: ScenePhase, split: bool, view_proj: Mat4) {
         // ensure_scene_target() runs at the start of every frame; if it ever did not, skip the pass with a log
         // instead of taking a running game down over an internal invariant.
-        let Some(target) = self.scene_target.as_ref() else {
+        let Some(samples) = self.scene_target.as_ref().map(|t| t.samples) else {
             log::error!("scene color: the frame has no scene target; skipping the 3D pass");
             return;
         };
-        let samples = target.samples;
         let diagnostic = geometry_variant(world.render.debug_view);
         let sky = world.scene.sky.filter(|_| diagnostic == 0 && self.shot.background.is_none());
         let nearest = world.render.filter == TextureFilter::Nearest;
         let bg = if diagnostic == 0 { self.shot.background.unwrap_or(world.scene.background).to_linear() } else { [0.0; 4] };
         let bg_alpha = self.shot.background.map_or(1.0, |c| f64::from(c.a));
-        // The material bind groups were ensured with the frame's batches (see `ensure_batch_materials`), so the pass
-        // only looks them up. The list is borrowed out because the draws read `self` while iterating it.
-        let batches = std::mem::take(&mut self.batches);
-        let set_batches = std::mem::take(&mut self.set_batches);
+        let clear = wgpu::Color { r: bg[0] as f64, g: bg[1] as f64, b: bg[2] as f64, a: bg_alpha };
 
         let opaque = phase == ScenePhase::Opaque;
         if sky.is_some() && opaque {
             self.ensure_sky_pipeline(samples);
         }
-        let Some(target) = self.scene_target.as_ref() else { return };
-        let blended = |b: &Batch3| b.variant & (VARIANT_ALPHA | VARIANT_ADDITIVE) != 0;
+        let blended = |b: &&Batch3| b.variant & (VARIANT_ALPHA | VARIANT_ADDITIVE) != 0;
+        let late = opaque && self.virtual_plan.late();
+        // Copies of a set join the ordinary objects of their kind: solid ones before anything blended.
+        let blends = |r: &Self, pass: &mut wgpu::RenderPass<'_>| {
+            let list = r.batches.iter().filter(blended).chain(r.set_batches.color.iter().filter(blended));
+            r.draw_surfaces(pass, list, diagnostic, samples, nearest);
+        };
         {
-            let (color_view, resolve, depth_view) = match &target.msaa {
-                Some((_, cv, _, dv)) => (cv, Some(&target.color_view), dv),
-                None => (&target.color_view, None, &target.depth_view),
-            };
-            // The MSAA image must survive a split: the transparent pass loads what the opaque one stored. With a single
-            // pass (or on the last one) the resolve writes the image and the multisampled attachment is dead.
-            let store = if resolve.is_some() && !(opaque && split) { wgpu::StoreOp::Discard } else { wgpu::StoreOp::Store };
-            let color_ops = wgpu::Operations {
-                load: if opaque {
-                    wgpu::LoadOp::Clear(wgpu::Color { r: bg[0] as f64, g: bg[1] as f64, b: bg[2] as f64, a: bg_alpha })
-                } else {
-                    wgpu::LoadOp::Load
-                },
-                store,
-            };
-            let depth_ops =
-                wgpu::Operations { load: if opaque { wgpu::LoadOp::Clear(0.0) } else { wgpu::LoadOp::Load }, store: wgpu::StoreOp::Store };
-            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                label: Some(if opaque { "spark scene" } else { "spark scene transparent" }),
-                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                    view: color_view,
-                    depth_slice: None,
-                    resolve_target: resolve,
-                    ops: color_ops,
-                })],
-                depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
-                    view: depth_view,
-                    depth_ops: Some(depth_ops),
-                    stencil_ops: None,
-                }),
-                timestamp_writes: None,
-                occlusion_query_set: None,
-                multiview_mask: None,
-            });
+            // With a second half to come the picture is neither resolved nor dropped yet.
+            let Some(mut pass) = self.color_pass(encoder, opaque.then_some(clear), late || (opaque && split), !late) else { return };
             let layered = self.layered_bind_group.as_ref().filter(|_| !opaque);
             pass.set_bind_group(0, layered.unwrap_or(&self.frame_bind_group), &[]);
             if sky.is_some() && opaque {
                 pass.set_pipeline(&self.sky_pipelines[&samples]); // ensure_sky_pipeline() above
                 pass.draw(0..3, 0..1);
             }
-            let (mut last_pipe, mut last_shader, mut last_mesh, mut last_texture) = (None, None, usize::MAX, None::<MaterialMapsKey>);
-            let mut last_skin: Option<ObjectId> = None;
+            if opaque {
+                let solid = |b: &&Batch3| !blended(b);
+                let list = self.batches.iter().filter(solid).chain(self.set_batches.color.iter().filter(solid));
+                self.draw_surfaces(&mut pass, list, diagnostic, samples, nearest);
+                self.draw_virtual(&mut pass, false, diagnostic, samples, nearest);
+            }
             // Without a split this one pass draws both halves; with one, each phase draws only its own.
-            // Copies of a set join the ordinary objects of their kind: solid ones before anything blended.
-            let solid = batches.partition_point(|b| !blended(b));
-            let list = batches[..solid]
-                .iter()
-                .chain(set_batches.color.iter().filter(|b| !blended(b)))
-                .chain(&batches[solid..])
-                .chain(set_batches.color.iter().filter(|b| blended(b)));
-            for b in list.filter(|b| !split || blended(b) != opaque) {
-                let pipe_key = (self.scene_format, b.variant | diagnostic, samples);
-                if last_pipe != Some((b.shader, b.variant)) {
-                    let Some(pipe) = self.try_pipeline(b.shader, pipe_key).or_else(|| self.try_pipeline(ShaderRef::Default, pipe_key))
-                    else {
-                        log::error!("scene: missing pipeline for shader {:?} variant {}; skipping batch", b.shader, b.variant);
-                        continue;
-                    };
-                    pass.set_pipeline(pipe);
-                    last_pipe = Some((b.shader, b.variant));
-                }
-                if last_shader != Some((b.shader, b.sheen_maps)) {
-                    pass.set_bind_group(3, self.surface_resources(b), &[]);
-                    last_shader = Some((b.shader, b.sheen_maps));
-                }
-                pass.set_bind_group(1, &self.object_bind_group, &[]);
-                let Some(mesh) = self.meshes.get(b.mesh).and_then(|m| m.as_ref()) else {
-                    continue;
-                };
-                let textures = (b.texture, b.normal_map, b.orm_map, b.emissive_map, b.fine_maps, b.map_uvs, nearest);
-                if last_texture != Some(textures) {
-                    let group = match b.maps(nearest) {
-                        Some(key) => &self.normal_mapped_groups[&key], // created above
-                        None => {
-                            let tex = b.texture.map(|t| &self.textures[t]).unwrap_or(&self.white);
-                            if nearest { &tex.nearest } else { &tex.linear }
-                        }
-                    };
-                    pass.set_bind_group(2, group, &[]);
-                    last_texture = Some(textures);
-                }
-                if self.gpu_cull.active()
-                    && let Some(tile) = b.meshlet
-                {
-                    let Some((vertices, indices)) = self.meshlet_buffers(tile) else { continue };
-                    pass.set_vertex_buffer(0, vertices.slice(..));
-                    pass.set_index_buffer(indices.slice(..), wgpu::IndexFormat::Uint32);
-                    pass.draw_indexed_indirect(self.gpu_cull.args(), u64::from(b.arg) * INDIRECT_ARGS_BYTES);
-                    last_mesh = usize::MAX;
-                    continue;
-                }
-                let (indices, count) = if diagnostic == VARIANT_WIREFRAME {
-                    let Some(edges) = self.wire_edges.get(&b.mesh) else { continue };
-                    (&edges.buffer, edges.count)
-                } else {
-                    (&mesh.indices, mesh.index_count)
-                };
-                if b.variant & VARIANT_SHEEN_UVS != 0
-                    && let Some(uvs) = &mesh.sheen_uvs
-                {
-                    pass.set_vertex_buffer(1, uvs.slice(..));
-                }
-                if let Some(uvs) = self.lightmaps.stream(b.mesh, b.baked) {
-                    pass.set_vertex_buffer(2, uvs.slice(..));
-                }
-                if b.variant & VARIANT_UV2 != 0
-                    && let Some((uvs, _)) = &mesh.uv2
-                {
-                    pass.set_vertex_buffer(2, uvs.slice(..));
-                }
-                if last_mesh != b.mesh || last_skin != b.skin {
-                    pass.set_vertex_buffer(0, self.batch_vertices(b));
-                    pass.set_index_buffer(indices.slice(..), wgpu::IndexFormat::Uint32);
-                    last_mesh = b.mesh;
-                    last_skin = b.skin;
-                }
-                if self.gpu_cull.active() && !b.direct {
-                    // Instance count and first instance come from the cull pass's compacted list.
-                    pass.draw_indexed_indirect(self.gpu_cull.args(), u64::from(b.arg) * INDIRECT_ARGS_BYTES);
-                } else {
-                    pass.draw_indexed(0..count, 0, b.first..b.first + b.count);
-                }
+            if !opaque || (!split && !late) {
+                blends(self, &mut pass);
             }
         }
-        self.batches = batches;
-        self.set_batches = set_batches;
+        if late {
+            self.select_virtual_late(encoder, view_proj);
+            let Some(mut pass) = self.color_pass(encoder, None, split, true) else { return };
+            pass.set_bind_group(0, &self.frame_bind_group, &[]);
+            self.draw_virtual(&mut pass, true, diagnostic, samples, nearest);
+            if !split {
+                blends(self, &mut pass);
+            }
+        }
+    }
+
+    /// Begins a pass into the scene target: a new picture with `clear`, else on top of what is there. The multisampled
+    /// image only survives with `keep`; `resolve` writes the plain one.
+    fn color_pass<'e>(
+        &self,
+        encoder: &'e mut wgpu::CommandEncoder,
+        clear: Option<wgpu::Color>,
+        keep: bool,
+        resolve: bool,
+    ) -> Option<wgpu::RenderPass<'e>> {
+        let target = self.scene_target.as_ref()?;
+        let (view, resolve_target, depth) = match &target.msaa {
+            Some((_, cv, _, dv)) => (cv, resolve.then_some(&target.color_view), dv),
+            None => (&target.color_view, None, &target.depth_view),
+        };
+        let store = if target.msaa.is_some() && !keep { wgpu::StoreOp::Discard } else { wgpu::StoreOp::Store };
+        let depth_load = if clear.is_some() { wgpu::LoadOp::Clear(0.0) } else { wgpu::LoadOp::Load };
+        Some(encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            label: Some(if clear.is_some() { "spark scene" } else { "spark scene on top" }),
+            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                view,
+                depth_slice: None,
+                resolve_target,
+                ops: wgpu::Operations { load: clear.map_or(wgpu::LoadOp::Load, wgpu::LoadOp::Clear), store },
+            })],
+            depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                view: depth,
+                depth_ops: Some(wgpu::Operations { load: depth_load, store: wgpu::StoreOp::Store }),
+                stencil_ops: None,
+            }),
+            timestamp_writes: None,
+            occlusion_query_set: None,
+            multiview_mask: None,
+        }))
+    }
+
+    /// Draws batches of surfaces in their order. The material bind groups were ensured with the frame's batches (see
+    /// `ensure_batch_materials`), so the pass only looks them up.
+    fn draw_surfaces<'a>(
+        &self,
+        pass: &mut wgpu::RenderPass<'_>,
+        batches: impl Iterator<Item = &'a Batch3>,
+        diagnostic: u16,
+        samples: u32,
+        nearest: bool,
+    ) {
+        let (mut last_pipe, mut last_shader, mut last_mesh, mut last_texture) = (None, None, usize::MAX, None::<MaterialMapsKey>);
+        let mut last_skin: Option<ObjectId> = None;
+        for b in batches {
+            let pipe_key = (self.scene_format, b.variant | diagnostic, samples);
+            if last_pipe != Some((b.shader, b.variant)) {
+                let Some(pipe) = self.try_pipeline(b.shader, pipe_key).or_else(|| self.try_pipeline(ShaderRef::Default, pipe_key)) else {
+                    log::error!("scene: missing pipeline for shader {:?} variant {}; skipping batch", b.shader, b.variant);
+                    continue;
+                };
+                pass.set_pipeline(pipe);
+                last_pipe = Some((b.shader, b.variant));
+            }
+            if last_shader != Some((b.shader, b.sheen_maps)) {
+                pass.set_bind_group(3, self.surface_resources(b), &[]);
+                last_shader = Some((b.shader, b.sheen_maps));
+            }
+            pass.set_bind_group(1, &self.object_bind_group, &[]);
+            let Some(mesh) = self.meshes.get(b.mesh).and_then(|m| m.as_ref()) else {
+                continue;
+            };
+            let textures = (b.texture, b.normal_map, b.orm_map, b.emissive_map, b.fine_maps, b.map_uvs, nearest);
+            if last_texture != Some(textures) {
+                pass.set_bind_group(2, self.material_group(b, nearest), &[]);
+                last_texture = Some(textures);
+            }
+            if self.gpu_cull.active()
+                && let Some(tile) = b.meshlet
+            {
+                let Some((vertices, indices)) = self.meshlet_buffers(tile) else { continue };
+                pass.set_vertex_buffer(0, vertices.slice(..));
+                pass.set_index_buffer(indices.slice(..), wgpu::IndexFormat::Uint32);
+                pass.draw_indexed_indirect(self.gpu_cull.args(), u64::from(b.arg) * INDIRECT_ARGS_BYTES);
+                last_mesh = usize::MAX;
+                continue;
+            }
+            let (indices, count) = if diagnostic == VARIANT_WIREFRAME {
+                let Some(edges) = self.wire_edges.get(&b.mesh) else { continue };
+                (&edges.buffer, edges.count)
+            } else {
+                (&mesh.indices, mesh.index_count)
+            };
+            if b.variant & VARIANT_SHEEN_UVS != 0
+                && let Some(uvs) = &mesh.sheen_uvs
+            {
+                pass.set_vertex_buffer(1, uvs.slice(..));
+            }
+            if let Some(uvs) = self.lightmaps.stream(b.mesh, b.baked) {
+                pass.set_vertex_buffer(2, uvs.slice(..));
+            }
+            if b.variant & VARIANT_UV2 != 0
+                && let Some((uvs, _)) = &mesh.uv2
+            {
+                pass.set_vertex_buffer(2, uvs.slice(..));
+            }
+            if last_mesh != b.mesh || last_skin != b.skin {
+                pass.set_vertex_buffer(0, self.batch_vertices(b));
+                pass.set_index_buffer(indices.slice(..), wgpu::IndexFormat::Uint32);
+                last_mesh = b.mesh;
+                last_skin = b.skin;
+            }
+            if self.gpu_cull.active() && !b.direct {
+                // Instance count and first instance come from the cull pass's compacted list.
+                pass.draw_indexed_indirect(self.gpu_cull.args(), u64::from(b.arg) * INDIRECT_ARGS_BYTES);
+            } else {
+                pass.draw_indexed(0..count, 0, b.first..b.first + b.count);
+            }
+        }
     }
 
     /// Creates the texture bind group of every normal / ORM / emissive-mapped batch once per frame. The color pass and
@@ -1648,7 +1726,8 @@ impl Renderer {
     fn ensure_batch_materials(&mut self, world: &World, nearest: bool) {
         let batches = std::mem::take(&mut self.batches);
         let set_batches = std::mem::take(&mut self.set_batches);
-        for b in batches.iter().chain(&set_batches.color) {
+        let plan = std::mem::take(&mut self.virtual_plan);
+        for b in batches.iter().chain(&set_batches.color).chain(Self::virtual_color_batches(&plan)) {
             if b.sheen_maps != [None; 2] && !self.sheen_groups.contains_key(&b.sheen_maps) {
                 let [color, roughness] = b.sheen_maps.map(|id| id.map(|id| id.0 as usize));
                 // Ordinary color mips weight RGB by opacity. A packed sheen texture has
@@ -1726,9 +1805,18 @@ impl Renderer {
         }
         self.batches = batches;
         self.set_batches = set_batches;
+        self.virtual_plan = plan;
     }
 
-    fn surface_resources(&self, batch: &Batch3) -> &wgpu::BindGroup {
+    /// The textures of a batch, once `ensure_batch_materials` has seen it.
+    pub(crate) fn material_group(&self, b: &Batch3, nearest: bool) -> &wgpu::BindGroup {
+        b.maps(nearest).and_then(|key| self.normal_mapped_groups.get(&key)).unwrap_or_else(|| {
+            let tex = b.texture.map_or(&self.white, |t| &self.textures[t]);
+            if nearest { &tex.nearest } else { &tex.linear }
+        })
+    }
+
+    pub(crate) fn surface_resources(&self, batch: &Batch3) -> &wgpu::BindGroup {
         if batch.sheen_maps == [None; 2] { &self.shader(batch.shader).resources } else { &self.sheen_groups[&batch.sheen_maps] }
     }
 

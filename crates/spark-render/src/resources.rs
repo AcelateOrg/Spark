@@ -68,6 +68,8 @@ pub(crate) struct GpuShader {
     pub(crate) resources: wgpu::BindGroup,
     pub(crate) textures: [Option<TextureId>; 2],
     pub(crate) buffers: [Option<spark_core::compute::BufferId>; spark_core::compute::SLOTS],
+    /// Has a vertex function of its own: nobody else knows where its vertices end up.
+    pub(crate) moves: bool,
 }
 
 /// Which shader draws something.
@@ -123,6 +125,8 @@ pub(crate) struct Candidate {
     pub(crate) fade: u32,
     /// The look of an instance set: never drawn by itself.
     pub(crate) set: bool,
+    /// Drawn from its clusters; the ordinary passes leave it out.
+    pub(crate) virt: bool,
     pub(crate) uniform: ObjectUniform,
     /// The batch ([`BatchKey`]) this object belongs to, assigned once per frame: the opaque order sorts on it.
     pub(crate) batch: u32,

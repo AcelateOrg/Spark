@@ -117,6 +117,8 @@ pub struct MeshletStats {
     pub pattern_upload_bytes: u64,
 }
 
+pub use spark_core::render::VirtualStats;
+
 /// Numbers about the last rendered frame.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct FrameStats {
@@ -125,6 +127,7 @@ pub struct FrameStats {
     pub diffuse_gi: DiffuseGi,
     pub residency: SceneResidency,
     pub meshlets: MeshletStats,
+    pub virtual_geometry: VirtualStats,
     /// Objects skipped because they were outside the camera view (culling phase 1). Objects the previous frame's
     /// depth proved hidden are counted in `occluded` instead, never here.
     pub culled: u32,
