@@ -5,7 +5,7 @@ Spark’s own source code is licensed under MPL-2.0 (see [LICENSE](LICENSE)). Th
 
 Use the component index below, the [shared license texts](#license-texts) and the [component-specific notices](#component-specific-notices) together. The original component terms govern. For an SPDX choice (`A OR B`), the generator lists shared terms for an available permissive option; all parts of an `A AND B` expression are kept.
 
-## Components (507)
+## Components (536)
 
 - ab_glyph 0.2.33 — Apache-2.0 — https://github.com/alexheretic/ab-glyph — © Alex Butler
 - ab_glyph_rasterizer 0.1.10 — Apache-2.0 — https://github.com/alexheretic/ab-glyph — © Alex Butler
@@ -22,6 +22,7 @@ Use the component index below, the [shared license texts](#license-texts) and th
 - allocator-api2 0.2.21 — MIT OR Apache-2.0 — https://github.com/zakarumych/allocator-api2 — © Zakarum
 - alsa 0.11.0 — Apache-2.0/MIT — https://github.com/diwic/alsa-rs — © 2015-2021 David Henningsson, and other contributors.
 - alsa-sys 0.4.0 — MIT — https://github.com/diwic/alsa-sys — © 2018 diwic
+- AMD FidelityFX Super Resolution 1 (shader, crates/spark-core/src/shaders/postfx/upscale.wgsl) 1.0 — MIT — https://github.com/GPUOpen-Effects/FidelityFX-FSR — © 2021 Advanced Micro Devices, Inc. All rights reserved.
 - android-activity 0.6.1 — MIT OR Apache-2.0 — https://github.com/rust-mobile/android-activity
 - android-properties 0.2.2 — MIT — https://github.com/miklelappo/android-properties — © 2020 Mikhail Lappo
 - android_system_properties 0.1.6 — MIT OR Apache-2.0 — https://github.com/nical/android_system_properties — © 2016 Nicolas Silva; 2013 Nicolas Silva
@@ -53,10 +54,13 @@ Use the component index below, the [shared license texts](#license-texts) and th
 - atspi-proxies 0.13.0 — Apache-2.0 OR MIT — https://github.com/odilia-app/atspi — © 2022 Tait Hoyem <tait@tait.tech>
 - audio_thread_priority 0.35.1 — MPL-2.0 — https://github.com/padenot/audio_thread_priority — © Paul Adenot
 - base64 0.23.1 — MIT OR Apache-2.0 — https://github.com/marshallpierce/rust-base64 — © 2025 Alice Maz, Marshall Pierce
+- basic-udev 0.1.3 — MIT OR Apache-2.0 — https://github.com/xobs/basic-udev — © Sean Cross
 - bincode-next 2.1.0 — MIT or Apache-2.0 — https://github.com/Apich-Organization/bincode — © 2025 Xinyu Yang, The bincode & bincode-next developers; 2014 Ty Overby
 - bit-set 0.10.0 — Apache-2.0 OR MIT — https://github.com/contain-rs/bit-set — © 2026 The Rust Project Developers
 - bit-vec 0.9.1 — Apache-2.0 OR MIT — https://github.com/contain-rs/bit-vec — © 2023 The Rust Project Developers
+- bit_field 0.10.4 — MIT OR Apache-2.0 — https://github.com/phil-opp/rust-bit-field — © 2016 Philipp Oppermann
 - bitflags 1.3.2, 2.13.2 — MIT/Apache-2.0, MIT OR Apache-2.0 — https://github.com/bitflags/bitflags — © 2014 The Rust Project Developers
+- block-buffer 0.12.3 — MIT OR Apache-2.0 — https://github.com/RustCrypto/utils — © 2018-2025 The RustCrypto Project Developers
 - block2 0.5.1, 0.6.2 — MIT — https://github.com/madsmtm/objc2 — © Steven Sheldon; Mads Marquart
 - blocking 1.7.0 — Apache-2.0 OR MIT — https://github.com/smol-rs/blocking
 - bstr 1.13.1 — MIT OR Apache-2.0 — https://github.com/BurntSushi/bstr — © 2018-2019 Andrew Gallant
@@ -70,6 +74,7 @@ Use the component index below, the [shared license texts](#license-texts) and th
 - calloop-wayland-source 0.3.0, 0.4.1 — MIT — https://github.com/smithay/calloop-wayland-source — © 2023 Kirill Chibisov
 - cfg-if 1.0.5 — MIT OR Apache-2.0 — https://github.com/rust-lang/cfg-if — © 2014 Alex Crichton
 - cgl 0.3.2 — MIT / Apache-2.0 — https://github.com/servo/cgl-rs — © 2012-2013 Mozilla Foundation
+- chacha20 0.10.2 — MIT OR Apache-2.0 — https://github.com/RustCrypto/stream-ciphers — © 2019-2026 The RustCrypto Project Developers
 - chrono 0.4.45 — MIT OR Apache-2.0 — https://github.com/chronotope/chrono — © 2014, Kang Seonghoon.
 - clipboard-win 5.5.0 — BSL-1.0 — https://github.com/DoumanAsh/clipboard-win — © Douman
 - codespan-reporting 0.13.1 — Apache-2.0 — https://github.com/brendanzab/codespan — © Brendan Zabarauskas
@@ -78,6 +83,7 @@ Use the component index below, the [shared license texts](#license-texts) and th
 - colorchoice 1.0.5 — MIT OR Apache-2.0 — https://github.com/rust-cli/anstyle.git — © Individual contributors
 - combine 4.6.8 — MIT — https://github.com/Marwes/combine — © 2015 Markus Westerlind
 - concurrent-queue 2.5.0 — Apache-2.0 OR MIT — https://github.com/smol-rs/concurrent-queue — © Stjepan Glavina; Taiki Endo; John Nunley
+- const-oid 0.10.3 — Apache-2.0 OR MIT — https://github.com/RustCrypto/formats — © 2020-2026 The RustCrypto Project Developers
 - constant_time_eq 0.6.2 — CC0-1.0 OR MIT-0 OR Apache-2.0 — https://codeberg.org/cesarb/constant_time_eq — © Cesar Eduardo Barros
 - core-foundation 0.9.4 — MIT OR Apache-2.0 — https://github.com/servo/core-foundation-rs — © 2012-2013 Mozilla Foundation
 - core-foundation-sys 0.8.7 — MIT OR Apache-2.0 — https://github.com/servo/core-foundation-rs — © 2012-2013 Mozilla Foundation
@@ -86,15 +92,21 @@ Use the component index below, the [shared license texts](#license-texts) and th
 - core_maths 0.1.1 — MIT — https://github.com/robertbastian/core_maths — © 2024 Robert Bastian
 - coreaudio-rs 0.14.2 — MIT/Apache-2.0 — https://github.com/RustAudio/coreaudio-rs.git — © 2015
 - cpal 0.18.2 — Apache-2.0 — https://github.com/RustAudio/cpal
+- cpufeatures 0.3.2 — MIT OR Apache-2.0 — https://github.com/RustCrypto/utils — © 2020-2026 The RustCrypto Project Developers
 - crc32fast 1.5.2 — MIT OR Apache-2.0 — https://github.com/srijs/rust-crc32fast — © 2018 Sam Rijs, Alex Crichton and contributors
+- crossbeam-deque 0.8.8 — MIT OR Apache-2.0 — https://github.com/crossbeam-rs/crossbeam — © 2019 The Crossbeam Project Developers
+- crossbeam-epoch 0.9.21 — MIT OR Apache-2.0 — https://github.com/crossbeam-rs/crossbeam — © 2019 The Crossbeam Project Developers
 - crossbeam-utils 0.8.23 — MIT OR Apache-2.0 — https://github.com/crossbeam-rs/crossbeam — © 2019 The Crossbeam Project Developers
 - crunchy 0.2.4 — MIT — https://github.com/eira-fransham/crunchy — © 2017-2023 Eira Fransham.
+- crypto-common 0.2.2 — MIT OR Apache-2.0 — https://github.com/RustCrypto/traits — © 2021-2026 RustCrypto Developers
 - cursor-icon 1.2.0 — MIT OR Apache-2.0 OR Zlib — https://github.com/rust-windowing/cursor-icon — © 2023 Kirill Chibisov
 - dasp_sample 0.11.0 — MIT OR Apache-2.0 — https://github.com/rustaudio/sample.git — © mitchmindtree
+- data-encoding 2.11.1 — MIT — https://github.com/ia0/data-encoding — © 2015-2020 Julien Cretin; 2017-2020 Google Inc.
 - dbus 0.6.5 — Apache-2.0/MIT — https://github.com/diwic/dbus-rs — © 2014-2018 David Henningsson <diwic@ubuntu.com> and other contributors
 - defmt 1.1.1 — MIT OR Apache-2.0 — https://github.com/knurling-rs/defmt — © Ferrous Systems
 - defmt-macros 1.1.1 — MIT OR Apache-2.0 — https://github.com/knurling-rs/defmt — © Ferrous Systems
 - defmt-parser 1.0.0 — MIT OR Apache-2.0 — https://github.com/knurling-rs/defmt — © Ferrous Systems
+- digest 0.11.3 — MIT OR Apache-2.0 — https://github.com/RustCrypto/traits — © 2017-2025 RustCrypto Developers; 2017 Artyom Pavlov
 - dirs 7.0.0 — MIT OR Apache-2.0 — https://codeberg.org/dirs/dirs-rs — © 2018-2019 dirs-rs contributors
 - dirs-sys 0.5.0 — MIT OR Apache-2.0 — https://github.com/dirs-dev/dirs-sys-rs — © 2018-2019 dirs-rs contributors
 - discord-rich-presence 1.1.0 — MIT — https://github.com/vionya/discord-rich-presence — © 2025 vionya
@@ -129,12 +141,14 @@ Use the component index below, the [shared license texts](#license-texts) and th
 - euclid 0.22.14 — MIT OR Apache-2.0 — https://github.com/servo/euclid — © 2012-2013 Mozilla Foundation
 - event-listener 5.4.2 — Apache-2.0 OR MIT — https://github.com/smol-rs/event-listener — © Stjepan Glavina; John Nunley
 - event-listener-strategy 0.5.4 — Apache-2.0 OR MIT — https://github.com/smol-rs/event-listener-strategy — © John Nunley
+- exr 1.74.3 — BSD-3-Clause — https://github.com/johannesvollmer/exrs — © Contributors to the OpenEXR Project. All rights reserved.; Contributors to the exrs Project. All rights reserved.
 - extended 0.1.0 — MIT — https://github.com/depp/extended-rs — © 2022 Dietrich Epp
 - fastrand 2.5.0 — Apache-2.0 OR MIT — https://github.com/smol-rs/fastrand — © Stjepan Glavina
 - fax 0.2.7 — MIT — https://github.com/pdf-rs/fax — © 2021 The pdf-rs contributers.
 - fdeflate 0.3.7 — MIT OR Apache-2.0 — https://github.com/image-rs/fdeflate — © The image-rs Developers
 - fearless_simd 0.4.1 — Apache-2.0 OR MIT — https://github.com/linebender/fearless_simd — © 2018 Raph Levien
 - filetime 0.2.30 — MIT/Apache-2.0 — https://github.com/alexcrichton/filetime — © 2014 Alex Crichton
+- find-msvc-tools 0.1.14 — MIT OR Apache-2.0 — https://github.com/rust-lang/cc-rs — © 2014 Alex Crichton
 - flate2 1.1.10 — MIT OR Apache-2.0 — https://github.com/rust-lang/flate2-rs — © 2014-2026 Alex Crichton
 - float-cmp 0.10.0 — MIT — https://github.com/mikedilger/float-cmp — © 2014-2020 Optimal Computing (NZ) Ltd
 - fnv 1.0.7 — Apache-2.0 / MIT — https://github.com/servo/rust-fnv — © 2017 Contributors
@@ -179,8 +193,10 @@ Use the component index below, the [shared license texts](#license-texts) and th
 - heck 0.5.0 — MIT OR Apache-2.0 — https://github.com/withoutboats/heck — © 2015 The Rust Project Developers
 - hermit-abi 0.5.3 — MIT OR Apache-2.0 — https://github.com/hermit-os/hermit-rs
 - hex 0.4.3 — MIT OR Apache-2.0 — https://github.com/KokaKiwi/rust-hex — © 2013-2014 The Rust Project Developers.; 2015-2020 The rust-hex Developers
+- hidapi 2.6.7 — MIT — https://github.com/ruabmbua/hidapi-rs — © 2017 The hidapi-rs Developers
 - http 1.6.0 — MIT OR Apache-2.0 — https://github.com/hyperium/http — © 2017 http-rs authors
 - httparse 1.10.1 — MIT OR Apache-2.0 — https://github.com/seanmonstar/httparse — © 2015-2025 Sean McArthur
+- hybrid-array 0.4.16 — MIT OR Apache-2.0 — https://github.com/RustCrypto/hybrid-array — © 2022-2026 The RustCrypto Project Developers
 - iana-time-zone 0.1.65 — MIT OR Apache-2.0 — https://github.com/strawlab/iana-time-zone — © 2020 Andrew Straw; 2020 Andrew D. Straw
 - iana-time-zone-haiku 0.1.2 — MIT OR Apache-2.0 — https://github.com/strawlab/iana-time-zone — © 2020 Andrew Straw; 2020 Andrew D. Straw
 - image 0.25.9 — MIT OR Apache-2.0 — https://github.com/image-rs/image — © The image-rs Developers
@@ -206,6 +222,7 @@ Use the component index below, the [shared license texts](#license-texts) and th
 - kqueue-sys 1.1.2 — MIT — https://gitlab.com/rust-kqueue/rust-kqueue-sys — © 2016 William Orr <will@worrbase.com>
 - kurbo 0.13.1 — Apache-2.0 OR MIT — https://github.com/linebender/kurbo — © 2018 Raph Levien
 - lazy_static 1.5.1 — MIT OR Apache-2.0 — https://github.com/rust-lang-nursery/lazy-static.rs — © Marvin Löbel
+- lebe 0.5.3 — BSD-3-Clause — https://github.com/johannesvollmer/lebe — © 2022 Contributors to the lebe Project. All rights reserved.
 - libc 0.2.190 — MIT OR Apache-2.0 — https://github.com/rust-lang/libc — © The Rust Project Developers
 - libdbus-sys 0.2.7 — Apache-2.0/MIT — https://github.com/diwic/dbus-rs — © 2014-2018 David Henningsson <diwic@ubuntu.com> and other contributors
 - libloading 0.8.9 — ISC — https://github.com/nagisa/rust_libloading/ — © 2015, Simonas Kazlauskas
@@ -230,6 +247,8 @@ Use the component index below, the [shared license texts](#license-texts) and th
 - mlua 0.12.2 — MIT — https://github.com/mlua-rs/mlua — © 2019-2021 A. Orlenko; 2017 rlua
 - mlua-sys 0.13.0 — MIT — https://github.com/mlua-rs/mlua — © 2019-2021 A. Orlenko; 2017 rlua
 - moxcms 0.7.11 — BSD-3-Clause OR Apache-2.0 — https://github.com/awxkee/moxcms.git — © 2024 Radzivon Bartoshyk; Radzivon Bartoshyk. All rights reserved.
+- multiversion 0.8.1 — MIT OR Apache-2.0 — https://github.com/calebzulawski/multiversion — © 2019 Caleb Zulawski
+- multiversion-macros 0.8.1 — MIT OR Apache-2.0 — https://github.com/calebzulawski/multiversion — © 2019 Caleb Zulawski
 - naga 30.0.1 — MIT OR Apache-2.0 — https://github.com/gfx-rs/wgpu — © 2025 The gfx-rs developers
 - naga-types 30.0.1 — MIT OR Apache-2.0 — https://github.com/gfx-rs/wgpu — © 2025 The gfx-rs developers
 - nalgebra 0.35.0 — Apache-2.0 — https://github.com/dimforge/nalgebra — © 2020 Sébastien Crozet
@@ -237,7 +256,7 @@ Use the component index below, the [shared license texts](#license-texts) and th
 - ndk 0.9.0 — MIT OR Apache-2.0 — https://github.com/rust-mobile/ndk — © The Rust Mobile contributors
 - ndk-context 0.1.1 — MIT OR Apache-2.0 — https://github.com/rust-windowing/android-ndk-rs — © The Rust Windowing contributors
 - ndk-sys 0.6.0+11769913 — MIT OR Apache-2.0 — https://github.com/rust-mobile/ndk — © The Rust Windowing contributors
-- nix 0.31.3 — MIT — https://github.com/nix-rust/nix — © 2015 Carl Lerche + nix-rust Authors
+- nix 0.30.1, 0.31.3 — MIT — https://github.com/nix-rust/nix — © 2015 Carl Lerche + nix-rust Authors
 - nohash-hasher 0.2.0 — Apache-2.0 OR MIT — https://github.com/paritytech/nohash-hasher — © 2018 Parity Technologies (UK) Ltd.
 - notify 8.2.0 — CC0-1.0 — https://github.com/notify-rs/notify.git — © 2023 Notify Contributors
 - notify-types 2.1.0 — MIT OR Apache-2.0 — https://github.com/notify-rs/notify.git — © 2023 Notify Contributors
@@ -278,6 +297,7 @@ Use the component index below, the [shared license texts](#license-texts) and th
 - once_cell 1.21.4 — MIT OR Apache-2.0 — https://github.com/matklad/once_cell — © Aleksey Kladov
 - once_cell_polyfill 1.70.2 — MIT OR Apache-2.0 — https://github.com/polyfill-rs/once_cell_polyfill — © Individual contributors
 - option-ext 0.2.0 — MPL-2.0 — https://github.com/soc/option-ext.git — © Simon Ochsenreither
+- opus-pure 0.2.6 — BSD-3-Clause — https://github.com/stephenberry/opus-pure — © 2026 Stephen Berry; 2026 restsend.com; 2001-2023 Xiph.Org, Skype Limited, Octasic,
 - orbclient 0.3.55 — MIT — https://gitlab.redox-os.org/redox-os/orbclient — © 2015-2019 Jeremy Soller
 - ordered-float 5.4.0 — MIT — https://github.com/reem/rust-ordered-float — © 2015 Jonathan Reem
 - ordered-stream 0.2.0 — MIT OR Apache-2.0 — https://github.com/danieldg/ordered-stream — © Daniel De Graaf; Zeeshan Ali Khan
@@ -318,12 +338,16 @@ Use the component index below, the [shared license texts](#license-texts) and th
 - quick-xml 0.41.0 — MIT — https://github.com/tafia/quick-xml — © 2016 Johann Tuffe
 - quote 1.0.47 — MIT OR Apache-2.0 — https://github.com/dtolnay/quote — © David Tolnay
 - r-efi 5.3.0, 6.0.0 — MIT OR Apache-2.0 OR LGPL-2.1-or-later — https://github.com/r-efi/r-efi
+- rand 0.10.5 — MIT OR Apache-2.0 — https://github.com/rust-random/rand — © 2018 Developers of the Rand project; 2014 The Rust Project Developers; s in the Rand project are retained by their contributors. No; assignment is required to contribute to the Rand project.
+- rand_core 0.10.1 — MIT OR Apache-2.0 — https://github.com/rust-random/rand_core — © 2018-2026 The Rand Project Developers; s in the Rand project are retained by their contributors. No; assignment is required to contribute to the Rand project.
 - range-alloc 0.1.5 — MIT OR Apache-2.0 — https://github.com/gfx-rs/range-alloc — © 2023 The gfx-rs developers
 - rapier2d 0.36.1 — Apache-2.0 — https://github.com/dimforge/rapier — © Sébastien Crozet
 - rapier3d 0.36.0 — Apache-2.0 — https://github.com/dimforge/rapier — © Sébastien Crozet
 - raw-window-handle 0.6.2 — MIT OR Apache-2.0 OR Zlib — https://github.com/rust-windowing/raw-window-handle — © 2019 Osspial; 2020 Osspial
 - raw-window-metal 1.1.0 — MIT OR Apache-2.0 — https://github.com/rust-windowing/raw-window-metal
 - rawpointer 0.2.1 — MIT/Apache-2.0 — https://github.com/bluss/rawpointer/ — © 2015
+- rayon 1.12.0 — MIT OR Apache-2.0 — https://github.com/rayon-rs/rayon — © 2010 The Rust Project Developers
+- rayon-core 1.13.0 — MIT OR Apache-2.0 — https://github.com/rayon-rs/rayon — © 2010 The Rust Project Developers
 - read-fonts 0.41.0 — MIT OR Apache-2.0 — https://github.com/googlefonts/fontations — © 2019 Fontations Developers
 - redox_syscall 0.4.1, 0.5.18, 0.9.4 — MIT — https://gitlab.redox-os.org/redox-os/syscall — © 2017 Redox OS Developers
 - redox_users 0.5.3 — MIT — https://gitlab.redox-os.org/redox-os/users — © 2017 Jose Narvaez
@@ -356,6 +380,7 @@ Use the component index below, the [shared license texts](#license-texts) and th
 - serde_json 1.0.157 — MIT OR Apache-2.0 — https://github.com/serde-rs/json
 - serde_repr 0.1.21 — MIT OR Apache-2.0 — https://github.com/dtolnay/serde-repr — © David Tolnay
 - serde_spanned 1.1.2 — MIT OR Apache-2.0 — https://github.com/toml-rs/toml — © Individual contributors
+- sha1 0.11.0 — MIT OR Apache-2.0 — https://github.com/RustCrypto/hashes — © 2016-2026 The RustCrypto Project Developers; 2016 Artyom Pavlov; 2009-2013 Mozilla Foundation; 2006-2009 Graydon Hoare
 - signal-hook-registry 1.4.8 — MIT OR Apache-2.0 — https://github.com/vorner/signal-hook — © 2017 tokio-jsonrpc developers
 - simba 0.10.2 — Apache-2.0 — https://github.com/dimforge/simba — © 2020 Sébastien Crozet
 - simd-adler32 0.3.10 — MIT — https://github.com/mcountryman/simd-adler32 — © Marvin Countryman
@@ -369,6 +394,7 @@ Use the component index below, the [shared license texts](#license-texts) and th
 - smithay-client-toolkit 0.19.2, 0.20.0 — MIT — https://github.com/smithay/client-toolkit — © 2018 Victor Berger
 - smithay-clipboard 0.7.3 — MIT — https://github.com/smithay/smithay-clipboard — © 2018 Lucas Timmins & Victor Berger
 - smol_str 0.2.2 — MIT OR Apache-2.0 — https://github.com/rust-analyzer/smol_str — © Aleksey Kladov
+- socket2 0.6.7 — MIT OR Apache-2.0 — https://github.com/rust-lang/socket2 — © 2014 Alex Crichton
 - spade 2.15.1 — MIT OR Apache-2.0 — https://github.com/Stoeoef/spade — © 2017 The Spade Developers
 - spirv 0.4.0+sdk-1.4.341.0 — Apache-2.0 — https://github.com/gfx-rs/rspirv — © Lei Zhang
 - stable_deref_trait 1.2.1 — MIT OR Apache-2.0 — https://github.com/storyyeller/stable_deref_trait — © 2017 Robert Grosse
@@ -388,6 +414,7 @@ Use the component index below, the [shared license texts](#license-texts) and th
 - syn 2.0.119, 3.0.7 — MIT OR Apache-2.0 — https://github.com/dtolnay/syn — © David Tolnay
 - sys-locale 0.3.2 — MIT OR Apache-2.0 — https://github.com/1Password/sys-locale — © 2021 1Password
 - tar 0.4.46 — MIT OR Apache-2.0 — https://github.com/composefs/tar-rs — © The tar-rs Project Contributors
+- target-features 0.1.6 — MIT OR Apache-2.0 — https://github.com/calebzulawski/target-features — © 2022 Caleb Zulawski
 - tempfile 3.27.0 — MIT OR Apache-2.0 — https://github.com/Stebalien/tempfile — © 2015 Steven Allen
 - termcolor 1.4.1 — Unlicense OR MIT — https://github.com/BurntSushi/termcolor — © 2015 Andrew Gallant
 - texpresso 2.0.2 — MIT — https://github.com/jansol/texpresso — © 2006 Simon Brown <si@sjbrown.co.uk>; 2018-2021 Jan Solanti <jhs@psonet.com>
@@ -408,6 +435,7 @@ Use the component index below, the [shared license texts](#license-texts) and th
 - trash 5.2.9 — MIT — https://github.com/ArturKovacs/trash — © 2019 Artúr Barnabás Kovács
 - triple_buffer 9.0.0 — MPL-2.0 — https://github.com/HadrienG2/triple-buffer — © Hadrien G.
 - ttf-parser 0.25.1 — MIT OR Apache-2.0 — https://github.com/harfbuzz/ttf-parser — © 2018 Yevhenii Reizner
+- tungstenite 0.30.0 — MIT OR Apache-2.0 — https://github.com/snapview/tungstenite-rs — © 2017 Alexey Galakhov; 2016 Jason Housley
 - type-map 0.5.1 — MIT/Apache-2.0 — https://github.com/kardeiz/type-map — © 2017-NOW Actix Team; 2022 Jacob Brown
 - typed-path 0.13.0 — MIT OR Apache-2.0 — https://github.com/chipsenkbeil/typed-path — © Chip Senkbeil
 - typenum 1.20.1 — MIT OR Apache-2.0 — https://github.com/paholg/typenum — © 2014 Paho Lurie-Gregg
@@ -510,6 +538,7 @@ Use the component index below, the [shared license texts](#license-texts) and th
 - zmij 1.0.23 — MIT — https://github.com/dtolnay/zmij — © David Tolnay
 - zopfli 0.8.4 — Apache-2.0 — https://github.com/zopfli-rs/zopfli — © 2011 Google Inc.
 - zune-core 0.4.12, 0.5.3 — MIT OR Apache-2.0 OR Zlib — https://crates.io/crates/zune-core — © zune-image developers
+- zune-inflate 0.2.55 — MIT OR Apache-2.0 OR Zlib — https://github.com/etemesi254/zune-image/tree/dev/crates/zune-inflate — © zune-image developers
 - zune-jpeg 0.4.21, 0.5.15 — MIT OR Apache-2.0 OR Zlib — https://github.com/etemesi254/zune-image/tree/dev/crates/zune-jpeg — © zune-image developers
 - zvariant 5.15.1 — MIT — https://github.com/z-galaxy/zbus/ — © 2024 Zeeshan Ali Khan & zbus contributors
 - zvariant_derive 5.15.1 — MIT — https://github.com/z-galaxy/zbus/ — © 2024 Zeeshan Ali Khan & zbus contributors
@@ -1520,6 +1549,30 @@ Permission is granted to anyone to use this software for any purpose, including 
 
 These upstream notices supplement the shared license texts above.
 
+**AMD FidelityFX Super Resolution 1 (shader, crates/spark-core/src/shaders/postfx/upscale.wgsl) 1.0, `crates/spark-core/src/shaders/postfx/upscale.LICENSE.txt`**
+
+```text
+Copyright (c) 2021 Advanced Micro Devices, Inc. All rights reserved.
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in
+all copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT.  IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
+THE SOFTWARE.
+```
+
 **Noto Sans (font, crates/spark-ui/assets/fonts/NotoSans-Regular.ttf), `crates/spark-ui/assets/fonts/OFL.txt`**
 
 ```text
@@ -1799,6 +1852,37 @@ HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY,
 WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING
 FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR
 OTHER DEALINGS IN THE SOFTWARE.
+```
+
+**rand 0.10.5, `COPYRIGHT`**
+
+```text
+Copyrights in the Rand project are retained by their contributors. No
+copyright assignment is required to contribute to the Rand project.
+
+For full authorship information, see the version control history.
+
+Except as otherwise noted (below and/or in individual files), Rand is
+licensed under the Apache License, Version 2.0 <LICENSE-APACHE> or
+<https://www.apache.org/licenses/LICENSE-2.0> or the MIT license
+<LICENSE-MIT> or <https://opensource.org/license/mit>, at your option.
+
+The Rand project includes code from the Rust project
+published under these same licenses.
+```
+
+**rand_core 0.10.1, `COPYRIGHT`**
+
+```text
+Copyrights in the Rand project are retained by their contributors. No
+copyright assignment is required to contribute to the Rand project.
+
+For full authorship information, see the version control history.
+
+Except as otherwise noted (below and/or in individual files), Rand is
+licensed under the Apache License, Version 2.0 <LICENSE-APACHE> or
+<http://www.apache.org/licenses/LICENSE-2.0> or the MIT license
+<LICENSE-MIT> or <http://opensource.org/licenses/MIT>, at your option.
 ```
 
 **regex-syntax 0.8.11, `src/unicode_tables/LICENSE-UNICODE`**

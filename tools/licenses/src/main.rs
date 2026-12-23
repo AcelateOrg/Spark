@@ -23,13 +23,22 @@ const ROOTS: &[&str] = &["spark-cli", "spark-editor"];
 /// `mlua` links, so the Luau license ships even though cargo classifies the crate as a build dependency.
 const LINKED_BUILD_DEPENDENCIES: &[&str] = &["luau0-src"];
 /// Bundled non-crate material: (name, version, license, source, text file relative to the repo root).
-const ASSETS: &[(&str, &str, &str, &str, &str)] = &[(
-    "Noto Sans (font, crates/spark-ui/assets/fonts/NotoSans-Regular.ttf)",
-    "",
-    "OFL-1.1",
-    "https://fonts.google.com/noto/specimen/Noto+Sans",
-    "crates/spark-ui/assets/fonts/OFL.txt",
-)];
+const ASSETS: &[(&str, &str, &str, &str, &str)] = &[
+    (
+        "Noto Sans (font, crates/spark-ui/assets/fonts/NotoSans-Regular.ttf)",
+        "",
+        "OFL-1.1",
+        "https://fonts.google.com/noto/specimen/Noto+Sans",
+        "crates/spark-ui/assets/fonts/OFL.txt",
+    ),
+    (
+        "AMD FidelityFX Super Resolution 1 (shader, crates/spark-core/src/shaders/postfx/upscale.wgsl)",
+        "1.0",
+        "MIT",
+        "https://github.com/GPUOpen-Effects/FidelityFX-FSR",
+        "crates/spark-core/src/shaders/postfx/upscale.LICENSE.txt",
+    ),
+];
 /// Used instead of the copyright line in the canonical texts below.
 const PLACEHOLDER: &str = "Copyright notices: see the list above.";
 /// Upstream texts that are not interchangeable with a generic license template.
