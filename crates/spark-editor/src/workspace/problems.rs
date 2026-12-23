@@ -6,7 +6,7 @@ use eframe::egui::{self, RichText};
 
 use super::Action;
 use crate::i18n::{t, tf};
-use crate::process::{CheckReport, JobKind, Level, LogLine, Stream, find_location};
+use crate::process::{CheckReport, JobKind, Level, LogLine, Stream, build_message, find_location};
 use crate::theme::{self, icon};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -63,7 +63,7 @@ impl Build {
     fn observe(&mut self, line: &mut LogLine) {
         self.run.observe(line);
         let text = line.text.trim();
-        if line.level < Level::Warn || text.is_empty() || text.starts_with("spark build: warning:") {
+        if line.level < Level::Warn || text.is_empty() || build_message(text).is_some_and(|m| m.starts_with("warning:")) {
             return;
         }
         if line.stream == Stream::Editor {

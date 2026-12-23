@@ -136,7 +136,7 @@ fn unpacked(archive: &Path, name: &str) -> Result<Vec<u8>, String> {
     let mut tar = tar::Archive::new(flate2::read::GzDecoder::new(file));
     for entry in tar.entries().map_err(|e| e.to_string())? {
         let entry = entry.map_err(|e| e.to_string())?;
-        if entry.path().is_ok_and(|p| p.strip_prefix(".").unwrap_or(&p) == Path::new(name)) {
+        if entry.header().entry_type().is_file() && entry.path().is_ok_and(|p| p.strip_prefix(".").unwrap_or(&p) == Path::new(name)) {
             entry.take(MAX_PLAYER_BYTES).read_to_end(&mut bytes).map_err(|e| e.to_string())?;
             return Ok(bytes);
         }
