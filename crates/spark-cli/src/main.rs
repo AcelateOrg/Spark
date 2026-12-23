@@ -52,6 +52,7 @@ mod replay;
 mod report;
 mod schema_cmd;
 mod scores_cmd;
+mod sign;
 mod state_diff;
 mod test;
 mod update;
@@ -149,6 +150,8 @@ const USAGE: &str = "Usage:
                            [--loose]      exe + game files in a folder instead
                            [--no-zip]     [--json] (the artifacts that were made, and the validation report)
                            [--app]        macOS: also wrap it in a <Name>.app bundle
+                           [--sign ID]    sign it: certificate name, thumbprint or .pfx file (Windows), identity (macOS)
+                           [--notarize PROFILE] macOS: have Apple check the signed .app
                            [--skip-check] package without validating
                            [--allow-broken] package even if validation fails (reported as a warning)
                            [--check-frames N] validate by running N frames of the game (default 0: start only)

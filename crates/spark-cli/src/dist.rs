@@ -580,6 +580,7 @@ fn build(args: &[String], log: &mut Log) -> Result<Vec<Artifact>, String> {
     let mut skip_check = false;
     let mut allow_broken = false;
     let mut check_frames = 0u32;
+    let (mut sign, mut notarize) = (None, None);
     let mut it = args.iter();
     while let Some(a) = it.next() {
         match a.as_str() {
@@ -587,6 +588,8 @@ fn build(args: &[String], log: &mut Log) -> Result<Vec<Artifact>, String> {
             "--no-zip" => zip = false,
             "--loose" => loose = true,
             "--app" => app = true,
+            "--sign" => sign = Some(it.next().ok_or("--sign needs a certificate")?.clone()),
+            "--notarize" => notarize = Some(it.next().ok_or("--notarize needs a keychain profile")?.clone()),
             "--skip-check" => skip_check = true,
             "--allow-broken" => allow_broken = true,
             "--check-frames" => {
@@ -600,6 +603,10 @@ fn build(args: &[String], log: &mut Log) -> Result<Vec<Artifact>, String> {
     if app && !cfg!(target_os = "macos") {
         log.warn("--app makes a macOS .app bundle; ignored on this OS".into());
         app = false;
+    }
+    let signing = crate::sign::Signing::new(sign, notarize)?;
+    if signing.is_some() && cfg!(target_os = "macos") && !app {
+        return Err("--sign needs --app on macOS: a program with the game packed at its end cannot be signed".into());
     }
     let game = game.unwrap_or_else(|| PathBuf::from("."));
     let dir = if game.is_file() { game.parent().map(Path::to_path_buf).unwrap_or_default() } else { game.clone() };
@@ -681,6 +688,8 @@ fn build(args: &[String], log: &mut Log) -> Result<Vec<Artifact>, String> {
     // The player executable: this binary without any old pack, console hidden.
     let me = std::env::current_exe().map_err(|e| format!("cannot find the spark executable: {e}"))?;
     let raw = std::fs::read(&me).map_err(|e| format!("cannot read '{}': {e}", me.display()))?;
+    let mut raw = raw;
+    engine::vfs::strip_signature(&mut raw);
     let mut exe = strip_pack(&raw).to_vec();
     if cfg!(windows) && !set_gui_subsystem(&mut exe) {
         log.warn("could not hide the console window (unknown exe format)".into());
@@ -767,6 +776,16 @@ fn build(args: &[String], log: &mut Log) -> Result<Vec<Artifact>, String> {
     verify_pinned_assets(&profile, &stage.dir.join(&first), &files)?;
     if app {
         make_app_bundle(&stage.dir, &name, Path::new(&first), &title, loose, icon.as_ref())?;
+        // Part of the bundle, so it has to be there before the signature.
+        mark_output(&stage.dir.join(&main).join("Contents/Resources"), APP_OWNER)?;
+    }
+    if let Some(signing) = &signing {
+        let target = if app || !loose { stage.dir.join(&main) } else { stage.dir.join(&main).join(&exe_name) };
+        signing.sign(&target)?;
+        log.say("signed".into());
+        if app && signing.notarize(&target)? {
+            log.say("checked by Apple".into());
+        }
     }
 
     let mut published = names.clone();
@@ -783,11 +802,7 @@ fn build(args: &[String], log: &mut Log) -> Result<Vec<Artifact>, String> {
     }
 
     // Keep ownership metadata out of the game resources and the distributable archive.
-    if app {
-        let resources = stage.dir.join(&main).join("Contents/Resources");
-        std::fs::create_dir_all(&resources).map_err(|e| format!("cannot create '{}': {e}", resources.display()))?;
-        mark_output(&resources, APP_OWNER)?;
-    } else if loose {
+    if loose && !app {
         mark_output(&stage.dir.join(&main), LOOSE_OWNER)?;
     }
     packages.verify()?;
@@ -855,7 +870,9 @@ fn make_app_bundle(
     let bundle = out_root.join(format!("{name}.app"));
     std::fs::create_dir(&bundle).map_err(|e| format!("cannot create '{}': {e}", bundle.display()))?;
     let macos = bundle.join("Contents/MacOS");
-    std::fs::create_dir_all(&macos).map_err(|e| format!("cannot create '{}': {e}", macos.display()))?;
+    for dir in [&macos, &bundle.join("Contents/Resources")] {
+        std::fs::create_dir_all(dir).map_err(|e| format!("cannot create '{}': {e}", dir.display()))?;
+    }
     let src = out_root.join(shipped);
     if loose {
         // The whole folder (exe + game files) lives in Contents/MacOS.
@@ -865,12 +882,15 @@ fn make_app_bundle(
         }
         let _ = std::fs::remove_dir(&src);
     } else {
-        std::fs::rename(&src, macos.join(name)).map_err(|e| format!("cannot move into the bundle: {e}"))?;
+        let full = std::fs::read(&src).map_err(|e| format!("cannot read '{}': {e}", src.display()))?;
+        let exe = strip_pack(&full);
+        write_exe(&macos.join(name), exe)?;
+        write_file(&bundle.join("Contents").join(engine::vfs::BUNDLED), &engine::vfs::detach_pack(&full))?;
+        std::fs::remove_file(&src).map_err(|e| format!("cannot remove '{}': {e}", src.display()))?;
     }
     let has_icon = match icon.map(crate::icon::icns) {
         Some(Ok(data)) => {
             let res = bundle.join("Contents/Resources");
-            std::fs::create_dir_all(&res).map_err(|e| format!("cannot create '{}': {e}", res.display()))?;
             write_file(&res.join("icon.icns"), &data)?;
             true
         }

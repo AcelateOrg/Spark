@@ -95,6 +95,15 @@ Files next to the exe are still found when the pack doesn't have them (e.g. mods
 A build is put together next to its target and swapped in at the end: when anything fails (a file cannot be written, `tar`
 is missing) the previous build stays. Only what an earlier `spark build` made is replaced; the game's own folder and other
 files under the same name are refused. `--json` lists the `artifacts` (`kind`, `path`, `bytes`) that were made.
+**Signing.** `--sign ID` signs the game, so players see your name instead of a warning about an unknown publisher. You need a
+certificate for signing programs.
+- Windows: `ID` is the name or the thumbprint of a certificate in the Windows store, or a `.pfx` file (its password goes into
+  the environment variable `SPARK_SIGN_PASSWORD`). Needs `signtool` from the Windows SDK.
+- macOS: `ID` is the identity in the keychain (`"Developer ID Application: Name (TEAM)"`), together with `--app`. `--notarize
+  PROFILE` then has Apple check the game and attaches the answer; make the profile once with `xcrun notarytool store-credentials`.
+- Anything else (a signing service, a hardware key): set `SPARK_SIGN_COMMAND` to a program that signs the file, such as
+  `mytool sign --key {id} {file}`. Spark never stores certificates or passwords.
+
 A build runs `spark check` and `spark assets --validate`, then compares known loads with its selected game files.
 A missing export dependency (`SPK-1606`) stops the build before publication. Native `--allow-broken` packages it anyway and
 says so (`--json` carries the findings as `asset_validation`), `--skip-check` packages without validating, and

@@ -172,9 +172,13 @@ pub fn mod_has_dir(name: &str) -> bool {
 }
 
 impl Pack {
-    /// The pack embedded in the running executable, if any.
+    /// The pack embedded in the running executable, if any. In a macOS bundle it is a file of its own ([`BUNDLED`]).
     pub fn embedded() -> Option<Pack> {
-        Self::open(&std::env::current_exe().ok()?).ok().flatten()
+        let exe = std::env::current_exe().ok()?;
+        let own = Self::open(&exe).ok().flatten();
+        #[cfg(target_os = "macos")]
+        let own = own.or_else(|| Self::open(&exe.parent()?.parent()?.join(BUNDLED)).ok().flatten());
+        own
     }
 
     /// Reads the pack at the end of `path` (`Ok(None)` = the file has no pack).
@@ -182,8 +186,8 @@ impl Pack {
         let err = |e: std::io::Error| format!("cannot read pack '{}': {e}", path.display());
         let mut f = File::open(path).map_err(err)?;
         let Some((start, index)) = footer(&mut f).map_err(err)? else { return Ok(None) };
+        let len = pack_end(&mut f).map_err(err)?;
         f.seek(SeekFrom::Start(index)).map_err(err)?;
-        let len = f.metadata().map_err(err)?.len();
         let mut buf = Vec::new();
         (&mut f).take(len - FOOTER - index).read_to_end(&mut buf).map_err(err)?;
         let bad = || format!("'{}': damaged game pack (rebuild with spark build)", path.display());
@@ -256,9 +260,58 @@ impl Pack {
     }
 }
 
+/// Where the pack lies in `<Name>.app/Contents`: macOS signs a program only when nothing hangs on its end.
+pub const BUNDLED: &str = "Resources/game.pack";
+
+/// Where the pack of a file ends. A signature of Windows is added behind it and noted in the head of the program.
+fn pack_end(f: &mut File) -> std::io::Result<u64> {
+    let len = f.metadata()?.len();
+    let mut head = [0u8; 4096];
+    f.seek(SeekFrom::Start(0))?;
+    let mut have = 0;
+    while have < head.len() {
+        match f.read(&mut head[have..])? {
+            0 => break,
+            n => have += n,
+        }
+    }
+    let Some(at) = signature(&head[..have], len) else { return Ok(len) };
+    // The signature starts at a multiple of eight; zeros fill the gap.
+    let mut tail = [0u8; 16];
+    let from = at.saturating_sub(16);
+    f.seek(SeekFrom::Start(from))?;
+    f.read_exact(&mut tail[..(at - from) as usize])?;
+    let gap = (0..8).find(|gap| tail[..16 - gap].ends_with(MAGIC)).unwrap_or(0);
+    Ok(at - gap as u64)
+}
+
+/// Where the signature of a Windows program of `len` bytes begins, from its first bytes.
+fn signature(head: &[u8], len: u64) -> Option<u64> {
+    let number = |at: usize| Some(u32::from_le_bytes(head.get(at..at + 4)?.try_into().ok()?));
+    let entry = signature_entry(head)?;
+    let (at, size) = (u64::from(number(entry)?), u64::from(number(entry + 4)?));
+    (at >= FOOTER && size > 0 && at + size <= len).then_some(at)
+}
+
+/// The place in the head of a 64-bit Windows program that says where its signature is.
+fn signature_entry(head: &[u8]) -> Option<usize> {
+    let pe = u32::from_le_bytes(head.get(0x3c..0x40)?.try_into().ok()?) as usize;
+    let known = head.starts_with(b"MZ") && head.get(pe..pe + 4)? == b"PE\0\0" && head.get(pe + 24..pe + 26)? == [0x0b, 0x02];
+    known.then_some(pe + 24 + 112 + 4 * 8)
+}
+
+/// Takes the signature off a Windows program: it does not fit a changed one, and a pack goes to the end.
+pub fn strip_signature(exe: &mut Vec<u8>) {
+    let head = &exe[..exe.len().min(4096)];
+    if let (Some(at), Some(entry)) = (signature(head, exe.len() as u64), signature_entry(head)) {
+        exe.truncate(at as usize);
+        exe[entry..entry + 8].fill(0);
+    }
+}
+
 /// `(pack_start, index_start)` from the footer, if the file ends with one.
 fn footer(f: &mut File) -> std::io::Result<Option<(u64, u64)>> {
-    let len = f.metadata()?.len();
+    let len = pack_end(f)?;
     if len < FOOTER {
         return Ok(None);
     }
@@ -284,6 +337,20 @@ pub fn strip_pack(exe: &[u8]) -> &[u8] {
     }
     let start = u64::from_le_bytes(exe[n - 24..n - 16].try_into().unwrap()) as usize;
     if start <= n { &exe[..start] } else { exe }
+}
+
+/// The pack at the end of `exe` as a file of its own.
+pub fn detach_pack(exe: &[u8]) -> Vec<u8> {
+    let start = strip_pack(exe).len();
+    let mut pack = exe[start..].to_vec();
+    if let Some(at) = pack.len().checked_sub(FOOTER as usize) {
+        // The places in the footer count from the beginning of the file.
+        for at in [at, at + 8] {
+            let place = u64::from_le_bytes(pack[at..at + 8].try_into().unwrap()).saturating_sub(start as u64);
+            pack[at..at + 8].copy_from_slice(&place.to_le_bytes());
+        }
+    }
+    pack
 }
 
 struct Reader<'a>(&'a [u8]);
