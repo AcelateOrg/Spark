@@ -9,6 +9,7 @@ use spark_types::glam::Vec3;
 use spark_types::mesh::{Aabb, MeshData, Vertex};
 use spark_types::virtual_mesh::{MAX_GROUP, MAX_TRIANGLES, MAX_VERTICES, NO_PARENT, NONE};
 
+use crate::deviation::measure;
 use crate::{Built, Options, Streams};
 
 /// Clusters put into one group: enough that most edges lie inside it and can be simplified.
@@ -16,6 +17,11 @@ const GROUP: usize = 16;
 const _: () = assert!(GROUP + GROUP / 3 < MAX_GROUP);
 /// Share of the triangles a simplified group has to lose to be worth another level.
 const WORTH: f32 = 0.85;
+/// Share of the edge of a triangle that a wrong normal or UV on it may count as error: what is wrong about a triangle of
+/// a few pixels can hardly be seen.
+const SHADING: f32 = 0.25;
+/// A surface that moved by less than this share of an edge kept its shape.
+const CLOSE: f32 = 0.35;
 /// Weights of normal, UV, tangent and color against the position. Tangents follow the normal and the UVs.
 const WEIGHTS: [f32; 13] = [0.5, 0.5, 0.5, 0.1, 0.1, 0.0, 0.0, 0.0, 0.0, 0.5, 0.5, 0.5, 0.5];
 
@@ -119,21 +125,34 @@ fn places(mesh: &MeshData) -> Vec<u32> {
     mesh.vertices.iter().enumerate().map(|(i, v)| *first.entry(key(v)).or_insert(i as u32)).collect()
 }
 
+struct Simple {
+    indices: Vec<u32>,
+    /// How far it is from the surface before.
+    distance: f32,
+    /// The error it can be seen by.
+    seen: f32,
+}
+
 /// Simplifies a group to about half. The border stays; `None` when not enough comes off.
-fn simplify(local: &Local, locks: &[bool]) -> Option<(Vec<u32>, f32)> {
+fn simplify(local: &Local, locks: &[bool]) -> Option<Simple> {
     let data = local.adapter().ok()?;
     let full = local.indices.len();
     let target = full / 6 * 3;
     let attributes = &bytemuck::cast_slice::<Vertex, f32>(&local.vertices)[3..];
+    let points: Vec<Vec3> = local.vertices.iter().map(|v| Vec3::from_array(v.position)).collect();
     let enough = |indices: &[u32]| !indices.is_empty() && (indices.len() as f32) < full as f32 * WORTH;
-    // First as good as possible, then across the seams of UVs and normals, then by brute force (loose leaves, grass).
-    for permissive in [SimplifyOptions::None, SimplifyOptions::Permissive] {
+    let mut best: Option<Simple> = None;
+    // First as good as possible, then across the seams of UVs and normals. On the coarse levels normals and UVs are all
+    // over the place, and the shape has to be told to come first.
+    for (permissive, weight) in
+        [(SimplifyOptions::None, 1.0), (SimplifyOptions::None, 0.1), (SimplifyOptions::Permissive, 1.0), (SimplifyOptions::Permissive, 0.1)]
+    {
         let mut error = 0.0;
-        let coarse = meshopt::simplify_with_attributes_and_locks(
+        let indices = meshopt::simplify_with_attributes_and_locks(
             &local.indices,
             &data,
             attributes,
-            &WEIGHTS,
+            &WEIGHTS.map(|w| w * weight),
             size_of::<Vertex>(),
             locks,
             target,
@@ -141,15 +160,26 @@ fn simplify(local: &Local, locks: &[bool]) -> Option<(Vec<u32>, f32)> {
             SimplifyOptions::ErrorAbsolute | SimplifyOptions::Regularize | permissive,
             Some(&mut error),
         );
-        if enough(&coarse) && error.is_finite() {
-            return Some((coarse, error));
+        if !enough(&indices) || !error.is_finite() {
+            continue;
+        }
+        let (distance, edge) = measure(&points, &indices);
+        if best.as_ref().is_none_or(|b| distance < b.distance) {
+            best = Some(Simple { indices, distance, seen: distance.max((error / weight).min(edge * SHADING)) });
+        }
+        if distance < edge * CLOSE {
+            break;
         }
     }
-    let mut error = 0.0;
-    let coarse = meshopt::simplify_sloppy_with_locks(&local.indices, &data, locks, target, f32::MAX, Some(&mut error));
-    // This one answers in shares of the size. It ignores the surface, so it counts double.
-    let size = Aabb::from_points(local.vertices.iter().map(|v| Vec3::from_array(v.position))).size().max_element();
-    (enough(&coarse) && error.is_finite()).then_some((coarse, error * size * 2.0))
+    if best.is_some() {
+        return best;
+    }
+    // Then by brute force: loose leaves, grass. This one ignores normals and UVs altogether.
+    let indices = meshopt::simplify_sloppy_with_locks(&local.indices, &data, locks, target, f32::MAX, None);
+    enough(&indices).then(|| {
+        let (distance, edge) = measure(&points, &indices);
+        Simple { indices, distance, seen: distance.max(edge * SHADING) }
+    })
 }
 
 /// Which clusters go together: neighbours that share many corners.
@@ -197,10 +227,11 @@ fn level(mesh: &MeshData, places: &[u32], shared: &[bool], members: Vec<Cluster>
     }
     let local = Local::new(mesh, members.iter().flat_map(|c| &c.indices).copied());
     let locks: Vec<bool> = local.global.iter().map(|&i| shared[places[i as usize] as usize]).collect();
-    let Some((coarse, error)) = simplify(&local, &locks) else { return Ok(Outcome::Stuck(members)) };
-    let error = members.iter().map(|c| c.error).fold(error, f32::max);
+    let Some(Simple { indices, seen, .. }) = simplify(&local, &locks) else { return Ok(Outcome::Stuck(members)) };
+    // The steps grow from level to level, so the last one stands for all of them.
+    let error = members.iter().map(|c| c.error).fold(seen, f32::max);
     let lod = merge(members.iter().map(|c| c.lod));
-    let next = local.split(&coarse, &Origin { lod: Some(lod), error, level: level + 1 })?;
+    let next = local.split(&indices, &Origin { lod: Some(lod), error, level: level + 1 })?;
     Ok(Outcome::Simpler(Group { clusters: members, lod, error, level }, next))
 }
 

@@ -8,6 +8,8 @@
 #[cfg(not(target_arch = "wasm32"))]
 mod build;
 #[cfg(not(target_arch = "wasm32"))]
+mod deviation;
+#[cfg(not(target_arch = "wasm32"))]
 mod pages;
 
 use spark_types::mesh::MeshData;

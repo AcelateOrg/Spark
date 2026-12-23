@@ -21,6 +21,9 @@ clusters that a view asked for are in its memory.
   new clusters, which are grouped again *differently*: a border that was locked on one level is inside a group on the next.
   This goes on until one group is left or nothing more comes off.
 - Vertices that share a place but not a UV or a normal are locked together, so a seam cannot open.
+- The error is measured: the largest distance from the vertices of the old surface to the new one. What the simplifier says
+  about normals and UVs only counts up to a quarter of an edge. Its own number mixes places, normals and UVs, which made
+  distant copies many times too fine.
 - Each group stores one sphere and one error for its simplified version, both at least as large as those of everything it
   was made from. A cluster is drawn when the simplified version *of* its group is too rough and the version its group was
   made from is good enough. Both sides of that question are asked with the same numbers, so exactly one level covers every
