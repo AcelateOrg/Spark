@@ -562,6 +562,7 @@ impl Renderer {
                 let composite = match (st.aux_view, st.shader) {
                     (Some(aux), ShaderRef::Fx(kind)) if kind != PostFxKind::Taa => {
                         let aux = self.post_image(aux, &scene_view);
+                        let data = self.compute.drawn([None; spark_core::compute::SLOTS]);
                         Some(self.device.create_bind_group(&wgpu::BindGroupDescriptor {
                             label: Some("spark post composite"),
                             layout: &self.shader_layout,
@@ -571,6 +572,8 @@ impl Renderer {
                                 wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::TextureView(&self.white.view) },
                                 wgpu::BindGroupEntry { binding: 3, resource: wgpu::BindingResource::Sampler(&self.texture_samplers[3]) },
                                 wgpu::BindGroupEntry { binding: 4, resource: wgpu::BindingResource::Sampler(&self.texture_samplers[2]) },
+                                wgpu::BindGroupEntry { binding: 5, resource: data[0].as_entire_binding() },
+                                wgpu::BindGroupEntry { binding: 6, resource: data[1].as_entire_binding() },
                             ],
                         }))
                     }
@@ -973,6 +976,7 @@ impl Renderer {
     /// (`texture2`), plus the clamp samplers.
     fn taa_bind_group(&self, history: &wgpu::TextureView, velocity_slot: usize) -> wgpu::BindGroup {
         let velocity = self.post_targets.get(velocity_slot).map_or(&self.white.view, |t| &t.view);
+        let data = self.compute.drawn([None; spark_core::compute::SLOTS]);
         self.device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("spark taa"),
             layout: &self.shader_layout,
@@ -983,6 +987,8 @@ impl Renderer {
                 // Clamped at the edges of the screen.
                 wgpu::BindGroupEntry { binding: 3, resource: wgpu::BindingResource::Sampler(&self.texture_samplers[3]) },
                 wgpu::BindGroupEntry { binding: 4, resource: wgpu::BindingResource::Sampler(&self.texture_samplers[2]) },
+                wgpu::BindGroupEntry { binding: 5, resource: data[0].as_entire_binding() },
+                wgpu::BindGroupEntry { binding: 6, resource: data[1].as_entire_binding() },
             ],
         })
     }

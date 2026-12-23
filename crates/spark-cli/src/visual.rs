@@ -297,6 +297,12 @@ fn render(
             node: None,
         });
     }
+    // The GPU refuses a wrong frame and the game goes on: the picture is there, but it is not the game's.
+    if let Some(at) = c.stderr.find("GPU validation error") {
+        let error: Vec<&str> =
+            c.stderr[at..].lines().take_while(|l| !l.starts_with('[')).filter(|l| !l.trim().is_empty()).take(12).collect();
+        return Err(Problem { file: String::new(), line: None, code: CLI_USAGE_CODE, message: error.join("\n"), node: None });
+    }
     Ok(Run { code: c.code, scene: scene_json(&c.stdout), stderr: c.stderr })
 }
 
