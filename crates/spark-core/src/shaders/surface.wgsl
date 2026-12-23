@@ -1490,6 +1490,11 @@ fn spark_facing(f: Fragment, front: bool) -> Fragment {
     return g;
 }
 
+// The color of a surface, whichever shader it has.
+fn spark_shade(f: Fragment) -> vec4<f32> {
+    return SPARK_FRAGMENT(f);
+}
+
 @fragment
 fn spark_fs(f: Fragment, @builtin(front_facing) front: bool) -> @location(0) vec4<f32> {
     spark_begin(f);

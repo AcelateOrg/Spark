@@ -3413,6 +3413,9 @@ declare graphics: {
     texture_budget: number,
     -- characters far away or out of sight are posed less often (default true)
     animation_lod: boolean,
+    -- see-through surfaces put in the right order for every pixel, on average (default 0 = whole objects are sorted
+    -- by distance; 0..16, 4 suits most scenes); each takes 16 bytes of GPU memory per pixel
+    transparent_layers: number,
     -- "off" | "albedo" | "normals" | "roughness" | "metallic" | "lighting" | "reflections" | "probes" | "probe_coverage" | "light_complexity" | "wireframe" | "overdraw"
     -- probe_coverage: effective diffuse GI weight (red = none, green = full), independent of the gathered color
     -- light_complexity: local light overlap before shadows; 0 black, 1 blue, 2–3 cyan, 4–7 green, 8–15 yellow, 16+ red

@@ -35,6 +35,8 @@ pub struct Renderer {
     /// every frame: its header carries the grid size, so it is never left as an unwritten buffer.
     pub(crate) clusters_buffer: wgpu::Buffer,
     pub(crate) frame_bind_group: wgpu::BindGroup,
+    /// The same with the layers in it, while see-through surfaces are kept as layers.
+    pub(crate) layered_bind_group: Option<wgpu::BindGroup>,
     pub(crate) object_layout: wgpu::BindGroupLayout,
     pub(crate) object_buffer: wgpu::Buffer,
     /// One u32 per draw reference, not per object (group 1 binding 1).
@@ -126,6 +128,8 @@ pub struct Renderer {
     /// Group 3 (surface) / group 1 (post): params, texture1, texture2, linear + nearest samplers.
     pub(crate) shader_layout: wgpu::BindGroupLayout,
     pub(crate) mesh_pipeline_layout: wgpu::PipelineLayout,
+    /// `None` where the GPU has no room for them.
+    pub(crate) layers: Option<crate::layers::Layers>,
     pub(crate) post_layout: wgpu::BindGroupLayout,
     pub(crate) post_pipeline_layout: wgpu::PipelineLayout,
     pub(crate) default_surface: GpuShader,
@@ -259,7 +263,7 @@ pub struct Renderer {
 }
 
 /// See [`Renderer::frame_group_key`]; the last number is [`Renderer::frame_group_epoch`].
-pub(crate) type FrameGroupKey = (Option<u32>, Option<usize>, u64, u64, u64, u64, u64);
+pub(crate) type FrameGroupKey = (Option<u32>, Option<usize>, u64, u64, u64, u64, u64, bool);
 
 /// The device-lost flag of a device that is shared with someone else: made, and the callbacks installed, once per
 /// device. Devices that are dropped leave the list when nothing else holds their flag.

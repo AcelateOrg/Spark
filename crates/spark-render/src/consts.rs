@@ -40,6 +40,8 @@ pub(crate) const VARIANT_UV2: u16 = 64;
 pub(crate) const VARIANT_UV_MAPS: u16 = 128;
 /// Mirrored by its transform: what was counterclockwise is clockwise on screen.
 pub(crate) const VARIANT_MIRRORED: u16 = 256;
+/// Blended into the layers of a pixel instead of the picture (see `layers.rs`).
+pub(crate) const VARIANT_LAYERED: u16 = 512;
 
 pub(crate) fn geometry_variant(view: spark_core::render::DebugView) -> u16 {
     use spark_core::render::DebugView;

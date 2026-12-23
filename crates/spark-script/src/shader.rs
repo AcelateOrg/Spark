@@ -253,6 +253,7 @@ const RENDER_KEYS: &[&str] = &[
     "quality",
     "texture_budget",
     "animation_lod",
+    "transparent_layers",
     "ssr_distance",
     "light_shadow_soft",
     "light_shadow_size",
@@ -542,6 +543,13 @@ impl UserData for LuaRender {
         f.add_field_method_set("animation_lod", |lua, _, on: bool| {
             with(lua, |w| {
                 w.render.animation_lod = on;
+                Ok(())
+            })
+        });
+        f.add_field_method_get("transparent_layers", |lua, _| with(lua, |w| Ok(w.render.transparent_layers)));
+        f.add_field_method_set("transparent_layers", |lua, _, Num(v): Num| {
+            with(lua, |w| {
+                w.render.transparent_layers = v.clamp(0.0, 16.0) as u32;
                 Ok(())
             })
         });

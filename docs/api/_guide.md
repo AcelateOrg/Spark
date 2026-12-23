@@ -1521,6 +1521,11 @@ graphics.post = { vhs }                            -- chain of full-screen passe
 - `graphics.fog_falloff` (default 0) and `graphics.fog_height` (meters, default 0): height fog. Above `fog_height` the
   `fog(...)` thins out by this much per meter (0.1 leaves a third 10 m up), integrated along the view ray: valleys stay
   misty while hilltops and the sky over them stay clear. Volumetric light follows the fog it is in.
+- `graphics.transparent_layers` (0..16, default 0 = off): see-through surfaces in the right order for every pixel. Without
+  it whole objects are sorted by distance, which cannot order glass that crosses glass, a bottle inside a bottle, smoke
+  around a window or the far side of the same mesh. The number is how many surfaces cover a pixel on average, and so
+  how much memory they get (16 bytes each: 4 layers at 1920x1080 take 135 MB); 4 suits most scenes. What does not fit is
+  blended the usual way. Glass with `transmission` still shows only the solid scene behind it.
 - `graphics.debug_view` (default `"off"`): the default surface shader shows one input of the lighting instead of the lit
   image, to find why a surface looks wrong: `"albedo"` (color x texture), `"normals"` (world normal after the normal map,
   as color), `"roughness"`, `"metallic"` (gray, after the ORM map), `"lighting"` (all light on a white material: shadows,

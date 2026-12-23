@@ -66,11 +66,13 @@ impl Renderer {
             if keys.is_empty() {
                 continue; // nothing was drawn yet: the next frame knows the format
             }
-            let layout = if kind == ShaderKind::Surface { &self.mesh_pipeline_layout } else { &self.post_pipeline_layout };
+            let plain = if kind == ShaderKind::Surface { &self.mesh_pipeline_layout } else { &self.post_pipeline_layout };
+            let layered = self.layers.as_ref().map_or(plain, |l| &l.mesh_layout);
             let device = &self.device;
             spark_core::tasks::for_each_chunk(&mut self.shaders, 1, |_, shaders| {
                 for shader in shaders.iter_mut().filter(|s| s.kind == kind && s.module.is_some() && s.pipelines.is_empty()) {
                     for key in &keys {
+                        let layout = if key.1 & VARIANT_LAYERED != 0 { layered } else { plain };
                         ensure_pipeline(device, layout, shader, *key);
                     }
                 }
@@ -117,7 +119,10 @@ impl Renderer {
             ShaderRef::Fx(k) => &mut self.built_in_post[k as usize],
         };
         let layout = match s.kind {
-            ShaderKind::Surface => &self.mesh_pipeline_layout,
+            ShaderKind::Surface => match &self.layers {
+                Some(layers) if key.1 & VARIANT_LAYERED != 0 => &layers.mesh_layout,
+                _ => &self.mesh_pipeline_layout,
+            },
             ShaderKind::Post => &self.post_pipeline_layout,
         };
         ensure_pipeline(&self.device, layout, s, key);
@@ -158,10 +163,12 @@ pub(crate) fn gpu_shader(
     data: &ShaderData,
 ) -> GpuShader {
     let scope = crate::gpu_util::validation_scope(device);
-    let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-        label: Some(&data.name),
-        source: wgpu::ShaderSource::Wgsl(data.source.as_str().into()),
-    });
+    let mut source = std::borrow::Cow::from(data.source.as_str());
+    if data.kind == ShaderKind::Surface && crate::layers::supported(&device.limits()) {
+        source.to_mut().push_str(crate::layers::SURFACE);
+    }
+    let module =
+        device.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some(&data.name), source: wgpu::ShaderSource::Wgsl(source) });
     let mut errors = Vec::new();
     let module = match crate::gpu_util::scope_error(scope) {
         None => Some(module),
@@ -280,7 +287,15 @@ pub(crate) fn ensure_pipeline(device: &wgpu::Device, layout: &wgpu::PipelineLayo
             attributes: &wgpu::vertex_attr_array![6 => Float32x2],
         }),
     ];
-    let maps = [("SPARK_UV_MAPS", 1.0)];
+    let layered = variant & VARIANT_LAYERED != 0;
+    let mut constants = Vec::new();
+    if s.kind == ShaderKind::Surface && variant & VARIANT_UV_MAPS != 0 {
+        constants.push(("SPARK_UV_MAPS", 1.0));
+    }
+    if layered {
+        constants.push(("SPARK_SAMPLES", f64::from(samples)));
+        constants.push(("SPARK_ADDS_LIGHT", f64::from(u8::from(variant & VARIANT_ADDITIVE != 0))));
+    }
     let surface = s.kind == ShaderKind::Surface;
     let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
         label: Some(&s.name),
@@ -328,13 +343,12 @@ pub(crate) fn ensure_pipeline(device: &wgpu::Device, layout: &wgpu::PipelineLayo
                 "spark_wire_fs"
             } else if overdraw {
                 "spark_overdraw_fs"
+            } else if layered {
+                "spark_layered_fs"
             } else {
                 "spark_fs"
             }),
-            compilation_options: wgpu::PipelineCompilationOptions {
-                constants: if surface && variant & VARIANT_UV_MAPS != 0 { &maps } else { &[] },
-                ..Default::default()
-            },
+            compilation_options: wgpu::PipelineCompilationOptions { constants: &constants, ..Default::default() },
             targets: &[Some(wgpu::ColorTargetState { format, blend, write_mask: wgpu::ColorWrites::ALL })],
         }),
         multiview_mask: None,

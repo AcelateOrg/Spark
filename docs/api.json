@@ -14913,6 +14913,13 @@
         },
         {
           "Field": {
+            "name": "transparent_layers",
+            "ty": "number",
+            "doc": "see-through surfaces put in the right order for every pixel, on average (default 0 = whole objects are sorted\nby distance; 0..16, 4 suits most scenes); each takes 16 bytes of GPU memory per pixel"
+          }
+        },
+        {
+          "Field": {
             "name": "debug_view",
             "ty": "string",
             "doc": "\"off\" | \"albedo\" | \"normals\" | \"roughness\" | \"metallic\" | \"lighting\" | \"reflections\" | \"probes\" | \"probe_coverage\" | \"light_complexity\" | \"wireframe\" | \"overdraw\"\nprobe_coverage: effective diffuse GI weight (red = none, green = full), independent of the gathered color\nlight_complexity: local light overlap before shadows; 0 black, 1 blue, 2–3 cyan, 4–7 green, 8–15 yellow, 16+ red"

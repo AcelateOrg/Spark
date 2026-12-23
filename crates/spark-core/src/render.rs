@@ -209,6 +209,9 @@ pub struct RenderSettings {
     /// How softly levels of detail swap: both are drawn, dithered, over this share of the distance where the next one
     /// begins (0 = a hard swap).
     pub lod_fade: f32,
+    /// How many see-through surfaces over each pixel are put in the right order, on average (0 = whole objects are
+    /// sorted by distance instead). Each takes 16 bytes per pixel.
+    pub transparent_layers: u32,
     /// Megabytes of GPU memory for textures. Large ones are there only as fine as they are seen, and levels nobody needs
     /// go when the budget is full. 0 = every texture is always whole.
     pub texture_budget: u32,
@@ -321,6 +324,7 @@ impl Default for RenderSettings {
             lod_fade: 0.1,
             texture_budget: 1024,
             animation_lod: true,
+            transparent_layers: 0,
             debug_view: DebugView::Off,
             quality: Default::default(),
         }

@@ -88,6 +88,8 @@ pub(crate) enum ScenePassKind {
     Transmission,
     /// The transparent part of the 3D color pass (blended objects, glass refracting the opaque copy).
     SceneTransparent,
+    /// Sorts the see-through layers of every pixel and lays them over the scene.
+    Layers,
     /// Resolves the MSAA depth into the single-sample depth the post chain and culling read.
     DepthResolve,
     /// Records this frame's depth for the next frame's culling phase 2.
@@ -141,6 +143,8 @@ pub(crate) struct ScenePasses {
     pub(crate) occlusion: bool,
     /// Copy the opaque scene before the transparent phase for glass or temporal antialiasing.
     pub(crate) transmission: bool,
+    /// See-through surfaces are kept as layers and put together after them. Needs `transmission`.
+    pub(crate) layers: bool,
 }
 
 /// Which pass first wrote a resource and which pass read it last (its live range in the frame).
@@ -223,6 +227,14 @@ impl FrameGraph {
                 vec![Resource::SceneColor, Resource::Transmission, depth],
                 vec![Resource::SceneColor, depth],
             ));
+            if facts.layers {
+                g.push(Pass::new(
+                    "transparent_layers",
+                    PassKind::Scene(ScenePassKind::Layers),
+                    vec![Resource::SceneColor],
+                    vec![Resource::SceneColor],
+                ));
+            }
         }
         if facts.msaa && facts.depth_wanted {
             g.push(Pass::new(

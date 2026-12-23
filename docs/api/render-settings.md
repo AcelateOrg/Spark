@@ -144,6 +144,11 @@ graphics.post = { vhs }                            -- chain of full-screen passe
 - `graphics.fog_falloff` (default 0) and `graphics.fog_height` (meters, default 0): height fog. Above `fog_height` the
   `fog(...)` thins out by this much per meter (0.1 leaves a third 10 m up), integrated along the view ray: valleys stay
   misty while hilltops and the sky over them stay clear. Volumetric light follows the fog it is in.
+- `graphics.transparent_layers` (0..16, default 0 = off): see-through surfaces in the right order for every pixel. Without
+  it whole objects are sorted by distance, which cannot order glass that crosses glass, a bottle inside a bottle, smoke
+  around a window or the far side of the same mesh. The number is how many surfaces cover a pixel on average, and so
+  how much memory they get (16 bytes each: 4 layers at 1920x1080 take 135 MB); 4 suits most scenes. What does not fit is
+  blended the usual way. Glass with `transmission` still shows only the solid scene behind it.
 - `graphics.debug_view` (default `"off"`): the default surface shader shows one input of the lighting instead of the lit
   image, to find why a surface looks wrong: `"albedo"` (color x texture), `"normals"` (world normal after the normal map,
   as color), `"roughness"`, `"metallic"` (gray, after the ORM map), `"lighting"` (all light on a white material: shadows,
@@ -277,6 +282,7 @@ graphics.lod_fade: number
 graphics.quality: "low" | "medium" | "high" | "ultra"
 graphics.texture_budget: number
 graphics.animation_lod: boolean
+graphics.transparent_layers: number
 graphics.debug_view: string
 graphics.scene_width: number
 graphics.scene_height: number
@@ -321,6 +327,7 @@ graphics.dynamic_resolution: DynamicResolutionSettings?
 - `quality`: what the player's machine can take: "low", "medium", "high" (default, as the game was made) or "ultra". It scales the settings of the game and adds no effect the game does not use.
 - `texture_budget`: video memory for textures, in megabytes (default 1024). Beyond it far textures stay blurrier; 0 = no limit, everything is uploaded in full
 - `animation_lod`: characters far away or out of sight are posed less often (default true)
+- `transparent_layers`: see-through surfaces put in the right order for every pixel, on average (default 0 = whole objects are sorted by distance; 0..16, 4 suits most scenes); each takes 16 bytes of GPU memory per pixel
 - `debug_view`: "off" | "albedo" | "normals" | "roughness" | "metallic" | "lighting" | "reflections" | "probes" | "probe_coverage" | "light_complexity" | "wireframe" | "overdraw" probe_coverage: effective diffuse GI weight (red = none, green = full), independent of the gathered color light_complexity: local light overlap before shadows; 0 black, 1 blue, 2–3 cyan, 4–7 green, 8–15 yellow, 16+ red
 - `post`: Shader, list of Shaders / { shader = s, size = "screen" | "scene" }, or nil
 - `tonemap`: built-in post effects: nil / false = off, true = defaults, table = settings

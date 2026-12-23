@@ -104,119 +104,116 @@ impl Renderer {
             },
             count: None,
         };
-        let frame_layout = bind_group_layout(
-            &device,
-            "spark frame",
-            &[
-                uniform_entry(0, false, frame_size, vf),
-                wgpu::BindGroupLayoutEntry {
-                    binding: 1,
-                    visibility: vf,
-                    ty: wgpu::BindingType::Texture {
-                        sample_type: wgpu::TextureSampleType::Depth,
-                        view_dimension: wgpu::TextureViewDimension::D2Array,
-                        multisampled: false,
-                    },
-                    count: None,
+        let mut frame_entries = vec![
+            uniform_entry(0, false, frame_size, vf),
+            wgpu::BindGroupLayoutEntry {
+                binding: 1,
+                visibility: vf,
+                ty: wgpu::BindingType::Texture {
+                    sample_type: wgpu::TextureSampleType::Depth,
+                    view_dimension: wgpu::TextureViewDimension::D2Array,
+                    multisampled: false,
                 },
-                wgpu::BindGroupLayoutEntry {
-                    binding: 2,
-                    visibility: vf,
-                    ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Comparison),
-                    count: None,
+                count: None,
+            },
+            wgpu::BindGroupLayoutEntry {
+                binding: 2,
+                visibility: vf,
+                ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Comparison),
+                count: None,
+            },
+            wgpu::BindGroupLayoutEntry {
+                binding: 3,
+                visibility: fs,
+                ty: wgpu::BindingType::Texture {
+                    sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                    view_dimension: wgpu::TextureViewDimension::Cube,
+                    multisampled: false,
                 },
-                wgpu::BindGroupLayoutEntry {
-                    binding: 3,
-                    visibility: fs,
-                    ty: wgpu::BindingType::Texture {
-                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
-                        view_dimension: wgpu::TextureViewDimension::Cube,
-                        multisampled: false,
-                    },
-                    count: None,
+                count: None,
+            },
+            sampler_entry(4, fs),
+            wgpu::BindGroupLayoutEntry {
+                binding: 5,
+                visibility: vf,
+                ty: wgpu::BindingType::Texture {
+                    sample_type: wgpu::TextureSampleType::Depth,
+                    view_dimension: wgpu::TextureViewDimension::D2Array,
+                    multisampled: false,
                 },
-                sampler_entry(4, fs),
-                wgpu::BindGroupLayoutEntry {
-                    binding: 5,
-                    visibility: vf,
-                    ty: wgpu::BindingType::Texture {
-                        sample_type: wgpu::TextureSampleType::Depth,
-                        view_dimension: wgpu::TextureViewDimension::D2Array,
-                        multisampled: false,
-                    },
-                    count: None,
+                count: None,
+            },
+            light_entry(vf),
+            // Image-based lighting of the scene sky (see `ibl.rs` and `sky.wgsl`):
+            // irradiance cube, GGX-prefiltered specular cube, split-sum BRDF LUT.
+            wgpu::BindGroupLayoutEntry {
+                binding: 7,
+                visibility: fs,
+                ty: wgpu::BindingType::Texture {
+                    sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                    view_dimension: wgpu::TextureViewDimension::Cube,
+                    multisampled: false,
                 },
-                light_entry(vf),
-                // Image-based lighting of the scene sky (see `ibl.rs` and `sky.wgsl`):
-                // irradiance cube, GGX-prefiltered specular cube, split-sum BRDF LUT.
-                wgpu::BindGroupLayoutEntry {
-                    binding: 7,
-                    visibility: fs,
-                    ty: wgpu::BindingType::Texture {
-                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
-                        view_dimension: wgpu::TextureViewDimension::Cube,
-                        multisampled: false,
-                    },
-                    count: None,
+                count: None,
+            },
+            wgpu::BindGroupLayoutEntry {
+                binding: 8,
+                visibility: fs,
+                ty: wgpu::BindingType::Texture {
+                    sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                    view_dimension: wgpu::TextureViewDimension::Cube,
+                    multisampled: false,
                 },
-                wgpu::BindGroupLayoutEntry {
-                    binding: 8,
-                    visibility: fs,
-                    ty: wgpu::BindingType::Texture {
-                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
-                        view_dimension: wgpu::TextureViewDimension::Cube,
-                        multisampled: false,
-                    },
-                    count: None,
+                count: None,
+            },
+            texture_entry(9, fs),
+            cluster_entry(if tight_storage { fs } else { vf }),
+            // Screen-space reflection history: last frame's color and depth (see `ssr.rs`).
+            texture_entry(crate::ssr::SSR_COLOR_BINDING, fs),
+            depth_entry(crate::ssr::SSR_DEPTH_BINDING, false, fs),
+            // Lamp shadow faces and decals, and the pictures of decals and lights (see `images.rs`).
+            records_entry(),
+            wgpu::BindGroupLayoutEntry {
+                binding: IMAGES_BINDING,
+                visibility: fs,
+                ty: wgpu::BindingType::Texture {
+                    sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                    view_dimension: wgpu::TextureViewDimension::D2Array,
+                    multisampled: false,
                 },
-                texture_entry(9, fs),
-                cluster_entry(if tight_storage { fs } else { vf }),
-                // Screen-space reflection history: last frame's color and depth (see `ssr.rs`).
-                texture_entry(crate::ssr::SSR_COLOR_BINDING, fs),
-                depth_entry(crate::ssr::SSR_DEPTH_BINDING, false, fs),
-                // Lamp shadow faces and decals, and the pictures of decals and lights (see `images.rs`).
-                records_entry(),
-                wgpu::BindGroupLayoutEntry {
-                    binding: IMAGES_BINDING,
-                    visibility: fs,
-                    ty: wgpu::BindingType::Texture {
-                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
-                        view_dimension: wgpu::TextureViewDimension::D2Array,
-                        multisampled: false,
-                    },
-                    count: None,
+                count: None,
+            },
+            // Screen-space GI of the previous frame, gathered and blurred at half resolution (see `ssgi.rs`).
+            texture_entry(crate::ssgi::GI_BINDING, fs),
+            // This frame's opaque scene color copy, refracted by transmissive surfaces (see `transmission.rs`).
+            texture_entry(crate::transmission::TRANSMISSION_BINDING, fs),
+            depth_entry(crate::transmission::OPAQUE_DEPTH_BINDING, false, fs),
+            // Diffuse irradiance probe volume (`gi_probes.rs`), read with `textureLoad` in `sky.wgsl`.
+            uniform_entry(crate::gi_probes::GI_BOXES_BINDING, false, crate::gi_probes::BOX_BYTES, fs),
+            wgpu::BindGroupLayoutEntry {
+                binding: crate::gi_probes::PROBES_BINDING,
+                visibility: fs,
+                ty: wgpu::BindingType::Texture {
+                    sample_type: wgpu::TextureSampleType::Float { filterable: false },
+                    view_dimension: wgpu::TextureViewDimension::D3,
+                    multisampled: false,
                 },
-                // Screen-space GI of the previous frame, gathered and blurred at half resolution (see `ssgi.rs`).
-                texture_entry(crate::ssgi::GI_BINDING, fs),
-                // This frame's opaque scene color copy, refracted by transmissive surfaces (see `transmission.rs`).
-                texture_entry(crate::transmission::TRANSMISSION_BINDING, fs),
-                depth_entry(crate::transmission::OPAQUE_DEPTH_BINDING, false, fs),
-                // Diffuse irradiance probe volume (`gi_probes.rs`), read with `textureLoad` in `sky.wgsl`.
-                uniform_entry(crate::gi_probes::GI_BOXES_BINDING, false, crate::gi_probes::BOX_BYTES, fs),
-                wgpu::BindGroupLayoutEntry {
-                    binding: crate::gi_probes::PROBES_BINDING,
-                    visibility: fs,
-                    ty: wgpu::BindingType::Texture {
-                        sample_type: wgpu::TextureSampleType::Float { filterable: false },
-                        view_dimension: wgpu::TextureViewDimension::D3,
-                        multisampled: false,
-                    },
-                    count: None,
+                count: None,
+            },
+            // Reflection probes: their box records and their prefiltered cubes (see `probes.rs`).
+            uniform_entry(crate::probes::PROBE_BUFFER_BINDING, false, crate::probes::BUFFER_SIZE, fs),
+            wgpu::BindGroupLayoutEntry {
+                binding: crate::probes::PROBE_CUBE_BINDING,
+                visibility: fs,
+                ty: wgpu::BindingType::Texture {
+                    sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                    view_dimension: wgpu::TextureViewDimension::CubeArray,
+                    multisampled: false,
                 },
-                // Reflection probes: their box records and their prefiltered cubes (see `probes.rs`).
-                uniform_entry(crate::probes::PROBE_BUFFER_BINDING, false, crate::probes::BUFFER_SIZE, fs),
-                wgpu::BindGroupLayoutEntry {
-                    binding: crate::probes::PROBE_CUBE_BINDING,
-                    visibility: fs,
-                    ty: wgpu::BindingType::Texture {
-                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
-                        view_dimension: wgpu::TextureViewDimension::CubeArray,
-                        multisampled: false,
-                    },
-                    count: None,
-                },
-            ],
-        );
+                count: None,
+            },
+        ];
+        let frame_layout = bind_group_layout(&device, "spark frame", &frame_entries);
         // Group 1: stable object slots and the draw-order list mapping instance_index to a slot.
         let object_layout = bind_group_layout(
             &device,
@@ -365,6 +362,7 @@ impl Renderer {
             ssgi.view(),
             (transmission.view(), transmission.depth_view()),
             gi_probes.bindings(),
+            None,
         );
         let probe_frame_bind_group = frame_bind_group(
             &device,
@@ -387,6 +385,7 @@ impl Renderer {
             ssgi.view(),
             (transmission.view(), transmission.depth_view()),
             gi_probes.bindings(),
+            None,
         );
         let sky_pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("spark sky"),
@@ -560,6 +559,17 @@ impl Renderer {
             label: Some("spark mesh"),
             bind_group_layouts: &[Some(&frame_layout), Some(&object_layout), Some(&texture_layout), Some(&shader_layout)],
             immediate_size: 0,
+        });
+        let writes = adapter.get_downlevel_capabilities().flags.contains(wgpu::DownlevelFlags::FRAGMENT_WRITABLE_STORAGE);
+        let layers = (writes && crate::layers::supported(&granted_limits)).then(|| {
+            frame_entries.push(crate::layers::entry(false));
+            let frame = bind_group_layout(&device, "spark frame with layers", &frame_entries);
+            let mesh = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+                label: Some("spark layered mesh"),
+                bind_group_layouts: &[Some(&frame), Some(&object_layout), Some(&texture_layout), Some(&shader_layout)],
+                immediate_size: 0,
+            });
+            crate::layers::Layers::new(&device, frame, mesh, scene_format)
         });
         let post_pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("spark post"),
@@ -831,6 +841,8 @@ impl Renderer {
             texture_samplers,
             shader_layout,
             mesh_pipeline_layout,
+            layers,
+            layered_bind_group: None,
             post_layout,
             post_pipeline_layout,
             default_surface,

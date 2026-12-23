@@ -282,8 +282,23 @@ impl Renderer {
                 }
             }
         }
-        let transmission_on = !geometry && (glass || (taa && blended));
-        self.transmission.sync(&self.device, transmission_on, glass, water, internal, self.scene_format);
+        // Layers are stored before the depth test of the pipeline: they need the depth of the solid scene as an image.
+        let layered = !geometry
+            && blended
+            && rs.transparent_layers > 0
+            && self.layers.as_mut().is_some_and(|layers| {
+                if layers.reserve(&self.device, internal, rs.transparent_layers) {
+                    self.frame_group_epoch += 1;
+                }
+                true
+            });
+        if rs.transparent_layers == 0
+            && let Some(layers) = &mut self.layers
+        {
+            layers.release();
+        }
+        let transmission_on = !geometry && (glass || layered || (taa && blended));
+        self.transmission.sync(&self.device, transmission_on, glass, water || layered, internal, self.scene_format);
         let SelectedLights { mut lights, dropped: lights_dropped, shadows: shadow_requests, pictures } =
             collect_lights(scene, cam.position, &mats, &vis, &planes);
         let light_count = lights.len();
@@ -360,33 +375,40 @@ impl Renderer {
             (self.ssr.generation << 32) | (self.ssgi.generation & 0xffff_ffff),
             self.transmission.generation,
             self.frame_group_epoch,
+            layered,
         );
         if key != self.frame_group_key {
             let shadow_view = self.shadow.as_ref().map_or(&self.shadow_dummy.view, |m| &m.view);
             let sky_view = sky_cube.map_or(&self.sky_dummy.view, |c| &self.cubemaps[c].view);
             let light_shadow_view = self.lamp_shadows.view().unwrap_or(&self.light_shadow_dummy.view);
-            self.frame_bind_group = frame_bind_group(
-                &self.device,
-                &self.frame_layout,
-                &self.frame_buffer,
-                &self.lights_buffer,
-                &self.clusters_buffer,
-                shadow_view,
-                &self.shadow_sampler,
-                sky_view,
-                &self.sky_sampler,
-                light_shadow_view,
-                &self.ibl.diffuse.view,
-                &self.ibl.specular.view,
-                &self.ibl.lut,
-                self.ssr.views(),
-                &self.records_buffer,
-                &self.images.view,
-                (&self.probes.buffer, &self.probes.view),
-                self.ssgi.view(),
-                (self.transmission.view(), self.transmission.depth_view()),
-                self.gi_probes.bindings(),
-            );
+            let group = |layout: &wgpu::BindGroupLayout, layers: Option<&wgpu::Buffer>| {
+                frame_bind_group(
+                    &self.device,
+                    layout,
+                    &self.frame_buffer,
+                    &self.lights_buffer,
+                    &self.clusters_buffer,
+                    shadow_view,
+                    &self.shadow_sampler,
+                    sky_view,
+                    &self.sky_sampler,
+                    light_shadow_view,
+                    &self.ibl.diffuse.view,
+                    &self.ibl.specular.view,
+                    &self.ibl.lut,
+                    self.ssr.views(),
+                    &self.records_buffer,
+                    &self.images.view,
+                    (&self.probes.buffer, &self.probes.view),
+                    self.ssgi.view(),
+                    (self.transmission.view(), self.transmission.depth_view()),
+                    self.gi_probes.bindings(),
+                    layers,
+                )
+            };
+            let layered_group = self.layers.as_ref().filter(|_| layered).map(|l| group(&l.frame_layout, l.buffer()));
+            self.frame_bind_group = group(&self.frame_layout, None);
+            self.layered_bind_group = layered_group;
             // A capture has its own camera and light list, including lamps behind the main camera.
             self.probe_frame_bind_group = frame_bind_group(
                 &self.device,
@@ -409,6 +431,7 @@ impl Renderer {
                 self.ssgi.view(),
                 (self.transmission.view(), self.transmission.depth_view()),
                 self.gi_probes.bindings(),
+                None,
             );
             self.frame_group_key = key;
         }
@@ -709,6 +732,7 @@ impl Renderer {
                 // A game's shader may read the second set whatever the material says.
                 let wants_uv2 = shader != ShaderRef::Default || (!map_uvs.is_none() && map_uvs.table().uses_second());
                 let variant = variant
+                    | if layered && transparent { VARIANT_LAYERED } else { 0 }
                     | if map_uvs.is_none() { 0 } else { VARIANT_UV_MAPS }
                     | if wants_uv2 && gpu_mesh.uv2.is_some() { VARIANT_UV2 } else { 0 };
                 let normal_map =
@@ -1256,6 +1280,7 @@ impl Renderer {
             taa,
             occlusion: !geometry && self.occlusion_enabled(),
             transmission: transmission_on,
+            layers: layered,
         });
 
         // The 2D canvas vertices are uploaded once per frame here: the "scene" layer pass draws them inside the 3D
@@ -1284,7 +1309,17 @@ impl Renderer {
                 ),
                 ScenePassKind::SceneColor => self.encode_scene_color(encoder, world, ScenePhase::Opaque, transmission_on),
                 ScenePassKind::Transmission => self.encode_transmission(encoder, samples),
-                ScenePassKind::SceneTransparent => self.encode_scene_color(encoder, world, ScenePhase::Transparent, true),
+                ScenePassKind::SceneTransparent => {
+                    if layered && let Some(layers) = &self.layers {
+                        layers.clear(encoder, internal);
+                    }
+                    self.encode_scene_color(encoder, world, ScenePhase::Transparent, true);
+                }
+                ScenePassKind::Layers => {
+                    if let (Some(layers), Some(target)) = (&self.layers, &self.scene_target) {
+                        layers.compose(encoder, &target.color_view);
+                    }
+                }
                 ScenePassKind::DepthResolve => self.resolve_depth(encoder, world, samples),
                 ScenePassKind::OcclusionRecord => {
                     // Record this frame's depth for the next frame's phase 2. It goes after the resolve: with MSAA the
@@ -1389,7 +1424,8 @@ impl Renderer {
                 occlusion_query_set: None,
                 multiview_mask: None,
             });
-            pass.set_bind_group(0, &self.frame_bind_group, &[]);
+            let layered = self.layered_bind_group.as_ref().filter(|_| !opaque);
+            pass.set_bind_group(0, layered.unwrap_or(&self.frame_bind_group), &[]);
             if sky.is_some() && opaque {
                 pass.set_pipeline(&self.sky_pipelines[&samples]); // ensure_sky_pipeline() above
                 pass.draw(0..3, 0..1);
