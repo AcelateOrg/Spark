@@ -352,6 +352,8 @@ pub struct KiraBackend<H: DeviceHost = CpalHost> {
     clock: Option<ClockHandle>,
     /// When the sounds of the command at hand start.
     at: StartTime,
+    /// Sounds that a halt has paused, see [`AudioBackend::set_halted`].
+    halted: Vec<SoundId>,
 }
 
 impl KiraBackend<CpalHost> {
@@ -398,6 +400,7 @@ impl<H: DeviceHost> KiraBackend<H> {
             zone_reverb: ZoneReverb::default(),
             clock: None,
             at: StartTime::Immediate,
+            halted: Vec::new(),
         };
         backend.adopt(manager, false);
         backend
@@ -1061,6 +1064,29 @@ where
 
     fn device_epoch(&self) -> u64 {
         self.epoch
+    }
+
+    fn set_halted(&mut self, halted: bool) {
+        // Long enough not to click.
+        let fade = tween(0.02);
+        if halted {
+            for (id, (handle, _)) in &mut self.sounds {
+                // What the game itself has paused stays paused afterwards.
+                if matches!(handle.state(), PlaybackState::Playing | PlaybackState::Resuming | PlaybackState::WaitingToResume) {
+                    handle.pause(fade);
+                    self.halted.push(*id);
+                }
+            }
+        } else {
+            for id in self.halted.drain(..) {
+                if let Some((handle, _)) = self.sounds.get_mut(&id) {
+                    handle.resume(fade);
+                }
+            }
+        }
+        if let Some(clock) = &mut self.clock {
+            if halted { clock.pause() } else { clock.start() }
+        }
     }
 
     fn is_device_ready(&self) -> bool {

@@ -47,6 +47,11 @@ pub enum GameMessage {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         error: Option<String>,
     },
+    /// From the script debugger (protocol 6).
+    Debug {
+        #[serde(flatten)]
+        message: crate::debug::DebugMessage,
+    },
     /// Sent right before the game exits.
     Bye,
 }
@@ -95,6 +100,13 @@ pub enum EditorCommand {
     },
     /// Send the next frame that is drawn (protocol 5). Works while paused.
     Screenshot { request: u64 },
+    /// To the script debugger (protocol 6). Commands that ask for something are answered with the same `request`.
+    Debug {
+        #[serde(default)]
+        request: u64,
+        #[serde(flatten)]
+        command: crate::debug::DebugCommand,
+    },
     /// Close the game gracefully.
     Quit,
 }

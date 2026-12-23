@@ -25,12 +25,18 @@ pub enum Scope {
     Code,
     /// The focused file list of the Project panel.
     Files,
+    /// While a script is paused: these keys come before those of every other place.
+    Paused,
 }
 
 impl Scope {
     /// Two commands can be asked for the same key at the same moment.
     pub fn overlaps(self, other: Scope) -> bool {
-        use Scope::{Global, Scene, View};
+        use Scope::{Global, Paused, Scene, View};
+        if self == Paused || other == Paused {
+            // The keys of a paused script are taken first and only then.
+            return self == other;
+        }
         self == other || self == Global || other == Global || matches!((self, other), (Scene, View) | (View, Scene))
     }
 
@@ -41,6 +47,7 @@ impl Scope {
             Scope::View => t("keys.scope_view"),
             Scope::Code => t("keys.scope_code"),
             Scope::Files => t("keys.scope_files"),
+            Scope::Paused => t("debugger.scope"),
         }
     }
 }
@@ -205,6 +212,15 @@ commands! {
     Reload, "reload", Run, Global, "Ctrl+R";
     Check, "check", Run, Global, "F8";
 
+    ToggleBreakpoint, "toggle_breakpoint", Run, Code, "F9";
+    Debugger, "debugger", Run, Global, "Ctrl+Shift+D";
+    DebugPause, "debug_pause", Run, Global, "";
+    DebugContinue, "debug_continue", Run, Paused, "F5";
+    StepOver, "step_over", Run, Paused, "F10";
+    StepInto, "step_into", Run, Paused, "F11";
+    StepOut, "step_out", Run, Paused, "Shift+F11";
+    RunToCursor, "run_to_cursor", Run, Paused, "Ctrl+F10";
+
     FilesCopy, "files_copy", Files, Files, "Ctrl+C";
     FilesCut, "files_cut", Files, Files, "Ctrl+X";
     FilesPaste, "files_paste", Files, Files, "Ctrl+V";
@@ -362,7 +378,9 @@ pub fn defaults(cmd: Cmd, play: PlayKey) -> Vec<Binding> {
     if cmd == Cmd::Play {
         return vec![Binding::new(Modifiers::NONE, play.key())];
     }
-    cmd.spec().defaults.split_whitespace().filter_map(Binding::parse).collect()
+    let taken = Binding::new(Modifiers::NONE, play.key());
+    let free = |b: &Binding| *b != taken || cmd.spec().scope == Scope::Paused;
+    cmd.spec().defaults.split_whitespace().filter_map(Binding::parse).filter(free).collect()
 }
 
 /// What `cmd` is bound to under these settings.

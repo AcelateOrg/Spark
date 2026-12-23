@@ -98,6 +98,7 @@ impl Workspace {
         self.play_key = settings.play_key;
         self.poll(toasts);
         let mut actions = self.run_extensions(&ctx, toasts);
+        self.poll_debugger(&ctx, toasts);
         if !self.viewport.play_active() && self.before_play.is_some() {
             self.return_from_play();
         }
@@ -164,6 +165,7 @@ impl Workspace {
             }
         }
 
+        self.debugger.window(&ctx);
         crate::scene::set_finish_edit(&ctx, false);
         let rejected = actions.iter().any(|a| matches!(a, Action::Toast(true, _)));
         let mut result = self.dialogs(&ctx, settings, &mut actions);
@@ -629,6 +631,7 @@ impl Workspace {
                     (Tab::Console, t("tab.console"), ""),
                     (Tab::Problems, t("tab.problems"), ""),
                     (Tab::Debug, t("tab.debug"), ""),
+                    (Tab::Debugger, t("debugger.title"), ""),
                     (Tab::Profiler, t("tab.profiler"), ""),
                     (Tab::Timeline, t("tab.timeline"), ""),
                     (Tab::Scene, t("tab.scene"), ""),
@@ -636,6 +639,7 @@ impl Workspace {
                     let keys = match tab {
                         Tab::Assistant => Cmd::Assistant.keys(),
                         Tab::History => Cmd::History.keys(),
+                        Tab::Debugger => Cmd::Debugger.keys(),
                         _ => shortcut.to_owned(),
                     };
                     if item(ui, label, &keys, true) {
@@ -782,6 +786,7 @@ impl Workspace {
             problems: &mut self.problems,
             profiler: &mut self.profiler,
             game: &mut self.game,
+            debugger: &mut self.debugger,
             viewport: &mut self.viewport,
             assets: &mut self.assets,
             scene: &mut self.scene,

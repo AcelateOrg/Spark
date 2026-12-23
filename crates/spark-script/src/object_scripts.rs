@@ -656,7 +656,7 @@ fn call_cb(lua: &Lua, st: &SharedObjects, n: usize, cb: &str, f: Function, args:
     let start = Instant::now();
     deadline.set(start.checked_add(left));
     depth.set(depth.get() + 1);
-    let result = f.call::<()>(args);
+    let result = crate::debugger::call::<()>(lua, &f, args);
     depth.set(depth.get() - 1);
     let took = start.elapsed();
     let load = crate::LOAD_TIME.with(Cell::get);

@@ -22,6 +22,7 @@ use crate::theme::{self, icon};
 
 use super::{Action, Tab, game};
 
+mod script_debug;
 mod watch;
 
 /// The view the engine draws into (same as a window surface: sRGB).
@@ -76,8 +77,10 @@ struct Built(Session);
 
 // SAFETY: `ScriptGame` is not `Send` only because of the `Rc`s and the Luau state inside it. The build thread makes the
 // whole session, keeps no reference into it (no clone of any of those `Rc`s survives the build closure) and sends it
-// as one value; afterwards only the UI thread touches it. The thread-locals of the engine hold per-call counters
-// that are reset at the start of every call. `World` itself is `Send`.
+// as one value; afterwards only the UI thread touches it. While a script debugger is attached the session goes the same
+// way, as one value and with nothing left behind, to the thread that runs its frames and back (see `script_debug`): it is
+// never on two threads at once. The thread-locals of the engine hold per-call counters that are reset at the start of
+// every call. `World` itself is `Send`.
 #[allow(unsafe_code)] // the one place: see the SAFETY note above
 unsafe impl Send for Built {}
 
@@ -346,6 +349,17 @@ pub struct Viewport {
     shot_watch: Option<String>,
     /// A build that is still running (a newer one replaces it; the result of the older is thrown away).
     pending: Option<Pending>,
+    /// The way to the script debugger of the played game, from the start of its build.
+    script_link: Option<script_debug::Link>,
+    /// Number of the played game, for the debugger.
+    script_run: super::debugger::Run,
+    /// A game that starts now waits for the breakpoints.
+    pub(super) debug_wait: bool,
+    /// A debugger is attached: frames run on the worker.
+    pub(super) debug_attached: bool,
+    frames: Option<script_debug::Worker>,
+    /// The session is with the worker, whose script is paused or slow.
+    held: bool,
     mode: Mode,
     cam: FlyCam,
     grab: Grab,
@@ -384,6 +398,12 @@ impl Viewport {
             play_tree: PlayTree::default(),
             shot_watch: None,
             pending: None,
+            script_link: None,
+            script_run: super::debugger::Run { id: 0, waits: false },
+            debug_wait: false,
+            debug_attached: false,
+            frames: None,
+            held: false,
             mode: Mode::Edit,
             cam: FlyCam::default(),
             grab: Grab::None,
@@ -613,7 +633,7 @@ impl Viewport {
 
     /// Engine messages (script `print`, errors) for the console.
     pub fn take_log(&mut self, clock: &Instant) -> Vec<LogLine> {
-        if self.session.is_none() {
+        if self.session.is_none() && !self.held && self.script_link.is_none() {
             return Vec::new();
         }
         crate::logcap::take()
@@ -707,6 +727,7 @@ impl Viewport {
         let play = mode != Mode::Edit;
         // Disconnect the superseded worker even if spawning its replacement fails.
         self.pending = None;
+        self.drop_held();
         self.inspecting = false;
         self.stale = false;
         crate::logcap::capture(true);
@@ -714,8 +735,14 @@ impl Viewport {
         let (tx, rx) = std::sync::mpsc::channel();
         // The frozen preview never runs frames, so only a played game pays for timing.
         let profile = play && self.profiling;
+        let debug_host = play.then(|| {
+            let (link, host) = script_debug::connect();
+            self.script_link = Some(link);
+            self.script_run = super::debugger::Run { id: self.script_run.id + 2, waits: self.debug_wait };
+            (host, self.debug_wait)
+        });
         let spawned = std::thread::Builder::new().name("spark-viewport-build".into()).spawn(move || {
-            let built = match run_guarded(move || build_session(entry, play, mute, size, profile)) {
+            let built = match run_guarded(move || build_session(entry, play, mute, size, profile, debug_host)) {
                 Ok(result) => result.map(Built).map_err(BuildError::Manifest),
                 Err(message) => Err(BuildError::Panic(message)),
             };
@@ -808,12 +835,26 @@ impl Viewport {
     }
 
     fn advance(&mut self, dt: f32) {
+        if self.held {
+            return;
+        }
         let Some(s) = &mut self.session else { return };
         if let Some(t) = &self.target {
             s.world.canvas.set_output_size(t.size.0, t.size.1);
         }
         s.world.debug.record_frame(dt);
-        match run_guarded(|| run_frame(&mut s.game, &mut s.world, dt)) {
+        if self.debug_attached && self.start_held(dt) {
+            self.finish_held();
+            return;
+        }
+        let Some(s) = &mut self.session else { return };
+        let result = run_guarded(|| run_frame(&mut s.game, &mut s.world, dt));
+        self.after_frame(result);
+    }
+
+    fn after_frame(&mut self, result: Result<(), String>) {
+        let Some(s) = &self.session else { return };
+        match result {
             Ok(()) => {
                 if self.play_tree.level != s.world.level().generation {
                     self.play_tree = PlayTree { level: s.world.level().generation, ..Default::default() };
@@ -832,8 +873,101 @@ impl Viewport {
         }
     }
 
+    // ---------------------------------------------------------------- script debugger
+
+    /// Hands the session to the worker for one frame. `false` = there is no worker.
+    fn start_held(&mut self, dt: f32) -> bool {
+        if self.frames.is_none() {
+            match script_debug::Worker::start() {
+                Ok(worker) => self.frames = Some(worker),
+                Err(e) => {
+                    log::error!("cannot debug this game: {e}");
+                    return false;
+                }
+            }
+        }
+        let (Some(worker), Some(session)) = (&self.frames, self.session.take()) else { return false };
+        match worker.run(Built(session), dt) {
+            Ok(()) => self.held = true,
+            Err(Built(session)) => {
+                self.session = Some(session);
+                self.frames = None;
+            }
+        }
+        self.held
+    }
+
+    /// Takes the session back when its frame is over. `false` = the script is paused or still runs.
+    fn finish_held(&mut self) -> bool {
+        let Some(worker) = self.frames.as_ref().filter(|_| self.held) else { return true };
+        match worker.wait(self.script_link.as_ref()) {
+            script_debug::Frame::Held => return false,
+            script_debug::Frame::Done((Built(session), result)) => {
+                self.held = false;
+                self.session = Some(session);
+                self.after_frame(result);
+            }
+            script_debug::Frame::Lost => {
+                self.drop_held();
+                self.on_panic("frame", "the thread of the game is gone".into());
+            }
+        }
+        true
+    }
+
+    /// Forgets a session that is with the worker: its script runs on without a debugger and is dropped there.
+    fn drop_held(&mut self) {
+        self.script_link = None;
+        self.debug_attached = false;
+        self.frames = None;
+        self.held = false;
+    }
+
+    pub(super) fn debug_run(&self) -> Option<super::debugger::Run> {
+        self.script_link.as_ref().filter(|_| self.play_active()).map(|_| self.script_run)
+    }
+
+    pub(super) fn debug_send(&mut self, request: u64, command: spark_devtools::debug::DebugCommand) {
+        if let Some(link) = &self.script_link {
+            link.send(request, command);
+        }
+    }
+
+    pub(super) fn debug_messages(&mut self) -> Vec<spark_devtools::debug::DebugMessage> {
+        self.script_link.as_ref().map(script_debug::Link::messages).unwrap_or_default()
+    }
+
+    /// Once per frame of the editor, also while this panel is hidden. `drive`: a step or "pause" is under way, so the
+    /// game has to go on although the user looks at its code.
+    pub(super) fn debug_tick(&mut self, visible: bool, drive: bool) {
+        if self.held {
+            if self.finish_held() {
+                // The pause is no time of the game.
+                self.reset_timing();
+            }
+        } else if let Some(session) = &mut self.session
+            && self.debug_attached
+        {
+            session.game.pump_debugger();
+        }
+        if visible || !self.debug_attached {
+            return;
+        }
+        self.poll_build();
+        if drive && !self.held && self.mode == Mode::Play {
+            self.advance(EDIT_DT);
+        }
+    }
+
+    /// Back to the game after a pause: the keyboard is the game's again.
+    pub(super) fn focus_game(&mut self) {
+        self.focus_next = self.mode == Mode::Play || self.is_starting_play();
+        self.reset_timing();
+    }
+
     fn discard_session(&mut self) {
         self.pending = None;
+        self.drop_held();
         self.shot_watch = None;
         self.inspecting = false;
         self.captured = None;
@@ -1008,7 +1142,8 @@ impl Viewport {
             self.release_focus(&ctx);
             return;
         }
-        if !self.ensure_gpu(size) {
+        // A paused game cannot draw into a new target.
+        if !(self.held && self.target.is_some()) && !self.ensure_gpu(size) {
             self.renderer_unavailable(&ctx);
             // A refused device (`SPK-1501`) builds no renderer, so the overlay never draws: show the message here.
             if let Some(e) = &self.gpu_error {
@@ -1019,6 +1154,21 @@ impl Viewport {
         self.poll_build();
         if self.pending.is_some() {
             ctx.request_repaint_after(Duration::from_millis(30));
+        }
+        if self.held {
+            // The game is in the middle of a frame: its last picture stays.
+            self.release_focus(&ctx);
+            self.paint_frame(ui, rect);
+            let painter = ui.painter_at(rect.expand(2.0));
+            painter.rect_stroke(rect, 0.0, egui::Stroke::new(1.5, theme::WARN), egui::StrokeKind::Outside);
+            if self.script_link.as_ref().is_some_and(script_debug::Link::paused) {
+                let text = painter.layout_no_wrap(t("debugger.game_paused").into(), egui::FontId::proportional(13.0), theme::TEXT);
+                let place = Rect::from_min_size(rect.min + egui::vec2(8.0, 8.0), text.size() + egui::vec2(16.0, 8.0));
+                painter.rect_filled(place, theme::RADIUS, theme::PANEL);
+                painter.galley(place.min + egui::vec2(8.0, 4.0), text, theme::TEXT);
+            }
+            ctx.request_repaint_after(Duration::from_millis(30));
+            return;
         }
         if self.is_starting_play() {
             // A restart keeps only the old picture. Its game must not consume F5 / Ctrl+F5 or
@@ -1585,7 +1735,14 @@ fn apply_profiling(profile: &mut FrameProfile, on: bool) {
 }
 
 /// The game of a build (runs on the build thread). `profile`: the Profiler panel is open and this is a played game.
-fn build_session(entry: PathBuf, play: bool, mute: bool, size: Option<(u32, u32)>, profile: bool) -> Result<Session, String> {
+fn build_session(
+    entry: PathBuf,
+    play: bool,
+    mute: bool,
+    size: Option<(u32, u32)>,
+    profile: bool,
+    debug_host: Option<(script_debug::Host, bool)>,
+) -> Result<Session, String> {
     let manifest = Manifest::load(entry.parent().unwrap_or_else(|| Path::new(".")))?;
     // The watchdog turns `while true do end` into a script error instead of a build that never ends.
     let mut game = ScriptGame::new(entry)
@@ -1594,6 +1751,9 @@ fn build_session(entry: PathBuf, play: bool, mute: bool, size: Option<(u32, u32)
         .asset_memory_limit(manifest.asset_memory_limit_bytes())
         .timeout(Some(SCRIPT_TIMEOUT));
     game = if play { game.application_services(false, manifest.http_hosts) } else { game.offline_services(manifest.http_hosts) };
+    if let Some((host, wait)) = debug_host {
+        game.set_debug_host(std::rc::Rc::new(host), wait);
+    }
     let mut world = World::new();
     engine::physics::install(&mut world);
     engine::audio::install(&mut world);

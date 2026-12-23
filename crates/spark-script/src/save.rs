@@ -580,7 +580,8 @@ fn migrate(lua: &Lua, target: u64, steps: &Table) -> LuaResult<u64> {
         for (k, j) in &data {
             table.raw_set(k.as_str(), to_lua(lua, j)?)?;
         }
-        let out: Value = f.call(table.clone()).map_err(|e| rt(format!("save.migrate: step to version {v} failed: {e}")))?;
+        let out: Value =
+            crate::debugger::call(lua, &f, table.clone()).map_err(|e| rt(format!("save.migrate: step to version {v} failed: {e}")))?;
         let result = match out {
             Value::Nil => Value::Table(table),
             Value::Table(t) => Value::Table(t),

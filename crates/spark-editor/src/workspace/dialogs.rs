@@ -479,6 +479,7 @@ impl Workspace {
     /// Open tabs, the scene and what is remembered about files follow a file or folder that moved.
     pub(super) fn relocated(&mut self, from: &Path, to: &Path) {
         self.docs.rename(from, to);
+        self.debugger.renamed(&self.project.root, from, to);
         self.assets.rename(from, to);
         if let Some(doc) = &mut self.scene {
             let new = moved(doc.path(), from, to);

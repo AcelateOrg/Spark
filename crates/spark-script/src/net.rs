@@ -610,7 +610,7 @@ pub(crate) fn dispatch(lua: &Lua) -> LuaResult<()> {
             }
             Event::Join(peer) => {
                 if let Some(f) = handlers.raw_get::<Option<Function>>("join")? {
-                    f.call::<()>(peer).map_err(|e| e.context("in net.on(\"join\")"))?;
+                    crate::debugger::call::<()>(lua, &f, peer).map_err(|e| e.context("in net.on(\"join\")"))?;
                 }
             }
             Event::Migrate(player) => {
@@ -630,7 +630,7 @@ pub(crate) fn dispatch(lua: &Lua) -> LuaResult<()> {
                 crate::voice::gone(lua, player)?;
                 crate::voice::gone(lua, spark_net::HOST)?;
                 if let Some(f) = handlers.raw_get::<Option<Function>>("migrate")? {
-                    f.call::<()>(player).map_err(|e| e.context("in net.on(\"migrate\")"))?;
+                    crate::debugger::call::<()>(lua, &f, player).map_err(|e| e.context("in net.on(\"migrate\")"))?;
                 }
             }
             Event::Leave(peer, reason) => {
@@ -651,12 +651,12 @@ pub(crate) fn dispatch(lua: &Lua) -> LuaResult<()> {
                 crate::convert::try_mut(&*state(lua)?, "net")?.failures.remove(&peer);
                 crate::voice::gone(lua, peer)?;
                 if let Some(f) = handlers.raw_get::<Option<Function>>("leave")? {
-                    f.call::<()>((peer, reason)).map_err(|e| e.context("in net.on(\"leave\")"))?;
+                    crate::debugger::call::<()>(lua, &f, (peer, reason)).map_err(|e| e.context("in net.on(\"leave\")"))?;
                 }
             }
             Event::Message { from, name, data, .. } => match handlers.raw_get::<Option<Function>>(name.as_str())? {
                 Some(f) => {
-                    let result = crate::save::json_to_lua(lua, &data).and_then(|value| f.call::<()>((from, value)));
+                    let result = crate::save::json_to_lua(lua, &data).and_then(|value| crate::debugger::call::<()>(lua, &f, (from, value)));
                     from_player(lua, from, &name, result)?;
                 }
                 None => {
@@ -698,7 +698,7 @@ fn owner_moves(lua: &Lua, from: u32, bytes: &[u8], epoch: u64) -> LuaResult<()> 
         let ok = match &m.validate {
             // A broken validate refuses (and is reported), it never lets a move through.
             // Like obj.rotation: Euler angles in radians.
-            Some(f) => match f.call::<Value>((from, vv(m.pos), vv(euler(m.rot)))) {
+            Some(f) => match crate::debugger::call::<Value>(lua, f, (from, vv(m.pos), vv(euler(m.rot)))) {
                 Ok(v) => !matches!(v, Value::Boolean(false) | Value::Nil),
                 Err(e) => {
                     log::error!("net.replicate validate: {e}");

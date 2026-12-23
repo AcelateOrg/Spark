@@ -59,6 +59,21 @@ struct Shot {
     state: String,
     frame: u32,
     requested: bool,
+    /// `SPARK_EDITOR_SHOT_POINTER=x,y[,left|right]`: where the mouse rests, and a click made there early on.
+    pointer: Option<(egui::Pos2, Option<egui::PointerButton>)>,
+    /// When everything was ready for the picture.
+    ready: Option<std::time::Instant>,
+}
+
+fn shot_pointer(text: &str) -> Option<(egui::Pos2, Option<egui::PointerButton>)> {
+    let mut parts = text.split(',').map(str::trim);
+    let at = egui::pos2(parts.next()?.parse().ok()?, parts.next()?.parse().ok()?);
+    let button = match parts.next() {
+        Some("left") => Some(egui::PointerButton::Primary),
+        Some("right") => Some(egui::PointerButton::Secondary),
+        _ => None,
+    };
+    Some((at, button))
 }
 
 impl EditorApp {
@@ -103,6 +118,8 @@ impl EditorApp {
                 state: std::env::var("SPARK_EDITOR_SHOT_STATE").unwrap_or_default(),
                 frame: 0,
                 requested: false,
+                pointer: std::env::var("SPARK_EDITOR_SHOT_POINTER").ok().and_then(|text| shot_pointer(&text)),
+                ready: None,
             }),
         };
         if let Some(path) = target {
@@ -216,7 +233,12 @@ impl EditorApp {
         // Wait for the requested content, not a placeholder or the first isolated timing sample.
         let waiting = matches!(&self.screen, Screen::Workspace(ws) if ws.shot_waiting(shot.frame < 600)) && shot.frame < 60 * 600;
         if waiting {
+            shot.ready = None;
             ctx.request_repaint_after(std::time::Duration::from_millis(50));
+            return;
+        }
+        // Tooltips need a moment under a resting mouse.
+        if shot.ready.get_or_insert_with(std::time::Instant::now).elapsed().as_secs_f32() < 1. && shot.pointer.is_some() {
             return;
         }
         let image = ctx.input(|i| {
@@ -335,7 +357,7 @@ impl eframe::App for EditorApp {
     fn raw_input_hook(&mut self, _ctx: &egui::Context, input: &mut egui::RawInput) {
         // The desktop pointer may be over any dock when an automated capture starts. Do not let
         // an unrelated hover tooltip cover the scene, or move the user's actual pointer.
-        if self.shot.is_some() {
+        if let Some(shot) = &self.shot {
             input.events.retain(|event| {
                 !matches!(
                     event,
@@ -346,6 +368,17 @@ impl eframe::App for EditorApp {
                         | egui::Event::Touch { .. }
                 )
             });
+            if let Some((pos, button)) = shot.pointer
+                && shot.frame >= 10
+            {
+                input.events.push(egui::Event::PointerMoved(pos));
+                if let Some(button) = button
+                    && matches!(shot.frame, 20 | 21)
+                {
+                    let modifiers = egui::Modifiers::NONE;
+                    input.events.push(egui::Event::PointerButton { pos, button, pressed: shot.frame == 20, modifiers });
+                }
+            }
         }
     }
 

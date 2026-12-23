@@ -630,6 +630,8 @@ pub trait AudioBackend: Send {
     fn device_epoch(&self) -> u64 {
         0
     }
+    /// Every sound stands still, and goes on from there later: the script debugger holds the game.
+    fn set_halted(&mut self, _halted: bool) {}
     /// Whether the backend can play right now: `false` while its output device is gone. A playlist is not advanced
     /// while audio is silent, so losing a device and reopening one does not skip a track.
     fn is_device_ready(&self) -> bool {
@@ -1597,6 +1599,13 @@ impl Audio {
         let volume = if muted { 0. } else { self.master_volume() };
         if let Some(b) = self.backend.as_mut() {
             b.apply(vec![AudioCommand::MasterVolume { volume }]);
+        }
+    }
+
+    /// Freezes the output in the middle of a frame, without a trace in the game's own mixer and transport.
+    pub fn set_halted(&mut self, halted: bool) {
+        if let Some(b) = self.backend.as_mut() {
+            b.set_halted(halted);
         }
     }
 

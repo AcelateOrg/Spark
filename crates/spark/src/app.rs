@@ -8,7 +8,8 @@ use spark_render::Renderer;
 use spark_window::winit;
 
 use crate::bench::Bench;
-use crate::devtools::Devtools;
+use crate::debug_host::time_paused;
+use crate::devtools::{self, Devtools};
 use crate::input_script::{apply_input, parse_input_script};
 use winit::application::ApplicationHandler;
 use winit::event::{DeviceEvent, DeviceId, WindowEvent};
@@ -48,6 +49,7 @@ Spark Engine flags:
   --windowed            start in a window even if the game asks for fullscreen
   --serve               dedicated server: no window, GPU or sound, real time until quit(); with --port N, --public
   --devtools ADDR       live link to Spark Editor (stats, scene, pause / step / reload); set by the editor
+  --debug               with --devtools: wait for a debugger before the scripts are loaded; set by the editor and `spark debug`
   --licenses            print the third-party license notices and exit
   --help                this text
 In a window: F1 toggles the debug overlay, F11 or Alt+Enter toggles fullscreen, F12 saves a screenshot to ./screenshots/
@@ -94,8 +96,10 @@ pub struct RunArgs {
     pub no_splash: bool,
     pub fullscreen: bool,
     pub windowed: bool,
-    /// Spark Editor address (`--devtools 127.0.0.1:PORT`), windowed runs only.
+    /// Spark Editor address (`--devtools 127.0.0.1:PORT`).
     pub devtools: Option<String>,
+    /// `--debug`: the scripts wait for the debugger at the other end of `devtools`.
+    pub debug: bool,
     pub help: bool,
     /// --licenses: print the third-party notices and exit.
     pub licenses: bool,
@@ -211,6 +215,7 @@ impl RunArgs {
                     check_loopback_addr(&v)?;
                     out.devtools = Some(v);
                 }
+                spark_devtools::DEBUG_FLAG => out.debug = true,
                 "--serve" => out.serve = true,
                 "--port" => out.port = Some(value("--port")?.parse().map_err(|_| "--port: expected 0 to 65535".to_string())?),
                 "--public" => out.public = true,
@@ -266,6 +271,7 @@ const FLAGS: &[&str] = &[
     "--fullscreen",
     "--windowed",
     "--devtools",
+    spark_devtools::DEBUG_FLAG,
     "--licenses",
     "--help",
 ];
@@ -929,9 +935,17 @@ impl Watchdog {
         let Some(limit) = timeout.filter(|l| l.is_finite() && *l > 0.0) else { return Self(None) };
         let (tx, rx) = std::sync::mpsc::channel::<()>();
         // A little later than the limit: a run that is only slow ends with the normal message between frames.
-        let wait = std::time::Duration::from_secs_f32(limit + 2.0);
+        let mut wait = std::time::Duration::from_secs_f32(limit + 2.0);
         let spawned = std::thread::Builder::new().name("spark timeout".into()).spawn(move || {
-            if rx.recv_timeout(wait) == Err(std::sync::mpsc::RecvTimeoutError::Timeout) {
+            let mut paused = Duration::ZERO;
+            while rx.recv_timeout(wait) == Err(std::sync::mpsc::RecvTimeoutError::Timeout) {
+                // Time in the debugger does not count.
+                let now = time_paused();
+                if now > paused {
+                    wait = now - paused;
+                    paused = now;
+                    continue;
+                }
                 eprintln!("error: --timeout: the run took longer than {limit} s and is stuck inside one frame (or start()); stopped");
                 std::process::exit(124);
             }
@@ -975,6 +989,7 @@ fn run_server<G: Game>(args: &RunArgs, game: G) -> Result<(), String> {
     let mut game = Some(game);
     let game_mut = game.as_mut().expect("the game is alive until shutdown");
     log::info!("Spark {VERSION} server (no window, no GPU)");
+    let mut devtools = windowless_devtools(args, game_mut, "no GPU");
     game_mut.start(&mut world);
     let step = Duration::from_secs_f32(world.time.fixed_dt);
     let mut next = Instant::now();
@@ -986,7 +1001,7 @@ fn run_server<G: Game>(args: &RunArgs, game: G) -> Result<(), String> {
             break;
         }
         if let Some(limit) = args.timeout
-            && started.elapsed().as_secs_f32() > limit
+            && started.elapsed().saturating_sub(time_paused()).as_secs_f32() > limit
         {
             reason = EndReason::Timeout;
             break;
@@ -1001,8 +1016,13 @@ fn run_server<G: Game>(args: &RunArgs, game: G) -> Result<(), String> {
         let now = Instant::now();
         let real = (now - last).as_secs_f32();
         last = now;
+        if !windowless_frame(devtools.as_mut(), game_mut, &mut world) {
+            continue;
+        }
         replay_input(&mut world);
+        let before = time_paused();
         run_frame(game_mut, &mut world, real);
+        last += time_paused() - before;
         next += step;
         let now = Instant::now();
         if next > now {
@@ -1013,9 +1033,29 @@ fn run_server<G: Game>(args: &RunArgs, game: G) -> Result<(), String> {
     }
     let frames = world.time.frame;
     let mut renderer = None;
-    let result = shutdown(game, &mut world, &mut renderer, args, None, &reason, false);
+    let result = shutdown(game, &mut world, &mut renderer, args, devtools.as_mut(), &reason, false);
     log::info!("server stopped after {frames} frames");
     result
+}
+
+/// The link of a run without a window: to a debugger, or to the editor for its commands and numbers.
+fn windowless_devtools<G: Game>(args: &RunArgs, game: &mut G, gpu: &str) -> Option<Devtools> {
+    let mut devtools = Devtools::connect(args.devtools.as_deref()?, gpu)?;
+    devtools.attach_debugger(game, None, args.debug);
+    Some(devtools)
+}
+
+/// Exchanges messages before a frame. `false` = the game is paused: no frame now.
+fn windowless_frame<G: Game>(devtools: Option<&mut Devtools>, game: &mut G, world: &mut World) -> bool {
+    let Some(devtools) = devtools else { return true };
+    devtools.end_frame(world, spark_render::FrameStats::default(), game.error());
+    devtools.refuse_screenshots(world.time.frame, "the game runs without a window");
+    let run = devtools.begin_frame(world);
+    if !run {
+        devtools::pump_debugger(game);
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    run
 }
 
 /// The game's `start()` and then `--restore PATH`: the saved state replaces the world before any frame runs, so
@@ -1055,6 +1095,7 @@ fn run_headless<G: Game>(app: App, game: G) -> Result<(), String> {
     let limit = app.args.frames.unwrap_or(1);
     let mut splash = (limit > 0 && app.args.splash && !app.args.no_splash).then(Splash::new);
     let mut reason = EndReason::Frames;
+    let mut devtools = windowless_devtools(&app.args, game_mut, &renderer.as_ref().expect("renderer").info().to_string());
     if splash.is_none()
         && let Err(e) = start_game(game_mut, &mut world, &app.args)
     {
@@ -1071,7 +1112,7 @@ fn run_headless<G: Game>(app: App, game: G) -> Result<(), String> {
     // A snapshot that could not be restored ends the run before a frame.
     while world.time.frame < limit && matches!(reason, EndReason::Frames) {
         if let Some(limit) = app.args.timeout
-            && started.elapsed().as_secs_f32() > limit
+            && started.elapsed().saturating_sub(time_paused()).as_secs_f32() > limit
         {
             reason = EndReason::Timeout;
             break;
@@ -1092,6 +1133,10 @@ fn run_headless<G: Game>(app: App, game: G) -> Result<(), String> {
             // A restored frame may already meet the --frames limit.
             continue;
         }
+        if !windowless_frame(devtools.as_mut(), game_mut, &mut world) {
+            last = Instant::now();
+            continue;
+        }
         replay_input(&mut world);
         if let Some(e) = game_mut.error() {
             reason = EndReason::Error(format!("script error: {e}"));
@@ -1101,7 +1146,9 @@ fn run_headless<G: Game>(app: App, game: G) -> Result<(), String> {
         let real = frame_start.duration_since(last).as_secs_f32();
         last = frame_start;
         // One simulated step per frame, deterministic, while `time.unscaled_*` keeps the wall clock.
+        let before = time_paused();
         let fixed_dt = headless_step(game_mut, &mut world, real);
+        last += time_paused() - before;
         if let Some(view) = app.args.debug_view {
             world.render.debug_view = view;
         }
@@ -1188,7 +1235,7 @@ fn run_headless<G: Game>(app: App, game: G) -> Result<(), String> {
     }
     let frames = world.time.frame;
     let objects = world.scene.len();
-    let cleanup = shutdown(game, &mut world, &mut renderer, &app.args, None, &reason, true);
+    let cleanup = shutdown(game, &mut world, &mut renderer, &app.args, devtools.as_mut(), &reason, true);
     if let Some(json) = bench_output {
         println!("{json}");
     }
@@ -1246,6 +1293,7 @@ fn run_windowed<G: Game>(app: App, game: G) -> Result<(), String> {
         shutdown: Shutdown::default(),
         result: Ok(()),
         launched: now,
+        time_paused: Duration::ZERO,
     };
     runner.gamepads.init(&mut runner.world.input);
     let loop_result = event_loop.run_app(&mut runner).map_err(|e| format!("window event loop failed: {e}"));
@@ -1332,6 +1380,8 @@ struct Runner<G: Game> {
     shutdown: Shutdown,
     result: Result<(), String>,
     launched: Instant,
+    /// Time in the debugger that the clocks here have been corrected for.
+    time_paused: Duration,
 }
 
 /// Suspend controls, not simulation: music, timers and networking keep ticking. On
@@ -1366,6 +1416,23 @@ fn recover_gpu(mut recover: impl FnMut() -> Result<(), String>, mut wait: impl F
 }
 
 impl<G: Game> Runner<G> {
+    /// After a call into the game: the time a debugger held it has not passed for the game, and the mouse was let go.
+    fn forget_debugger_pause(&mut self) {
+        let total = time_paused();
+        let lost = total.saturating_sub(self.time_paused);
+        if lost.is_zero() {
+            return;
+        }
+        self.time_paused = total;
+        self.last += lost;
+        self.launched += lost;
+        self.fps_timer += lost;
+        self.cursor_locked = false;
+        self.cursor_visible = true;
+        self.applied_title = None;
+        self.apply_cursor_lock();
+    }
+
     fn window_minimized(&self) -> bool {
         self.minimized || self.window.as_ref().is_some_and(|window| window.is_minimized() == Some(true))
     }
@@ -1380,6 +1447,9 @@ impl<G: Game> Runner<G> {
     fn begin_window_frame(&mut self, minimized: bool) -> bool {
         // A debugger Step can run logic while paused. It must not replay controls.
         let run = self.splash.is_some() || self.devtools.as_mut().is_none_or(|d| d.begin_frame(&mut self.world));
+        if !run && let Some(game) = self.game.as_mut() {
+            devtools::pump_debugger(game);
+        }
         self.sync_window_input(minimized);
         // Keep consuming hotplug events even in the background.
         self.gamepads.poll(&mut self.world.input);
@@ -1416,6 +1486,7 @@ impl<G: Game> Runner<G> {
                 if let Some(game) = self.game.as_mut() {
                     game.start(&mut self.world);
                 }
+                self.forget_debugger_pause();
                 self.last = Instant::now();
             }
             self.check_end(event_loop);
@@ -1426,6 +1497,7 @@ impl<G: Game> Runner<G> {
             run_frame(game, &mut self.world, real);
             // Minimized logic counts for `--frames` (it really ran) but is never a drawn frame.
             self.frames.logic();
+            self.forget_debugger_pause();
         }
         let error = self.game.as_ref().and_then(|g| g.error()).map(|e| e.to_string());
         // The editor still hears from a minimized game.
@@ -1552,6 +1624,7 @@ impl<G: Game> Runner<G> {
                 if let Some(game) = self.game.as_mut() {
                     game.start(&mut self.world);
                 }
+                self.forget_debugger_pause();
                 self.last = Instant::now();
                 return;
             }
@@ -1570,6 +1643,7 @@ impl<G: Game> Runner<G> {
                 run_frame(game, &mut self.world, real);
                 self.frames.logic();
                 ran_logic = true;
+                self.forget_debugger_pause();
             }
             if let Some(text) = self.world.ui.take_clipboard_write()
                 && let Some(clipboard) = &mut self.clipboard
@@ -1769,10 +1843,14 @@ impl<G: Game> ApplicationHandler<accesskit_winit::Event> for Runner<G> {
                 let gpu = self.renderer.as_ref().map(|r| r.info().to_string()).unwrap_or_default();
                 self.devtools = Devtools::connect(addr, &gpu);
             }
+            if let (Some(d), Some(game)) = (&mut self.devtools, self.game.as_mut()) {
+                d.attach_debugger(game, Some(window.clone()), self.app.args.debug);
+            }
             if self.splash.is_none()
                 && let Some(game) = self.game.as_mut()
             {
                 game.start(&mut self.world);
+                self.forget_debugger_pause();
             }
         }
         self.last = Instant::now();

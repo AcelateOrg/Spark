@@ -21,6 +21,10 @@ spark-net.workspace = true
 toml = { version = "1", default-features = false, features = ["std", "serde", "parse"] }
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+# The script debugger: hooks of the VM, messages, and the field names of the engine's types.
+spark-luau-debug.workspace = true
+spark-devtools.workspace = true
+spark-api.workspace = true
 spark-discord = { workspace = true, optional = true }
 ureq = { version = "=3.6.0", default-features = false, features = ["rustls-no-provider", "rustls-webpki-roots"] }
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }

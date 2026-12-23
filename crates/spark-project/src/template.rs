@@ -64,6 +64,7 @@ pub const DOCS: &[(&str, &str)] = &[
     ("docs/spark.d.luau", include_str!("../../../docs/spark.d.luau")),
     ("docs/editor.d.luau", include_str!("../../../docs/editor.d.luau")),
     ("docs/API_REFERENCE.md", include_str!("../../../docs/API_REFERENCE.md")),
+    ("docs/DEBUGGING.md", include_str!("../../../docs/DEBUGGING.md")),
     ("docs/MCP.md", include_str!("../../../docs/MCP.md")),
     ("docs/PITFALLS.md", include_str!("../../../docs/PITFALLS.md")),
     ("docs/api/getting-started.md", include_str!("../../../docs/api/getting-started.md")),

@@ -102,6 +102,25 @@ impl Ink<'_> {
                 self.fill(&[(2, 3), (13, 10), (2, 17)]);
                 self.bar(15, 3, 18, 17);
             }
+            BREAKPOINT => {
+                self.ring(10, 10, 7.0);
+                self.dot(10, 10, 3.5);
+            }
+            STEP_OVER => {
+                self.line(&[(2, 11), (4, 6), (8, 3), (12, 3), (16, 7)]);
+                self.line(&[(17, 2), (17, 8), (11, 8)]);
+                self.dot(10, 15, 2.5);
+            }
+            STEP_INTO => {
+                self.line(&[(10, 2), (10, 11)]);
+                self.line(&[(5, 7), (10, 12), (15, 7)]);
+                self.dot(10, 17, 2.5);
+            }
+            STEP_OUT => {
+                self.line(&[(10, 12), (10, 3)]);
+                self.line(&[(5, 7), (10, 2), (15, 7)]);
+                self.dot(10, 17, 2.5);
+            }
             FIRST_FRAME => {
                 self.frame(2, 3, 18, 17);
                 self.bar(5, 6, 7, 14);

@@ -8,6 +8,7 @@ and types, and the [recipes](GAME_RECIPES.md) for complete examples.
 
 - [Contracts](CONTRACTS.md) for the units, axes, field names and error rules every system obeys.
 - [Pitfalls](PITFALLS.md) for the mistakes that compile, look right and fail later, with the fix for each.
+- [Debugging](DEBUGGING.md) for breakpoints, stepping and values, in Spark Editor and through `spark debug` in other editors.
 - [MCP server](MCP.md) for driving the edit, check and diagnose loop from an AI client.
 - [Scene and prefab format](SCENE_FORMAT.md) for authoring or migrating scene files.
 - [Shaders](SPARK_SHADERS.md) for custom WGSL surface and post shaders.

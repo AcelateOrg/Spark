@@ -319,7 +319,7 @@ fn may_hear(lua: &Lua, from: u32, to: u32, now: f64) -> LuaResult<bool> {
         }
         lua.registry_value::<Function>(key)?
     };
-    let yes = match route.call::<Value>((from, to)) {
+    let yes = match crate::debugger::call::<Value>(lua, &route, (from, to)) {
         Ok(v) => !matches!(v, Value::Nil | Value::Boolean(false)),
         Err(e) => {
             log::error!("voice.route: {e}");

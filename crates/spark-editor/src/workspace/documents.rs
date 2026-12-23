@@ -22,6 +22,7 @@ use engine::file_tx::{self, Revision};
 use spark_project::import_profile::{self, ImportProfile};
 
 use super::ImportPin;
+use super::debugger::{ScriptDebugger, expression_at, paint_mark};
 use super::file_view::{FileView, view_of};
 use super::tilemap::{TileEditor, is_map};
 use crate::drafts::{Drafts, SceneDraft, SceneDraftKind};
@@ -489,7 +490,14 @@ pub enum EditorEvent {
 }
 
 /// The code editor for one document.
-pub fn editor_ui(ui: &mut egui::Ui, doc: &mut Document, root: &Path, drafts: &Drafts, font_size: f32) -> EditorEvent {
+pub fn editor_ui(
+    ui: &mut egui::Ui,
+    doc: &mut Document,
+    root: &Path,
+    drafts: &Drafts,
+    debug: &mut ScriptDebugger,
+    font_size: f32,
+) -> EditorEvent {
     if doc.conflict {
         egui::Frame::new().fill(theme::WARN.gamma_multiply(0.13)).inner_margin(egui::Margin::symmetric(10, 6)).show(ui, |ui| {
             ui.horizontal_wrapped(|ui| {
@@ -541,11 +549,19 @@ pub fn editor_ui(ui: &mut egui::Ui, doc: &mut Document, root: &Path, drafts: &Dr
     }
     doc.json_history.enter_text(ui.ctx(), id, &doc.text);
 
+    // Only scripts of the game can have breakpoints.
+    let script = ScriptDebugger::file_of(root, &doc.path);
+    let stops = script.as_ref().map(|file| debug.line_in(file)).unwrap_or_default();
+    if !stops.is_empty() {
+        debug.strip(ui);
+    }
+    let strip = if script.is_some() { 14.0 } else { 0.0 };
+
     let font = FontId::monospace(font_size);
     let (row_height, char_width) = ui.fonts_mut(|f| (f.row_height(&font), f.glyph_width(&font, '0')));
     let lines = doc.text.split('\n').count();
     let digits = lines.to_string().len().max(3);
-    let gutter_width = char_width * digits as f32 + 22.0;
+    let gutter_width = char_width * digits as f32 + 22.0 + strip;
     let mut scroll = egui::ScrollArea::both().id_salt(("code-scroll", &doc.path)).auto_shrink([false, false]);
     let line = doc.goto.take();
     let target = doc.navigation.selection.take().or_else(|| line.map(|n| navigation::line_start(&doc.text, n)));
@@ -580,6 +596,7 @@ pub fn editor_ui(ui: &mut egui::Ui, doc: &mut Document, root: &Path, drafts: &Dr
             ui.vertical(|ui| {
                 scroll.show(ui, |ui| {
                     let active = ui.painter().add(egui::Shape::Noop);
+                    let held: Vec<_> = stops.iter().map(|&(line, top)| (line, top, ui.painter().add(egui::Shape::Noop))).collect();
                     let mut layouter = |ui: &egui::Ui, buf: &dyn TextBuffer, _wrap: f32| {
                         let src = buf.as_str();
                         let previous = highlight.as_ref().map(|(_, galley)| galley);
@@ -652,15 +669,27 @@ pub fn editor_ui(ui: &mut egui::Ui, doc: &mut Document, root: &Path, drafts: &Dr
                         let pos = output.galley.layout_from_cursor(at);
                         if output.galley.rows.get(pos.row).is_some_and(|r| r.rect().contains(point.to_pos2()))
                             && let Some(word) = navigation.index.word_at(text, pos.row, pos.column.0)
-                            && let Some((_, entry)) = navigation.index.api().get(word)
                         {
-                            output.response.response.clone().on_hover_ui(|ui| {
+                            // The value of a name while the script is paused, and what the name is in the API.
+                            let name = text.split('\n').nth(pos.row).and_then(|line| expression_at(line, pos.column.0));
+                            let name = name.filter(|_| debug.paused());
+                            let value = name.as_ref().and_then(|name| debug.hover(name)).and_then(Result::ok);
+                            let entry = navigation.index.api().get(word).map(|(_, entry)| entry);
+                            let shown = value.is_some() || entry.is_some();
+                            let tip = |ui: &mut egui::Ui| {
                                 ui.set_max_width((ui.ctx().content_rect().width() - 44.0).clamp(120.0, 430.0));
+                                if let (Some(name), Some(value)) = (&name, &value) {
+                                    debug.hover_ui(ui, name, value);
+                                }
+                                let Some(entry) = entry else { return };
                                 ui.add(egui::Label::new(RichText::new(&entry.signature).monospace().size(13.0)).wrap());
                                 if !entry.doc.is_empty() {
                                     ui.add(egui::Label::new(RichText::new(&entry.doc).color(theme::TEXT_DIM).size(12.0)).wrap());
                                 }
-                            });
+                            };
+                            if shown {
+                                output.response.response.clone().on_hover_ui(tip);
+                            }
                         }
                     }
                     if output.response.changed()
@@ -705,6 +734,25 @@ pub fn editor_ui(ui: &mut egui::Ui, doc: &mut Document, root: &Path, drafts: &Dr
                             let full = egui::Rect::from_x_y_ranges(clip.x_range(), row_rect.y_range());
                             ui.painter().set(active, egui::Shape::rect_filled(full, 0.0, theme::PANEL));
                         }
+                        let mark = script.as_ref().and_then(|file| debug.mark(file, n as u32));
+                        let spot = egui::pos2(gutter.left() + 9.0, row_rect.center().y);
+                        let pointed = gutter_click.hover_pos().is_some_and(|p| row_rect.contains(p));
+                        if let Some((mark, hint)) = &mark {
+                            paint_mark(&numbers, spot, *mark);
+                            if pointed {
+                                gutter_click.clone().on_hover_text(hint);
+                            }
+                        } else if script.is_some() && pointed {
+                            // Where a click puts a breakpoint.
+                            numbers.circle_filled(spot, 5.0, theme::ERROR.gamma_multiply(0.35));
+                        }
+                        if let Some((_, top, shape)) = held.iter().find(|(line, ..)| *line == n as u32) {
+                            let ink = if *top { theme::WARN } else { theme::INFO };
+                            let full = egui::Rect::from_x_y_ranges(clip.x_range(), row_rect.y_range());
+                            ui.painter().set(*shape, egui::Shape::rect_filled(full, 0.0, ink.gamma_multiply(0.22)));
+                            let arrow = [(-4.0, -5.0), (5.0, 0.0), (-4.0, 5.0)].map(|(x, y)| spot + egui::vec2(x, y)).to_vec();
+                            numbers.add(egui::Shape::convex_polygon(arrow, ink, (1.0, theme::BG)));
+                        }
                         // Follow shaped glyph positions so tabs and horizontal scrolling stay aligned.
                         let mut spaces = 0;
                         for glyph in row.glyphs.iter().take_while(|g| g.chr == ' ' || g.chr == '\t') {
@@ -718,7 +766,7 @@ pub fn editor_ui(ui: &mut egui::Ui, doc: &mut Document, root: &Path, drafts: &Dr
                         }
                         let issue = navigation.markers.binary_search_by_key(&(n as u32), |(line, _)| *line).ok();
                         if let Some(index) = issue {
-                            numbers.circle_filled(egui::pos2(gutter.left() + 6.0, row_rect.center().y), 3.0, theme::ERROR);
+                            numbers.circle_filled(egui::pos2(gutter.left() + strip + 6.0, row_rect.center().y), 3.0, theme::ERROR);
                             let message = &navigation.markers[index].1;
                             if gutter_click.hover_pos().is_some_and(|p| row_rect.contains(p)) {
                                 gutter_click.clone().on_hover_text(message);
@@ -750,8 +798,16 @@ pub fn editor_ui(ui: &mut egui::Ui, doc: &mut Document, root: &Path, drafts: &Dr
                             font.clone(),
                             color,
                         );
-                        if gutter_click.clicked() && gutter_click.interact_pointer_pos().is_some_and(|p| row_rect.contains(p)) {
-                            clicked = Some(n as u32);
+                        if let Some(p) = gutter_click.interact_pointer_pos().filter(|p| row_rect.contains(*p)) {
+                            if gutter_click.clicked() {
+                                // The number selects the line, the strip beside it holds the breakpoints.
+                                match script.as_ref().filter(|_| p.x < gutter.left() + strip + 4.0) {
+                                    Some(file) => debug.toggle(file, n as u32),
+                                    None => clicked = Some(n as u32),
+                                }
+                            } else if gutter_click.secondary_clicked() {
+                                ui.data_mut(|d| d.insert_temp(id.with("gutter-line"), n as u32));
+                            }
                         }
                     }
                     if output.response.has_focus() && ui.input(|i| i.modifiers.command && !i.modifiers.shift && i.key_pressed(egui::Key::S))
@@ -760,6 +816,12 @@ pub fn editor_ui(ui: &mut egui::Ui, doc: &mut Document, root: &Path, drafts: &Dr
                     }
                 });
             });
+            if let Some(file) = &script {
+                gutter_click.context_menu(|ui| {
+                    let line = ui.data(|d| d.get_temp(id.with("gutter-line"))).unwrap_or(1);
+                    debug.line_menu(ui, file, line);
+                });
+            }
             if let Some(n) = clicked {
                 navigation.selection = Some(navigation::line_start(text, n));
                 ui.ctx().request_repaint();

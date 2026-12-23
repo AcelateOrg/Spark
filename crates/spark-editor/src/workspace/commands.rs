@@ -34,6 +34,9 @@ impl Workspace {
             return;
         }
         let mut found = Vec::new();
+        if self.debugger.paused() {
+            found.extend(ui.input_mut(|i| keys::take(i, Scope::Paused, typing, |_| true)));
+        }
         let document = self.context_doc();
         let map = self.visible_map().filter(|path| self.docs.get(path).is_some_and(|d| d.is_visual()));
         if document.is_some() && map.is_none() {
@@ -153,6 +156,13 @@ impl Workspace {
             C::Pause | C::Step => need(controls, t("why.not_running")),
             C::Restart => need(!matches!(state, GameState::Stopped | GameState::Stopping), t("why.not_running")),
             C::Reload => need(self.game.is_connected() && self.game.state() != GameState::Stopping, t("why.not_connected")),
+            C::ToggleBreakpoint => need(self.debug_line().is_some(), t("debugger.no_script")),
+            C::DebugContinue | C::StepOver | C::StepInto | C::StepOut => need(self.debugger.paused(), t("debugger.not_paused")),
+            C::RunToCursor => {
+                need(self.debugger.paused(), t("debugger.not_paused"))?;
+                need(self.debug_line().is_some(), t("debugger.no_script"))
+            }
+            C::DebugPause => need(self.debugger.running() && !self.debugger.paused(), t("why.not_running")),
             C::FirstFrame => need(state == GameState::Stopped, t("why.running")),
             C::Check => need(!self.game.is_checking(), t("game.checking")),
             C::ReopenTab => need(!self.closed_tabs.is_empty(), t("why.no_closed_tab")),
@@ -232,6 +242,11 @@ impl Workspace {
             C::FirstFrame => Action::FirstFrame,
             C::Reload => Action::Reload,
             C::Check => Action::Check,
+            C::Debugger => Action::ShowTab(Tab::Debugger),
+            C::ToggleBreakpoint | C::RunToCursor | C::DebugContinue | C::DebugPause | C::StepOver | C::StepInto | C::StepOut => {
+                self.debug_command(cmd);
+                return None;
+            }
             C::FilesCopy
             | C::FilesCut
             | C::FilesPaste

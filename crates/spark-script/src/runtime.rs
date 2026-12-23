@@ -182,6 +182,27 @@ pub(crate) fn spawn_task(lua: &Lua, f: Function, args: MultiValue) -> LuaResult<
     Ok(LuaTask { id, status })
 }
 
+/// Tasks that wait for something, with the coroutines that hold their stacks.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn waiting_tasks(lua: &Lua) -> Vec<(u64, Thread)> {
+    let Ok(rtc) = runtime(lua) else { return Vec::new() };
+    let Ok(r) = rtc.try_borrow() else { return Vec::new() };
+    let mut list: Vec<_> =
+        r.tasks.iter().filter(|(_, t)| t.status.get() == TaskStatus::Waiting).map(|(id, t)| (*id, t.thread.clone())).collect();
+    list.sort_by_key(|(id, _)| *id);
+    list
+}
+
+/// `task 3`, or `coroutine` for one that the script made itself.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn task_name(lua: &Lua, thread: &Thread) -> String {
+    let id = runtime(lua).ok().and_then(|rtc| {
+        let r = rtc.try_borrow().ok()?;
+        r.tasks.iter().find(|(_, t)| t.thread.to_pointer() == thread.to_pointer()).map(|(id, _)| *id)
+    });
+    id.map_or_else(|| "coroutine".to_string(), |id| format!("task {id}"))
+}
+
 /// Stops a task: its pending wait is dropped, it never resumes.
 pub(crate) fn cancel_task(lua: &Lua, id: u64) -> LuaResult<bool> {
     let rtc = runtime(lua)?;
@@ -233,6 +254,7 @@ fn resume_task(lua: &Lua, id: u64, args: MultiValue) -> LuaResult<()> {
     };
     match thread.resume::<MultiValue>(args) {
         Err(e) => {
+            crate::debugger::task_failed(lua, &thread, &e);
             finish_task(lua, id, TaskStatus::Failed)?;
             Err(e.context("in task"))
         }
@@ -375,7 +397,7 @@ pub(crate) fn run_timers(lua: &Lua) -> LuaResult<()> {
                     crate::convert::try_mut(&rtc, "runtime")?.sched.cancel(fired.id);
                     continue;
                 }
-                f.call::<()>(fired.count).map_err(|e| e.context("in timer callback (after/every)"))?;
+                crate::debugger::call::<()>(lua, &f, fired.count).map_err(|e| e.context("in timer callback (after/every)"))?;
             }
             Job::Resume { task, token, kind } => {
                 if !token_ok(lua, task, token)? {
@@ -392,7 +414,7 @@ pub(crate) fn run_timers(lua: &Lua) -> LuaResult<()> {
                 if !token_ok(lua, task, token)? {
                     continue;
                 }
-                let done = pred.call::<Value>(()).map_err(|e| e.context("in wait_until condition"))?;
+                let done = crate::debugger::call::<Value>(lua, &pred, ()).map_err(|e| e.context("in wait_until condition"))?;
                 if !matches!(done, Value::Nil | Value::Boolean(false)) {
                     resume_task(lua, task, MultiValue::from_vec(vec![Value::Boolean(true)]))?;
                 } else {
@@ -443,8 +465,8 @@ pub(crate) fn emit_while(lua: &Lua, name: &str, args: MultiValue, valid: impl Fn
                         crate::convert::try_mut(&rtc, "runtime")?.bus.off(id);
                         continue;
                     }
-                    let v =
-                        f.call::<Value>(args.clone()).map_err(|e| e.context(format!("in handler of event '{}'", display_name(name))))?;
+                    let v = crate::debugger::call::<Value>(lua, &f, args.clone())
+                        .map_err(|e| e.context(format!("in handler of event '{}'", display_name(name))))?;
                     if v == Value::Boolean(true) {
                         return Ok(true);
                     }

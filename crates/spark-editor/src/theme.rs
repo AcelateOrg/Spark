@@ -75,6 +75,10 @@ pub mod icon {
     pub const PAUSE: &str = p::PAUSE;
     pub const STEP: &str = p::SKIP_FORWARD;
     pub const FIRST_FRAME: &str = p::FILM_STRIP;
+    pub const BREAKPOINT: &str = p::RECORD;
+    pub const STEP_OVER: &str = p::ARROW_ARC_RIGHT;
+    pub const STEP_INTO: &str = p::ARROW_LINE_DOWN;
+    pub const STEP_OUT: &str = p::ARROW_LINE_UP;
     pub const RELOAD: &str = p::ARROWS_CLOCKWISE;
     pub const RESTART: &str = p::ARROW_COUNTER_CLOCKWISE;
     pub const CHECK: &str = p::CHECK_CIRCLE;

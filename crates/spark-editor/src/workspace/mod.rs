@@ -10,6 +10,8 @@ mod assistant;
 mod chrome;
 mod commands;
 mod console;
+mod debugger;
+mod debugging;
 mod dialogs;
 mod documents;
 mod drawer;
@@ -259,6 +261,8 @@ pub enum Tab {
     Console,
     Problems,
     Debug,
+    /// The script debugger: call stack, values, watches and breakpoints.
+    Debugger,
     /// Per-phase CPU time of the in-editor game (the same frame report `spark profile` exports).
     Profiler,
     /// The `sequence` of an object: keys, clips, sounds, events and cameras over time.
@@ -386,6 +390,9 @@ pub struct Workspace {
     console: Console,
     problems: Problems,
     profiler: ProfilerPanel,
+    debugger: debugger::ScriptDebugger,
+    /// Continuing goes back to the Game tab that was visible before the pause.
+    debug_return: bool,
     game: GameSession,
     viewport: Viewport,
     assets: AssetPreviews,
@@ -542,6 +549,9 @@ impl Workspace {
             local,
             extensions,
             extensions_asked: false,
+            debugger: debugger::ScriptDebugger::new(&local.state.debugger),
+            debug_return: false,
+            local,
             marks_due: false,
             clipboard: None,
             clipboard_text: None,
@@ -754,6 +764,9 @@ impl Workspace {
             step if step.starts_with("extensions") || step.starts_with("panel:") || step.starts_with("command:") => {
                 self.extension_step(step);
             }
+            "debugger" => self.show_tab(Tab::Debugger),
+            // `debug:break:<file>:<line>` and others, see `ScriptDebugger::prepare_shot`.
+            step if step.starts_with("debug:") => self.debugger.prepare_shot(&step["debug:".len()..]),
             "problems" => self.show_tab(Tab::Problems),
             "console" => self.show_tab(Tab::Console),
             "check" if !self.has_unsaved() => {
@@ -888,8 +901,9 @@ impl Workspace {
                 && self.viewport.play_active()
                 && !self.viewport.is_paused()
                 && (!self.viewport.has_fps_sample() || (tab_visible(&self.dock, &Tab::Profiler) && self.profiler.warming_up())))
-            || (self.game.is_running() && self.game.fps().is_none())
+            || (self.game.is_running() && self.game.fps().is_none() && !self.debugger.paused())
             || self.game.is_checking()
+            || self.debugger.shot_waiting()
             || matches!(&self.dialog, Some(Dialog::ExportPlan(preview)) if preview.loading())
             || self.active_doc.as_deref().is_some_and(|path| {
                 tab_visible(&self.dock, &Tab::Doc(path.to_owned())) && self.docs.get(path).is_some_and(documents::Document::tiles_loading)

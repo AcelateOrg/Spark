@@ -157,6 +157,7 @@ pub fn rank(entries: &[Entry], query: &str) -> Vec<usize> {
                 Action::ShowTab(super::Tab::Profiler) => "profiler профайлер",
                 Action::ShowTab(super::Tab::Timeline) => "timeline sequence cutscene таймлайн катсцена анимация",
                 Action::ShowTab(super::Tab::Debug) => "debug отладка",
+                Action::ShowTab(super::Tab::Debugger) => "debugger breakpoints отладчик точки останова",
                 Action::Build => "build export сборка",
                 Action::AddComponent => "add component добавить компонент",
                 _ => "",

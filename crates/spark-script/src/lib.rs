@@ -27,6 +27,8 @@ mod console;
 mod convert;
 mod data;
 mod debug_api;
+#[cfg_attr(target_arch = "wasm32", path = "debugger_web.rs")]
+mod debugger;
 mod decal;
 mod destruction;
 mod discord;
@@ -91,6 +93,8 @@ use mlua::{ErrorContext, Function, Lua, MultiValue, Value};
 use spark_core::clock::{Instant, SystemTime};
 use spark_core::{Game, World};
 
+#[cfg(not(target_arch = "wasm32"))]
+pub use debugger::DebugHost;
 pub use names::{classify, clean_error, hint};
 // The name tables themselves (typo detection, `spark schema`): one source, not a copy in every tool.
 #[doc(hidden)]
@@ -216,6 +220,8 @@ pub struct ScriptGame {
     log_dir: Option<PathBuf>,
     /// Scripts attached to objects (see `object_scripts.rs`); replaced on every (re)load.
     objects: object_scripts::SharedObjects,
+    /// Breakpoints and stepping, when somebody may want them (see [`ScriptGame::set_debug_host`]).
+    debugger: Option<Rc<debugger::Debugger>>,
 }
 
 /// The seed as Luau's `math.randomseed` takes it (a 32-bit integer): `low ^ high` of the 64 bits.
@@ -275,6 +281,27 @@ impl ScriptGame {
             seed: None,
             log_dir: None,
             objects: Rc::new(RefCell::new(object_scripts::ObjectScripts::new(Rc::default(), Duration::from_secs(5), false))),
+            debugger: None,
+        }
+    }
+
+    /// Lets a script debugger take part: `host` leads to its client. Call it before [`Game::start`]. With `wait` the scripts
+    /// are not loaded before the client attached, so that its breakpoints also stop the code that runs while loading.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn set_debug_host(&mut self, host: Rc<dyn DebugHost>, wait: bool) {
+        self.debugger = Some(debugger::Debugger::new(host, self.deadline.clone(), wait));
+    }
+
+    /// Whether a client of the debugger is attached now.
+    pub fn debugged(&self) -> bool {
+        self.debugger.as_ref().is_some_and(|d| d.attached())
+    }
+
+    /// Handles the messages of the debugger's client between two frames. While the game runs this happens by itself; a
+    /// host that runs no frames (a paused preview, a script with an error) calls it to notice a client.
+    pub fn pump_debugger(&mut self) {
+        if let Some(d) = &self.debugger {
+            d.pump(self.lua.as_ref());
         }
     }
 
@@ -476,7 +503,9 @@ impl ScriptGame {
         };
         LOAD_TIME.with(|c| c.set(std::time::Duration::ZERO));
         object_scripts::begin_stage(&self.objects);
+        let debugged = debugger::enter(&lua, self.debugger.as_ref());
         let result = f(&lua);
+        drop(debugged);
         drop(guard);
         if let Err(e) = result {
             self.fail(e.to_string());
@@ -487,6 +516,9 @@ impl ScriptGame {
         // Instances hold Lua tables and functions: release them before the state goes away.
         if let Ok(mut objs) = self.objects.try_borrow_mut() {
             objs.clear();
+        }
+        if let Some(d) = &self.debugger {
+            d.forget();
         }
         if let Some(old) = self.lua.take() {
             if let Err(e) = save::flush(&old) {
@@ -513,6 +545,10 @@ impl ScriptGame {
             self.memory_checkpoint = Some(self.lua.as_ref().and_then(save::take_memory).unwrap_or_default());
         }
         self.drop_lua();
+        if let Some(d) = &self.debugger {
+            d.wait_for_client();
+            d.pump(None);
+        }
         self.error = None;
         self.error_view = None;
         self.module_error = None;
@@ -538,7 +574,8 @@ impl ScriptGame {
         }
         let deadline = self.deadline.clone();
         let limit = self.timeout;
-        lua.set_interrupt(move |_| {
+        lua.set_interrupt(move |lua| {
+            debugger::poll(lua);
             if deadline.get().is_some_and(|d| Instant::now() > d + LOAD_TIME.with(|c| c.get())) {
                 // The deadline stays set: a `pcall` around the loop cannot swallow the error, every
                 // later check fails too until the callback returns (`run` then clears it).
@@ -578,6 +615,7 @@ impl ScriptGame {
                 log::error!("{e}");
             }
         }
+        let debugger = self.debugger.clone();
         self.run(world, |lua| {
             api::install(lua)?;
             loading::install(lua)?;
@@ -592,12 +630,15 @@ impl ScriptGame {
             }
             // Reading a global nobody defined is a typo: fail with a suggestion instead of "attempt to index nil".
             names::strict_globals(lua)?;
+            debugger::install(lua, debugger.as_ref())?;
             // Spark's libraries (and Luau's own: math, string, ...) become read-only; the script gets a
             // private, writable globals table that falls back to them (docs/dev/adr/0002-luau-hardening.md).
             sandbox(lua)?;
             let known: std::collections::HashSet<String> =
                 lua.globals().pairs::<String, Value>().filter_map(|p| p.ok().map(|(k, _)| k)).collect();
-            chunk(lua, source.as_str()).set_name(format!("@{name}")).exec()?;
+            let main = chunk(lua, source.as_str()).set_name(format!("@{name}")).into_function()?;
+            debugger::loaded(lua, &name, &main);
+            debugger::call::<()>(lua, &main, ())?;
             if matches!(lua.globals().raw_get::<Value>("draw")?, Value::Function(_)) {
                 return Err(mlua::Error::runtime(
                     "'draw' is Spark's 2D drawing library (draw.rect, draw.text, ...). \
@@ -643,6 +684,7 @@ impl ScriptGame {
         let mut status = None;
         self.run(world, |lua| {
             let f = chunk(lua, source.as_str()).set_name(format!("@{name}")).into_function()?;
+            debugger::loaded(lua, &name, &f);
             status = Some(runtime::spawn_task(lua, f, MultiValue::new()).map_err(|e| e.context("in test"))?.status);
             Ok(())
         });
@@ -857,7 +899,7 @@ fn sandbox(lua: &Lua) -> mlua::Result<()> {
         .collect();
     let stat: std::collections::HashSet<String> =
         lua.globals().pairs::<String, Value>().filter_map(Result::ok).map(|(k, _)| k).filter(|k| !dynamic.contains(k)).collect();
-    lua.set_compiler(mlua::chunk::Compiler::new().set_mutable_globals(dynamic));
+    lua.set_compiler(debugger::compiler(lua, mlua::chunk::Compiler::new().set_mutable_globals(dynamic)));
     lua.set_app_data(ChunkNames { stat });
     lua.sandbox(true)?;
     let user = lua.globals();
@@ -926,7 +968,7 @@ fn header_len(source: &str) -> usize {
 
 fn call_global(lua: &Lua, name: &str, dt: f32) -> mlua::Result<()> {
     if let Some(f) = lua.globals().raw_get::<Option<Function>>(name)? {
-        f.call::<()>(dt)?;
+        debugger::call::<()>(lua, &f, dt)?;
     }
     Ok(())
 }
@@ -1059,7 +1101,7 @@ impl Game for ScriptGame {
         }
         self.run(world, |lua| {
             if let Some(f) = lua.globals().raw_get::<Option<Function>>("render")? {
-                f.call::<()>(()).map_err(|e| e.context("in render()"))?;
+                debugger::call::<()>(lua, &f, ()).map_err(|e| e.context("in render()"))?;
             }
             console::draw(lua)?;
             save::flush_frame(lua);
@@ -1079,6 +1121,10 @@ impl Game for ScriptGame {
         if failed > 0 {
             error_screen::draw_object_banner(world, failed);
         }
+    }
+
+    fn as_any_mut(&mut self) -> Option<&mut dyn std::any::Any> {
+        Some(self)
     }
 
     fn error(&self) -> Option<&str> {
