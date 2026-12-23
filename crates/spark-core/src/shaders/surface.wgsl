@@ -1650,9 +1650,9 @@ fn spark_vs(v: VertexInput, @builtin(vertex_index) spark_vertex: u32, @builtin(i
     return spark_vs_body(v, spark_ii, spark_vertex);
 }
 
-fn spark_vs_body(v: VertexInput, spark_ii: u32, vertex: u32) -> Fragment {
+fn spark_vs_body(v: VertexInput, spark_ii: u32, spark_vertex: u32) -> Fragment {
     let word = spark_load_object(spark_ii, frame.camera_pos.xyz, true);
-    let bent = spark_bend(v.position, v.normal, v.tangent.xyz, vertex);
+    let bent = spark_bend(v.position, v.normal, v.tangent.xyz, spark_vertex);
     var posed = v;
     posed.position = bent.position;
     posed.normal = bent.normal;

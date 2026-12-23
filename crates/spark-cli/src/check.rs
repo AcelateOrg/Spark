@@ -557,7 +557,7 @@ fn check_recording(
         report.phase = Phase::Frames;
     }
     report.objects = world.scene.len();
-    for key in game.missing_translations() {
+    for key in world.locale.missing() {
         report.notes.push(format!("missing translation: {key}"));
     }
     if let Some(e) = game.error() {

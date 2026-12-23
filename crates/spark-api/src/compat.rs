@@ -93,7 +93,7 @@ fn index<'a>(api: &'a Api, src: &str) -> Result<BTreeMap<String, Decl<'a>>, Stri
         let name = format!("type {}", a.name);
         if private.contains(a.name.as_str()) {
             put(name, Decl::Private(&a.def))?;
-        } else if let Some(fields) = a.fields() {
+        } else if let Some(fields) = a.fields().filter(|_| is_record(&a.def)) {
             put(name.clone(), Decl::Record)?;
             for f in fields {
                 put(format!("{name}.{}", f.name), Decl::Key(&f.ty))?;
@@ -103,6 +103,20 @@ fn index<'a>(api: &'a Api, src: &str) -> Result<BTreeMap<String, Decl<'a>>, Stri
         }
     }
     Ok(out)
+}
+
+/// One table type, not a union of several: those repeat the names of their keys.
+fn is_record(def: &str) -> bool {
+    let mut depth = 0;
+    let def = def.trim();
+    def.char_indices().all(|(i, c)| {
+        match c {
+            '{' => depth += 1,
+            '}' => depth -= 1,
+            _ => {}
+        }
+        depth > 0 || i + c.len_utf8() == def.len()
+    })
 }
 
 enum Verdict {

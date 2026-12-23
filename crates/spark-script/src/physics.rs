@@ -21,6 +21,7 @@ pub(crate) const BODY_KEYS: &[&str] = &[
     "size",
     "radius",
     "height",
+    "pieces",
     "colliders",
     "mass",
     "friction",
@@ -38,12 +39,11 @@ pub(crate) const BODY_KEYS: &[&str] = &[
     "one_way",
     "climbable",
     "zone",
-    "pieces",
     "velocity",
     "angular_velocity",
 ];
 /// Keys of one entry in `colliders`; the same list `ColliderPart` declares.
-pub(crate) const PART_KEYS: &[&str] = &["shape", "size", "radius", "height", "position", "rotation"];
+pub(crate) const PART_KEYS: &[&str] = &["shape", "size", "radius", "height", "pieces", "position", "rotation"];
 /// Keys of a shape table (`{ shape = "capsule", radius = ... }`), inside a part or a query.
 pub(crate) const SHAPE_KEYS: &[&str] = &["shape", "size", "radius", "height"];
 

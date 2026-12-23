@@ -469,11 +469,6 @@ impl ScriptGame {
         self
     }
 
-    /// Missing translations observed in this run, as `language/key` pairs.
-    pub fn missing_translations(&self) -> Vec<String> {
-        self.lua.as_ref().map(locale::missing_keys).unwrap_or_default()
-    }
-
     /// Last script error, if the script is paused because of one.
     pub fn error(&self) -> Option<&str> {
         self.error.as_deref()

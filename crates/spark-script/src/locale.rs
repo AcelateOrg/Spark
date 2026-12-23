@@ -14,10 +14,6 @@ use serde_json::Value as Json;
 
 use crate::convert::*;
 
-pub(crate) fn missing_keys(lua: &Lua) -> Vec<String> {
-    with(lua, |w| Ok(w.locale.missing())).unwrap_or_default()
-}
-
 struct LocaleRef;
 
 impl UserData for LocaleRef {

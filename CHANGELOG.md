@@ -6,6 +6,127 @@ To move a game to a newer version, back it up, run `spark docs .` and `spark che
 they report, then raise `spark = "..."` in `game.toml`. Moving from an early preview? See the
 [migration notes](docs/migration/LUAU_PREVIEW_MIGRATION.md).
 
+## 1.0.2 - unreleased
+
+### Added
+
+**Rendering**
+
+- Baked light: `spark bake-light` computes bounced light for everything that stands still, `graphics.lightmap` shows it
+  and `light.baked` marks the lamps that go into it.
+- `graphics.clouds`: clouds with volume that move with the wind and throw shadows on the ground and into the haze.
+- Upscaling: temporal upscaling was rewritten, `graphics.upscale = "fsr"` is a cheaper spatial one, and
+  `graphics.sharpness` and `graphics.dynamic_resolution` go with both.
+- `graphics.transparent_layers` draws see-through surfaces in the right order for every pixel.
+- Mirrors: walls, polished floors and water that show the scene exactly (`Material:with_mirror`).
+- Iridescent materials for bubbles, petrol and tempered steel, also from glTF.
+- Material graphs: `*.graph.toml` files become surface shaders, and shader parameters can have defaults.
+- Compute shaders with `GpuBuffer` and `Texture.compute`.
+- HDR output on displays that have it: `graphics.hdr` and `screen.headroom`.
+- Color grading with LUTs, lens flares, object outlines, local fog (`fog_zones`), zones with their own look
+  (`post_zones`), IES profiles for lamps, more lamps with shadows and extra cameras (`cameras`).
+- `graphics.quality` sets a whole level of quality at once, `graphics.texture_budget` streams textures within a budget.
+- 2D particles can run on the graphics card (`particles2d.emit({ gpu = true })`). 3D particles have curves, gradients,
+  forces, collisions, child effects, lights, ribbons and models.
+
+**Worlds**
+
+- Terrain in tiles with painting, plants and grass (`foliage`), distant objects as pictures, and thousands of copies of
+  a mesh (`instances`).
+- The origin of the world can follow the player (`world.auto_shift`), so far places stay precise.
+- Levels from solids: the `solid` component and `Solid` make walls, rooms, stairs and arches, saved in the
+  scene.
+- Levels from 3D pieces on a grid: the `blocks` component and `Blocks`.
+- Isometric, staggered and hexagonal tile maps, animated tiles, cell queries and paths.
+- Navigation is built in tiles and can have several named surfaces.
+
+**Physics**
+
+- Soft bodies (`soft_body`, `soft.attach`), conveyor belts, one-way platforms, force zones, surfaces with their own
+  friction, joints that break and six-axis joints.
+- Characters climb ladders and swim. Vehicles can be tanks, motorcycles, boats and aircraft.
+- Destruction follows the shape, textures and materials of the mesh.
+
+**Characters and animation**
+
+- Clothes made for the same skeleton can be worn over a character (`cloth.wear`), and crowds of thousands of animated
+  people are drawn at once (`crowd.create`).
+- Nested states, blend trees, inertial transitions, spring bones, bone constraints, and IK for long chains and along
+  splines.
+- The `sequence` component moves properties, plays clips and sounds, sends events and switches cameras.
+- State trees for game AI, and lip sync with `obj:lips` and `obj:mouth`.
+
+**Sound**
+
+- Named sounds with variants and limits (`sounds.toml`, `sound.define`), the `sound` component, voice limits with
+  priorities, and falloff curves.
+- `sound.music` changes music in layers on the beat, the bar or the end. Buses can duck and have new effects.
+- Made sounds (`sound.render`, `sound.synth`), the microphone, voice chat, and sound that bends around walls.
+
+**Interface and input**
+
+- `*.ui.toml` interfaces with live reload, interfaces on objects of the world, drag and drop, tooltips and transitions.
+- Rounded corners, gradients, shadows, background blur, nine-slice frames, outlines of text and color emoji.
+- Subtitles from `.srt` and `.vtt`, sound captions and voice-over per language.
+- Action sets, chords, holds, taps and combos, rumble and the motion sensors of gamepads (`input.motion`).
+- More windows (`window:open`), a list of monitors, borderless windows, cursors, `window.vsync` and `window.max_fps`.
+
+**Scripts and tools**
+
+- Data tables, `Curve`, `Gradient`, `Noise`, `Quat`, HTTP, WebSocket and a console for the player.
+- A script debugger in the editor: breakpoints, steps, call stack, values and watches. `spark debug` serves other code
+  editors.
+- Native modules in C, C++ and Rust: `native.load` and `spark native`.
+- Mods as folders and `.sparkmod` files (`mods`, `spark pack`), with a switch in the project options.
+- Achievements and leaderboards, with a server for them (`spark scores`).
+- Recording video with sound: `recording.start` and `--record`.
+- `spark build --sign` and `--notarize`.
+- `spark merge` joins two versions of a scene object by object, and `spark diff` shows how two scenes differ.
+- Models from `.blend` files through an installed Blender, a second UV set and texture transforms in glTF.
+- `spark publish-index-entry --into` writes an entry into a package index. Packages can have a description, author,
+  license, tags and a picture, and can consist of assets only.
+
+**Networking**
+
+- Up to 1000 players, and a match that goes on when its host leaves.
+- `net.rewind` checks a shot against the places where the player saw the others.
+
+**Spark Editor**
+
+- A new welcome screen: a list of projects and one page for a new one, with an optional Git repository.
+- A Git panel (Ctrl+Alt+G): changed files, differences, commits, branches, pull and push, and conflicts in scenes solved
+  field by field.
+- A Packages panel that finds, installs, updates and removes packages.
+- A shaping tool for solids (B), a tool for block levels, and a visual editor for interfaces.
+- A Timeline for sequences, a graph of animation states, and a graph for materials with a live preview.
+- Curves, gradients, lists and files are edited in the inspector, and every component field has a caption in both
+  languages.
+- Extensions written in Luau (`*.editor.luau`): commands, panels, inspector sections and handles in the scene.
+
+### Changed
+
+- Large scenes need about a third of the CPU time per frame: a 4 x 4 km test city went from 29 to 10 ms.
+- A game that stops with an error shows Spark's own window with the error, the call stack and the log, and can start
+  again. The game can read the report on its next start (`crashes`).
+- Network traffic is encrypted. Versions 1.0.1 and 1.0.2 cannot play together.
+- `ReverbZone.preset` can be nil in strict Luau: a zone can now describe its own room.
+- The graphics card has to bind 26 textures at once in a shader. Cards that cannot are refused with a message.
+- The hash of a package is made from the committed files. A hash made by 1.0.1 on a system that changes line ends can
+  differ: publish the entry again.
+
+### Fixed
+
+- Normal and height maps on meshes without tangents were mirrored.
+- The picture no longer turns white with bloom or TAA on some settings, and a screenshot the graphics card refused is
+  an error instead of a wrong picture.
+- `KHR_texture_transform` turns fabric textures the right way round.
+- Tiles no longer bleed into their neighbours.
+- Removed and moved nodes and removed components of a prefab instance are saved.
+- An error in one player's message no longer stops the host's game.
+- A joint or water no longer lowers the precision of physics in the whole world.
+- Looped tweens keep the rest of a frame.
+- Objects that a scene file makes destructible now break.
+
 ## 1.0.1 - 2026-12-22
 
 ### Added
