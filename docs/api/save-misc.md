@@ -65,7 +65,8 @@ reconnect event handlers after a restore or a replacing load.
 ## Platforms and versions
 
 - **Same API everywhere.** Windows 10/11 x64 is the most played platform; Linux (X11 / Wayland) and macOS (Apple Silicon)
-  run the same scripts. Paths, saves and `spark build` follow the OS: a build is made for the OS it runs on.
+  run the same scripts. Paths and saves follow the OS. `spark build` makes
+  a build for the OS it runs on, or for another one with `--for`; browsers have their own section below.
 - **Mouse lock** (`input.lock_mouse`) uses the OS "locked" mode and falls back to "confined" where the platform has no
   locked mode; `input.mouse_delta` works either way. Test it on the OS you ship to.
 - **No GPU needed** for `spark check` and `spark test`. `--headless --screenshot` needs an adapter (DirectX 12 / Vulkan /
@@ -75,26 +76,38 @@ reconnect event handlers after a restore or a replacing load.
   mismatch or missing `spark` key under `notes`. Even if versions match, back up the game and compare its old
   definitions with `spark api compat docs/spark.d.luau` **before** `spark docs .`. See "Type checking".
 
-## Web (experimental)
+## Web
 
-`spark build --web path/to/game` writes `dist/<Name>-web/`: `index.html`, the `wasm-bindgen` glue, one wasm module with
-the engine and Luau inside, and `game/` with the game's files. It is not a release target, only a way to run a game in a
-browser with WebGPU.
+`spark build --web path/to/game` (in the editor: **Build for the browser**, which also opens it) writes `dist/<Name>-web/`: a folder to put on a
+site or upload to a store of browser games. It holds the page, the engine and `game/` with the game's files. The game is
+the same: the same scripts, rendering, physics, sound and saves. It needs a browser with WebGPU; in another one the page
+says so.
 
-- **What works:** the WebGPU render path (the same storage buffers the desktop needs), Luau scripts, keyboard and mouse
-  input, 3D/2D physics, and audio through Web Audio after the first click or key press.
-- **What does not:** `net.*` (a browser cannot open sockets), `jobs.fetch`, `storage.*`, native dialogs, threads, hot
-  reload, gamepads, and GPU device recovery (reload the page). A browser without WebGPU shows that reason on the page
-  instead of drawing a blank frame; a WebGPU device that cannot grant the storage buffers fails with `SPK-1501`.
-- **Serve it, don't open the file:** `python -m http.server 8791 --directory dist/<Name>-web`, then
-  `http://127.0.0.1:8791/` in Chrome or Edge 113+. Opening `index.html` from disk fails on the module fetch.
-- **Building it needs a source checkout** (the engine is compiled on the spot), an Emscripten SDK (`SPARK_EMSDK` /
-  `EMSDK`, or `~/.spark-agents/emsdk`) and wasm-bindgen 0.2.129 (`SPARK_WASM_BINDGEN`, `PATH`, or `target/tmp/wbg`).
-  Missing pieces fail before anything is written, with `SPK-1406` (sources), `SPK-1407` (Emscripten) or `SPK-1408`
-  (wasm-bindgen) and the paths that were tried.
+- **Try it:** `spark web path/to/game` makes the export and opens it in your browser. Opening `index.html` from the disk
+  does not work, and on a site the page needs https: browsers give WebGPU to nobody else.
+- **Files are downloaded before the game starts,** all of them. Keep the game small: compressed textures, `.ogg`, no
+  unused files (`[build] exclude` in `game.toml`).
+- **Saves** (`save`, `storage`, settings, achievements) are kept by the browser for this site. Clearing the site's data
+  deletes them. Two games of one site need different `save_name`s.
+- **Sound starts after the first click or key press.** Browsers allow it no earlier, so a menu with a "Play" button is a
+  good first screen. The same goes for `window.fullscreen` and `mouse.locked`: change them after a click.
+- **Esc releases the mouse** and leaves fullscreen, whatever the game does; read `mouse.locked` to show a pause menu.
+- **`http`** follows the browser's rules: the other site has to allow yours (CORS).
+- **`net.join`** works with a host that was started with `net.host({ web = true })`, on a computer or a server; a game in
+  a browser cannot be the host. A page from https may connect only to a `wss://` address: put a server with a certificate
+  (Caddy, nginx) in front of the host's port and join `"wss://play.example.com"`.
+- **The microphone** (`mic`, `voice`) opens after the player allows it in the browser's question, on a page from https.
+- **Files of the player:** `dialogs` opens the browser's window to pick a file; saving is a download.
+- **What there is not:** threads (loading in the background still works, on the main thread), `.blend` files
+  that were not exported, hot reload, and the tools of the console that need the disk. After the graphics driver
+  restarts, the page has to be reloaded.
+- **Building the engine yourself:** a release of Spark brings the engine for browsers in its `web` folder. A Spark built
+  from sources compiles it on the first export: that needs Emscripten (`SPARK_EMSDK`) and wasm-bindgen 0.2.129
+  (`SPARK_WASM_BINDGEN` or `PATH`). `spark build --web --engine-only --out DIR` makes such a folder. What is missing is
+  reported before anything is written: `SPK-1406` (engine and sources), `SPK-1407` (Emscripten), `SPK-1408`
+  (wasm-bindgen).
 
-The design and its limits are in `docs/dev/adr/0016-experimental-web-target.md` (ADR 0016); the desktop gate stays
-desktop-only.
+How it is built: `docs/dev/adr/0016-experimental-web-target.md`.
 
 ## Window
 

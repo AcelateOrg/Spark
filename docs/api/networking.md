@@ -266,7 +266,7 @@ net.tick: number?
 net.port: number?
 net.host_key: string?
 net.view_tick: number?
-net.host(options: { port: number?, max_players: number?, public: boolean?, password: string?, secret: string?, migrate: boolean? }?) -> number
+net.host(options: { port: number?, max_players: number?, public: boolean?, password: string?, secret: string?, migrate: boolean?, web: boolean? }?) -> number
 net.join(address: string, options: { password: string?, key: string? }?)
 net.new_secret() -> string
 net.send(to: "all" | number, name: string, data: any, options: { channel: ("reliable" | "unreliable" | "sequenced")? }?)
@@ -299,8 +299,8 @@ net.stats(peer: number) -> { rtt: number, loss: number, bytes_sent: number, byte
 - `port`: Port the host listens on (a client: the host's port)
 - `host_key`: The public key of the host as text (a client: of its host): what `join` takes as `key`. nil in `spark test`.
 - `view_tick`: The tick a client shows the objects of others at (`interpolation` behind `tick`); the host: its tick
-- `host`: Starts hosting; returns the port. Only 127.0.0.1 unless `public = true`. Clients of another game (title) are refused. max_players counts clients (default 8); the host is always player 1 and is not counted. max_players: 1 to 1000. migrate: when the host is gone, a client goes on as the host, see net.on("migrate") secret: keeps `host_key` the same after a restart (from net.new_secret, saved by the game); never send it to anyone
-- `join`: Starts joining "host:port"; net.on("join") runs when welcomed, net.on("leave") with the reason when refused or after 5 s key: only the host with this `host_key` is accepted, whoever answers at the address
+- `host`: Starts hosting; returns the port. Only 127.0.0.1 unless `public = true`. Clients of another game (title) are refused. max_players counts clients (default 8); the host is always player 1 and is not counted. max_players: 1 to 1000. migrate: when the host is gone, a client goes on as the host, see net.on("migrate") secret: keeps `host_key` the same after a restart (from net.new_secret, saved by the game); never send it to anyone web: players in a browser can join too: the host also listens on the TCP port of the same number. A game in a browser cannot be the host
+- `join`: Starts joining "host:port"; net.on("join") runs when welcomed, net.on("leave") with the reason when refused or after 5 s key: only the host with this `host_key` is accepted, whoever answers at the address In a browser the host needs `web = true`, and the address may also be "wss://..." (see "Web" in the guide)
 - `new_secret`: A new secret for `host`
 - `send`: "all" (host: every client; client: the host) or a peer number. Data: numbers, strings, booleans, vectors, tables; <= 64 KiB
 - `on`: One handler per name: "join" (peer), "leave" (peer, reason), "migrate" (the number the new host had) or a message name (peer, data); nil removes it

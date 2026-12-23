@@ -97,6 +97,14 @@ Files next to the exe are still found when the pack doesn't have them (e.g. mods
 A build is put together next to its target and swapped in at the end: when anything fails (a file cannot be written, `tar`
 is missing) the previous build stays. Only what an earlier `spark build` made is replaced; the game's own folder and other
 files under the same name are refused. `--json` lists the `artifacts` (`kind`, `path`, `bytes`) that were made.
+**Other systems.** `--for windows`, `--for linux` and `--for macos` make the build for that system on any other; nothing is
+compiled. A build is the `spark` program with the game behind it, so Spark needs the program of that system: download its
+archive (`spark-windows-x64.zip`, `spark-linux-x64.tar.gz`, `spark-macos-arm64.tar.gz`) from the release of the same version
+and put it, as it is, into a `players` folder next to `spark`, into `Spark/players/<version>` of the user's data folder, or
+name a folder in `SPARK_PLAYERS`. Without it the build stops with `SPK-1409` and lists the places. For a Mac the result is
+always an `.app` in a `.zip`; sign it on a Mac before you give it to others, or they have to allow it in the settings. Only
+Windows can put an icon into a Windows program. For browsers see "Web".
+
 **Signing.** `--sign ID` signs the game, so players see your name instead of a warning about an unknown publisher. You need a
 certificate for signing programs.
 - Windows: `ID` is the name or the thumbprint of a certificate in the Windows store, or a `.pfx` file (its password goes into

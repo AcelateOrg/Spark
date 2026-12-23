@@ -486,11 +486,11 @@ The same API on Windows, Linux and macOS, and what `spark build` produces.
 
 [Read Saving, window and platform](api/save-misc.md#platforms-and-versions).
 
-## Web (experimental)
+## Web
 
-Run a game in a browser with WebGPU: what works, what does not, and how to build it.
+A game in the browser: how to build it, put it on a site, and what differs.
 
-[Read Saving, window and platform](api/save-misc.md#web-experimental).
+[Read Saving, window and platform](api/save-misc.md#web).
 
 ## Window
 
