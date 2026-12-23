@@ -1396,6 +1396,13 @@ impl Scene {
         self.slots.iter().enumerate().filter_map(|(i, s)| s.object.as_ref().map(|o| (ObjectId::from_raw(i as u32, s.generation), o)))
     }
 
+    /// The objects of [`Scene::iter`] whose index is in `indices`: for work on several threads.
+    pub fn iter_range(&self, indices: std::ops::Range<usize>) -> impl Iterator<Item = (ObjectId, &Object)> {
+        let start = indices.start;
+        let slots = self.slots.get(indices).unwrap_or_default().iter().enumerate();
+        slots.filter_map(move |(i, s)| s.object.as_ref().map(|o| (ObjectId::from_raw((start + i) as u32, s.generation), o)))
+    }
+
     /// Objects carrying a 3D or 2D body, in [`Scene::iter`] order, including helper bodies.
     /// Reads direct edits immediately, even between fixed steps or when physics is paused.
     pub fn body_objects(&self) -> impl Iterator<Item = (ObjectId, &Object)> {

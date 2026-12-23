@@ -26,6 +26,17 @@ const MAX_BIAS: f32 = 4.0;
 /// A texture in one role; `None` = as a color.
 type Key = (usize, Option<MapRole>);
 
+/// The finest level of each texture that a part of the scene needs.
+#[derive(Default)]
+pub(crate) struct Wants(HashMap<Key, f32, crate::residency::Mixed>);
+
+impl Wants {
+    pub(crate) fn add(&mut self, texture: usize, role: Option<MapRole>, level: f32) {
+        let level = if level.is_nan() { 0.0 } else { level };
+        self.0.entry((texture, role)).and_modify(|l| *l = l.min(level)).or_insert(level);
+    }
+}
+
 #[derive(Default)]
 pub(crate) struct Stream {
     /// The finest level each texture needs, in this frame so far and in the one before.
@@ -39,8 +50,14 @@ pub(crate) struct Stream {
 
 impl Stream {
     pub(crate) fn want(&mut self, texture: usize, role: Option<MapRole>, level: f32) {
-        let level = if level.is_nan() { 0.0 } else { level };
         self.now.entry((texture, role)).and_modify(|l| *l = l.min(level)).or_insert(level);
+    }
+
+    /// Adds what a part of the scene needs.
+    pub(crate) fn join(&mut self, wants: Wants) {
+        for (key, level) in wants.0 {
+            self.now.entry(key).and_modify(|l| *l = l.min(level)).or_insert(level);
+        }
     }
 
     /// Asks for the whole texture where nobody said how much of it is needed.

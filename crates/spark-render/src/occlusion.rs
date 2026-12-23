@@ -346,17 +346,6 @@ impl Renderer {
         Ok(())
     }
 
-    /// True only when the previous frame's depth proves this object completely hidden.
-    pub(crate) fn occluded(&self, bounds: &Aabb, model: &Mat4, center: Vec3, radius: f32) -> bool {
-        if !self.occlusion.enabled {
-            return false;
-        }
-        match self.occlusion.pyramid.as_ref() {
-            Some(pyramid) => hidden(pyramid, bounds, model, center, radius),
-            None => false,
-        }
-    }
-
     /// Drops the pyramid: a camera cut, a level change, a resize or a new scene target. Nothing is culled until a new
     /// frame is recorded.
     pub(crate) fn forget_occlusion(&mut self) {
@@ -368,6 +357,13 @@ impl Renderer {
     pub(crate) fn forget_occlusion_target(&mut self) {
         self.occlusion.forget();
         self.occlusion.reduce = None;
+    }
+}
+
+impl Occlusion {
+    /// The previous frame's depth, when it may be used: [`hidden`] in it proves that nothing of an object shows.
+    pub(crate) fn proof(&self) -> Option<&Pyramid> {
+        self.pyramid.as_ref().filter(|_| self.enabled)
     }
 }
 
@@ -613,7 +609,7 @@ fn mip_chain(base: Vec<f32>, tiles: (u32, u32)) -> Vec<Vec<f32>> {
 // A comparison that is not provably true must mean "not occluded", so every test here is negated: `!(a > b)` keeps a
 // NaN on the "do not cull" side, while `a <= b` is false for a NaN and would fall through to culling.
 #[allow(clippy::neg_cmp_op_on_partial_ord)]
-fn hidden(pyramid: &Pyramid, bounds: &Aabb, model: &Mat4, center: Vec3, radius: f32) -> bool {
+pub(crate) fn hidden(pyramid: &Pyramid, bounds: &Aabb, model: &Mat4, center: Vec3, radius: f32) -> bool {
     if bounds.is_empty() || !(radius > 0.0) || pyramid.levels.is_empty() {
         return false;
     }

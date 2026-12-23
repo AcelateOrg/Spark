@@ -433,17 +433,25 @@ impl Renderer {
     pub fn uncompressed_fallbacks(&self) -> Vec<(u32, &'static str)> {
         self.textures.iter().enumerate().filter_map(|(index, texture)| texture.fallback.map(|reason| (index as u32, reason))).collect()
     }
+}
 
+/// The normal maps that went up with two channels. Of `Renderer` only what several threads may read.
+pub(crate) struct NormalMaps<'a> {
+    pub(crate) views: &'a HashMap<(u64, MapRole), wgpu::TextureView>,
+    /// The device reads block-compressed textures.
+    pub(crate) bc: bool,
+}
+
+impl NormalMaps<'_> {
     /// Rebuild z only for an actual two-channel normal. On a cold cache the batch is built
     /// before the texture is uploaded, so use the same decision as `ensure_data_texture`.
-    pub(crate) fn normal_map_is_two_channel(&self, assets: &Assets, texture: Option<usize>) -> bool {
+    pub(crate) fn two_channel(&self, assets: &Assets, texture: Option<usize>) -> bool {
         let Some(t) = texture else { return false };
         let id = TextureId(t as u32);
-        if let Some(view) = self.data_textures.get(&(assets.texture_uid(id), MapRole::Normal)) {
+        if let Some(view) = self.views.get(&(assets.texture_uid(id), MapRole::Normal)) {
             return view.texture().format() == wgpu::TextureFormat::Bc5RgUnorm;
         }
-        let bc = self.device.features().contains(wgpu::Features::TEXTURE_COMPRESSION_BC);
-        matches!(data_mip_upload(assets, id, MapRole::Normal, bc), DataMipUpload::Bc5(_))
+        matches!(data_mip_upload(assets, id, MapRole::Normal, self.bc), DataMipUpload::Bc5(_))
     }
 }
 

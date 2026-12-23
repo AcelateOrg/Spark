@@ -6,6 +6,7 @@ use std::hash::{Hash, Hasher};
 use spark_core::material::{BlendMode, MapUvs};
 use spark_core::{Mat4, ObjectId, ShaderKind, TextureFilter, Vec3, World};
 
+use crate::assets::NormalMaps;
 use crate::clusters::build_clusters;
 use crate::consts::*;
 use crate::culling::*;
@@ -14,11 +15,13 @@ use crate::gpu_util::*;
 use crate::instancing::{Level, MAX_LEVELS, SetDraw, SetView, shadow_draw, visible_cells};
 use crate::lamp_shadows::LampCaster;
 use crate::lighting::*;
+use crate::occlusion::hidden as hidden_by;
 use crate::pass_graph::{FrameGraph, ScenePassKind, ScenePasses};
 use crate::renderer::*;
-use crate::residency::InstanceWrites;
+use crate::residency::{InstanceWrites, Mixed};
 use crate::resources::*;
 use crate::stats::*;
+use crate::texture_stream::Wants;
 use crate::uniforms::*;
 
 /// A camera that moves farther than this in one frame (metres) or turns more than about 45 degrees has cut to another shot.
@@ -582,8 +585,6 @@ impl Renderer {
         // Candidates: everything visible in the camera or casting into the shadow map.
         let mut cands = std::mem::take(&mut self.candidates);
         cands.clear();
-        let mut lamp_casters = Vec::new();
-        let mut sets: Vec<SetDraw> = Vec::new();
         let pixels_per_metre = plain_proj.y_axis.y * internal.1.max(self.taa_output_size.map_or(0, |s| s.1)) as f32 * 0.5;
         let lod_band = if rs.lod_fade.is_finite() { rs.lod_fade.clamp(0.0, 1.0) } else { 0.0 };
         let t_wind = world.time.elapsed;
@@ -606,367 +607,417 @@ impl Renderer {
         // stats above stay the CPU's decision while `gpu_*` report what the GPU actually did.
         let gpu = !extra && self.gpu_cull.is_effective() && !geometry && self.gpu_cull.dispatchable(scene.len());
         let fallback = self.asset_shader(rs.shader, ShaderKind::Surface).unwrap_or(ShaderRef::Default);
-        for (id, obj) in scene.iter() {
-            if obj.mesh.is_none() {
-                continue;
-            }
-            let i = id.index() as usize;
-            if !vis[i] {
-                continue;
-            }
-            let m = &obj.material;
-            let model = face_camera(mats[i], m.billboard, cam);
-            let bounds = obj.local_bounds();
-            let center = model.transform_point3(if bounds.is_empty() { Vec3::ZERO } else { (bounds.min + bounds.max) * 0.5 });
-            // Level of detail by camera distance; a missing / empty LOD mesh falls back to the base mesh.
-            let uploaded = |m: Option<spark_core::MeshId>| m.map(|m| m.0 as usize).filter(|&m| matches!(self.meshes.get(m), Some(Some(_))));
-            // Old generated detail meshes do not identify their source UV vertices.
-            // Keep the full-detail primitive, without dropping any saved LOD handles.
-            let fixed_uvs =
-                !obj.lod.is_empty() && uploaded(obj.mesh).is_some_and(|id| self.meshes[id].as_ref().is_some_and(|m| m.sheen_uvs.is_some()));
-            let set = world.instances.get(id);
-            let mut picks: [Option<Pick>; MAX_LEVELS] = [None; MAX_LEVELS];
-            if set.is_some() {
-                picks[0] = uploaded(obj.mesh).map(|mesh| Pick { mesh, fade: 0, near: 0.0 });
-                let mut lods: Vec<(f32, usize)> = obj
-                    .lod
-                    .iter()
-                    .filter(|_| !fixed_uvs)
-                    .filter_map(|&(d, m)| Some((d, uploaded(Some(m))?)))
-                    .filter(|l| l.0 > 0.0)
-                    .collect();
-                lods.sort_by(|a, b| a.0.total_cmp(&b.0));
-                for (pick, (near, mesh)) in picks[1..].iter_mut().zip(lods) {
-                    *pick = Some(Pick { mesh, fade: 0, near });
-                }
-            } else {
-                let distance = center.distance(cam.position);
-                let selected = if fixed_uvs { obj.mesh } else { obj.mesh_at(distance) };
-                picks[0] = uploaded(selected).or_else(|| uploaded(obj.mesh)).map(|mesh| Pick { mesh, fade: 0, near: 0.0 });
-                // Just past the distance of a level the one before is still there and gives way pixel by pixel.
-                if lod_band > 0.0
-                    && !fixed_uvs
-                    && let Some(near) = obj.lod_start(distance).filter(|n| distance < n * (1.0 + lod_band))
-                {
-                    let before = obj.lod.iter().filter(|l| l.0 < near).max_by(|a, b| a.0.total_cmp(&b.0)).map_or(obj.mesh, |l| Some(l.1));
-                    if let (Some(before), Some(now)) = (uploaded(before), picks[0].filter(|p| Some(p.mesh) != uploaded(before))) {
-                        let done = (distance - near) / (near * lod_band);
-                        picks[0] = Some(Pick { mesh: before, fade: (128 + (127.0 * done) as u32) << 24, near: 0.0 });
-                        picks[1] = Some(Pick { fade: (1 + (126.0 * done) as u32) << 24, ..now });
-                    }
-                }
-            }
-            if picks[0].is_none() {
-                continue;
-            }
-            let in_view = m.layers & cam.layers != 0 && !outside_frustum(&(view_proj * model), &bounds);
-            // A mirror is not in its own picture. In the others it shows probes and the sky.
-            let mut shows = 0.0;
-            if m.mirror {
-                let slot = self.mirrors.slot(id);
-                if mirror.is_some() && slot.map(|s| s.0) == mirror {
+        let depth = self.occlusion.proof();
+        let normal_maps =
+            NormalMaps { views: &self.data_textures, bc: self.device.features().contains(wgpu::Features::TEXTURE_COMPRESSION_BC) };
+        let (assets, animator, instances) = (&world.assets, &world.animator, &world.instances);
+        let (terrains, lightmap, frame_index) = (&world.terrains, &world.lightmap, world.time.frame);
+        // Reads only, so every core takes a part of the scene. The parts are joined in the order of the scene.
+        let gather = |indices: &std::ops::Range<usize>| {
+            let mut part = Gathered::default();
+            let Gathered { cands, lamp_casters, sets, mirrors, wants, culled, occluded } = &mut part;
+            for (id, obj) in scene.iter_range(indices.clone()) {
+                if obj.mesh.is_none() {
                     continue;
                 }
-                if !extra {
-                    self.mirrors.known.get_or_insert_default().push(id);
-                    shows = slot.map_or(0.0, |(picture, axis)| (picture + 1 + axis * 8) as f32);
-                }
-            }
-            let transparent = m.is_transparent();
-            let mut caster = 0u8;
-            if shadows && m.cast_shadow && !transparent && scene.sun.layers & m.layers != 0 {
-                for (i, c) in cascades.iter().enumerate() {
-                    if !outside_frustum(&(c.0 * model), &bounds) {
-                        caster |= 1 << i;
-                    }
-                }
-            }
-            let scale = model.x_axis.truncate().length().max(model.y_axis.truncate().length()).max(model.z_axis.truncate().length());
-            let radius = if bounds.is_empty() { 0.0 } else { (bounds.max - bounds.min).length() * 0.5 * scale };
-            let light_caster = m.cast_shadow && !transparent && self.lamp_shadows.reaches(center, radius, m.layers);
-            // Before anything is culled: turning around must not show blurred textures.
-            if self.streaming
-                && let Some(mesh) = picks[0].and_then(|p| self.meshes[p.mesh].as_ref())
-            {
-                let near = (center.distance(cam.position) - radius).max(0.0);
-                let flat = m.shader.is_none() && rs.shader.is_none() && obj.terrain().is_none() && set.is_none();
-                let seen = crate::texture_stream::OnScreen {
-                    pixels: pixels_per_metre / if cam.ortho.is_some() { 1.0 } else { near },
-                    density: if flat { mesh.uv_density / scale.max(1e-6) } else { 0.0 },
-                };
-                let tiling = m.tiling.abs();
-                let fine = tiling * m.detail_tiling;
-                let table = m.map_uvs.table();
-                let mapped = |map: spark_core::material::MapUv| {
-                    let own = mesh.uv2.as_ref().filter(|_| map.second).map_or(1.0, |(_, density)| density / mesh.uv_density.max(1e-6));
-                    tiling * map.density() * own
-                };
-                let orm = mapped(table.metallic_roughness).max(mapped(table.occlusion));
-                for (texture, role, tiling) in [
-                    (m.texture, None, tiling),
-                    (m.emissive_map, None, mapped(table.emissive)),
-                    (m.detail_map, None, fine),
-                    (m.normal_map, Some(MapRole::Normal), mapped(table.normal)),
-                    (m.detail_normal_map, Some(MapRole::Normal), fine),
-                    (m.orm_map, Some(MapRole::Data), orm),
-                    (m.height_map, Some(MapRole::Data), tiling),
-                ] {
-                    if let Some(t) = texture.map(|t| t.0 as usize).filter(|&t| t < self.textures.len()) {
-                        self.stream.want(t, role, seen.level(&world.assets, t, tiling));
-                    }
-                }
-            }
-            // On none of the camera's render layers: not drawn, but still casting shadows.
-            let shown = m.layers & cam.layers != 0;
-            // Culling phase 2: the previous frame's depth can prove an in-view opaque object fully hidden. It leaves
-            // the color pass exactly like a frustum-culled object would, so it still casts into the sun cascades and
-            // the light cubes; only a drawable one is dropped here.
-            let hidden = !geometry
-                && set.is_none()
-                && in_view
-                && !transparent
-                && !(m.outline_through && m.outline_width > 0.0)
-                && self.occluded(&bounds, &model, center, radius);
-            if !in_view {
-                stats.culled += 1;
-            }
-            if hidden {
-                stats.occluded += 1;
-            }
-            // The CPU drops a rejected object only on the fallback path. With GPU culling every drawable object
-            // keeps a record, so the pass can reject it from the same bounds and pyramid the CPU just used.
-            let visible = in_view && !hidden;
-            if set.is_none() && !(gpu && shown) && !visible && caster == 0 && !light_caster && (!capturing || transparent || !shown) {
-                continue;
-            }
-            let in_view = visible;
-            let mut cells = Vec::new();
-            if let Some(set) = set {
-                let casts = m.cast_shadow && !transparent;
-                let sun_views: Vec<Mat4> =
-                    if shadows && casts && scene.sun.layers & m.layers != 0 { cascades.iter().map(|c| c.0).collect() } else { Vec::new() };
-                let mesh = obj.mesh.map_or(spark_core::Aabb::EMPTY, |mesh| world.assets.mesh_bounds(mesh));
-                let set_view = SetView { eye: cam.position, view_proj, shown, cascades: &sun_views, mesh };
-                cells = visible_cells(
-                    set,
-                    &model,
-                    &set_view,
-                    |bounds, center, radius| !geometry && !transparent && self.occluded(bounds, &model, center, radius),
-                    |center, radius| casts && self.lamp_shadows.reaches(center, radius, m.layers),
-                );
-                if cells.is_empty() {
+                let i = id.index() as usize;
+                if !vis[i] {
                     continue;
                 }
-            }
-            let (in_view, caster, light_caster) = if set.is_some() { (false, 0, false) } else { (in_view, caster, light_caster) };
-            let first_candidate = cands.len() as u32;
-            for (sub, pick) in picks.iter().flatten().enumerate() {
-                let skinned = world.animator.gpu_job(id).is_some();
-                let baked = if set.is_some() || skinned { None } else { self.baked_light(world, id, pick.mesh, &model) };
-                let mesh = baked.map_or(pick.mesh, |b| b.mesh);
-                let Some(Some(gpu_mesh)) = self.meshes.get(mesh) else { continue };
-                // A far picture brings its own textures, one per side it was taken from.
-                let impostor = world.assets.impostor(spark_core::MeshId(mesh as u32));
-                // While two levels swap, the shadow belongs to the one that leaves.
-                let entering = pick.fade != 0 && pick.fade >> 31 == 0;
-                let (caster, light_caster) = if entering { (0, false) } else { (caster, light_caster) };
-                let variant = match m.effective_blend() {
-                    BlendMode::Alpha => VARIANT_ALPHA,
-                    BlendMode::Additive => VARIANT_ADDITIVE,
-                    _ => 0,
-                    // Cloth is seen from both sides whatever its material says: a flag has no inside.
-                } | if m.double_sided || obj.cloth.is_some() { VARIANT_DOUBLE_SIDED } else { 0 }
-                    | if model.determinant() < 0.0 { VARIANT_MIRRORED } else { 0 };
-                let map_uvs = if impostor.is_some() || obj.terrain().is_some() { MapUvs::NONE } else { m.map_uvs };
-                let shader = self.asset_shader(m.shader, ShaderKind::Surface).unwrap_or(fallback);
-                // A game's shader may read the second set whatever the material says.
-                let wants_uv2 = shader != ShaderRef::Default || (!map_uvs.is_none() && map_uvs.table().uses_second());
-                let variant = variant
-                    | if layered && transparent { VARIANT_LAYERED } else { 0 }
-                    | if map_uvs.is_none() { 0 } else { VARIANT_UV_MAPS }
-                    | if baked.is_some() {
-                        VARIANT_LIGHTMAP
-                    } else if wants_uv2 && gpu_mesh.uv2.is_some() {
-                        VARIANT_UV2
-                    } else {
-                        0
-                    };
-                let normal_map =
-                    impostor.map_or(m.normal_map, |i| Some(i.normal)).map(|t| t.0 as usize).filter(|&t| t < self.textures.len());
-                let normal_two_channel = self.normal_map_is_two_channel(&world.assets, normal_map);
-                let map = |t: Option<spark_core::TextureId>| t.map(|t| t.0 as usize).filter(|&t| t < self.textures.len());
-                let on_terrain = obj.terrain().is_some();
-                let fine_maps =
-                    if on_terrain || impostor.is_some() { [None; 3] } else { [m.height_map, m.detail_map, m.detail_normal_map].map(map) };
-                let orm_map = m.orm_map.filter(|_| impostor.is_none()).map(|t| t.0 as usize).filter(|&t| t < self.textures.len());
-                let emissive_map = m.emissive_map.filter(|_| impostor.is_none()).map(|t| t.0 as usize).filter(|&t| t < self.textures.len());
-                let emissive = m.emissive.to_linear();
-                // The spare components keep the instance stride, object.data and group layouts stable.
-                let sheen = m.sheen_color.map_or([0.0; 4], |c| c.to_linear());
-                let sheen_maps = if m.pbr && !m.unlit && m.sheen > 0.0 {
-                    [m.sheen_color_map, m.sheen_roughness_map].map(|id| id.filter(|t| (t.0 as usize) < self.textures.len()))
+                let m = &obj.material;
+                let model = face_camera(mats[i], m.billboard, cam);
+                let bounds = obj.local_bounds();
+                let center = model.transform_point3(if bounds.is_empty() { Vec3::ZERO } else { (bounds.min + bounds.max) * 0.5 });
+                // Level of detail by camera distance; a missing / empty LOD mesh falls back to the base mesh.
+                let uploaded =
+                    |m: Option<spark_core::MeshId>| m.map(|m| m.0 as usize).filter(|&m| matches!(self.meshes.get(m), Some(Some(_))));
+                // Old generated detail meshes do not identify their source UV vertices.
+                // Keep the full-detail primitive, without dropping any saved LOD handles.
+                let fixed_uvs = !obj.lod.is_empty()
+                    && uploaded(obj.mesh).is_some_and(|id| self.meshes[id].as_ref().is_some_and(|m| m.sheen_uvs.is_some()));
+                let set = instances.get(id);
+                let mut picks: [Option<Pick>; MAX_LEVELS] = [None; MAX_LEVELS];
+                if set.is_some() {
+                    picks[0] = uploaded(obj.mesh).map(|mesh| Pick { mesh, fade: 0, near: 0.0 });
+                    let mut lods: Vec<(f32, usize)> = obj
+                        .lod
+                        .iter()
+                        .filter(|_| !fixed_uvs)
+                        .filter_map(|&(d, m)| Some((d, uploaded(Some(m))?)))
+                        .filter(|l| l.0 > 0.0)
+                        .collect();
+                    lods.sort_by(|a, b| a.0.total_cmp(&b.0));
+                    for (pick, (near, mesh)) in picks[1..].iter_mut().zip(lods) {
+                        *pick = Some(Pick { mesh, fade: 0, near });
+                    }
                 } else {
-                    [None; 2]
-                };
-                // A terrain chunk reads its shared layer atlas (base), splat (ORM slot) and normal atlas from the
-                // material; the uniforms carry the layer count, height range and per-layer tiling.
-                let terrain = obj.terrain().and_then(|id| world.terrains.get(id));
-                let (data, info, terrain_info) = match terrain {
-                    Some(t) => {
-                        let size = t.size();
-                        (
-                            t.layer_tilings(),
-                            [1.0 / size.x, 1.0 / size.y, flag(m.unlit), flag(m.pbr)],
-                            [t.layers().len() as f32, t.max_height(), flag(t.splat_texture().is_some()), flag(t.normal_atlas().is_some())],
-                        )
+                    let distance = center.distance(cam.position);
+                    let selected = if fixed_uvs { obj.mesh } else { obj.mesh_at(distance) };
+                    picks[0] = uploaded(selected).or_else(|| uploaded(obj.mesh)).map(|mesh| Pick { mesh, fade: 0, near: 0.0 });
+                    // Just past the distance of a level the one before is still there and gives way pixel by pixel.
+                    if lod_band > 0.0
+                        && !fixed_uvs
+                        && let Some(near) = obj.lod_start(distance).filter(|n| distance < n * (1.0 + lod_band))
+                    {
+                        let before =
+                            obj.lod.iter().filter(|l| l.0 < near).max_by(|a, b| a.0.total_cmp(&b.0)).map_or(obj.mesh, |l| Some(l.1));
+                        if let (Some(before), Some(now)) = (uploaded(before), picks[0].filter(|p| Some(p.mesh) != uploaded(before))) {
+                            let done = (distance - near) / (near * lod_band);
+                            picks[0] = Some(Pick { mesh: before, fade: (128 + (127.0 * done) as u32) << 24, near: 0.0 });
+                            picks[1] = Some(Pick { fade: (1 + (126.0 * done) as u32) << 24, ..now });
+                        }
                     }
-                    None => (m.data, [m.tiling.x, m.tiling.y, flag(m.unlit), flag(m.pbr)], [0.0; 4]),
-                };
-                // Blended pixels are only skipped when invisible; opaque ones are cut out below the material's cutoff.
-                let cutoff = if transparent { 0.004 } else { m.alpha_cutoff };
-                // A skinned instance is drawn from its own deformed vertices, which only exist for the mesh
-                // its own skin deforms (an LOD swap would need another pose and is left to the base mesh).
-                let skin = (world.animator.gpu_job(id).is_some_and(|job| job.mesh.0 as usize == mesh)
-                    && self.skinning.as_ref().is_some_and(|skinning| skinning.draw(id).is_some()))
-                .then_some(id);
-                let texture = impostor.map_or(m.texture, |i| Some(i.color)).map(|t| t.0 as usize).filter(|&t| t < self.textures.len());
-                let masked_shadow = (caster != 0 || light_caster || (set.is_some() && m.cast_shadow))
-                    && terrain.is_none()
-                    && cutoff > 0.0
-                    && (gpu_mesh.has_alpha || m.color.a < cutoff || texture.is_some_and(|t| self.textures[t].has_alpha));
-                if light_caster {
-                    lamp_casters.push(LampCaster {
+                }
+                if picks[0].is_none() {
+                    continue;
+                }
+                let in_view = m.layers & cam.layers != 0 && !outside_frustum(&(view_proj * model), &bounds);
+                // A mirror is not in its own picture. In the others it shows probes and the sky.
+                let mut shows = 0.0;
+                if m.mirror {
+                    let slot = self.mirrors.slot(id);
+                    if mirror.is_some() && slot.map(|s| s.0) == mirror {
+                        continue;
+                    }
+                    if !extra {
+                        mirrors.push(id);
+                        shows = slot.map_or(0.0, |(picture, axis)| (picture + 1 + axis * 8) as f32);
+                    }
+                }
+                let transparent = m.is_transparent();
+                let mut caster = 0u8;
+                if shadows && m.cast_shadow && !transparent && scene.sun.layers & m.layers != 0 {
+                    for (i, c) in cascades.iter().enumerate() {
+                        if !outside_frustum(&(c.0 * model), &bounds) {
+                            caster |= 1 << i;
+                        }
+                    }
+                }
+                let scale = model.x_axis.truncate().length().max(model.y_axis.truncate().length()).max(model.z_axis.truncate().length());
+                let radius = if bounds.is_empty() { 0.0 } else { (bounds.max - bounds.min).length() * 0.5 * scale };
+                let light_caster = m.cast_shadow && !transparent && self.lamp_shadows.reaches(center, radius, m.layers);
+                // Before anything is culled: turning around must not show blurred textures.
+                if self.streaming
+                    && let Some(mesh) = picks[0].and_then(|p| self.meshes[p.mesh].as_ref())
+                {
+                    let near = (center.distance(cam.position) - radius).max(0.0);
+                    let flat = m.shader.is_none() && rs.shader.is_none() && obj.terrain().is_none() && set.is_none();
+                    let seen = crate::texture_stream::OnScreen {
+                        pixels: pixels_per_metre / if cam.ortho.is_some() { 1.0 } else { near },
+                        density: if flat { mesh.uv_density / scale.max(1e-6) } else { 0.0 },
+                    };
+                    let tiling = m.tiling.abs();
+                    let fine = tiling * m.detail_tiling;
+                    let table = m.map_uvs.table();
+                    let mapped = |map: spark_core::material::MapUv| {
+                        let own = mesh.uv2.as_ref().filter(|_| map.second).map_or(1.0, |(_, density)| density / mesh.uv_density.max(1e-6));
+                        tiling * map.density() * own
+                    };
+                    let orm = mapped(table.metallic_roughness).max(mapped(table.occlusion));
+                    for (texture, role, tiling) in [
+                        (m.texture, None, tiling),
+                        (m.emissive_map, None, mapped(table.emissive)),
+                        (m.detail_map, None, fine),
+                        (m.normal_map, Some(MapRole::Normal), mapped(table.normal)),
+                        (m.detail_normal_map, Some(MapRole::Normal), fine),
+                        (m.orm_map, Some(MapRole::Data), orm),
+                        (m.height_map, Some(MapRole::Data), tiling),
+                    ] {
+                        if let Some(t) = texture.map(|t| t.0 as usize).filter(|&t| t < self.textures.len()) {
+                            wants.add(t, role, seen.level(assets, t, tiling));
+                        }
+                    }
+                }
+                // On none of the camera's render layers: not drawn, but still casting shadows.
+                let shown = m.layers & cam.layers != 0;
+                // Culling phase 2: the previous frame's depth can prove an in-view opaque object fully hidden. It leaves
+                // the color pass exactly like a frustum-culled object would, so it still casts into the sun cascades and
+                // the light cubes; only a drawable one is dropped here.
+                let hidden = !geometry
+                    && set.is_none()
+                    && in_view
+                    && !transparent
+                    && !(m.outline_through && m.outline_width > 0.0)
+                    && depth.is_some_and(|depth| hidden_by(depth, &bounds, &model, center, radius));
+                if !in_view {
+                    *culled += 1;
+                }
+                if hidden {
+                    *occluded += 1;
+                }
+                // The CPU drops a rejected object only on the fallback path. With GPU culling every drawable object
+                // keeps a record, so the pass can reject it from the same bounds and pyramid the CPU just used.
+                let visible = in_view && !hidden;
+                if set.is_none() && !(gpu && shown) && !visible && caster == 0 && !light_caster && (!capturing || transparent || !shown) {
+                    continue;
+                }
+                let in_view = visible;
+                let mut cells = Vec::new();
+                if let Some(set) = set {
+                    let casts = m.cast_shadow && !transparent;
+                    let sun_views: Vec<Mat4> = if shadows && casts && scene.sun.layers & m.layers != 0 {
+                        cascades.iter().map(|c| c.0).collect()
+                    } else {
+                        Vec::new()
+                    };
+                    let mesh = obj.mesh.map_or(spark_core::Aabb::EMPTY, |mesh| assets.mesh_bounds(mesh));
+                    let set_view = SetView { eye: cam.position, view_proj, shown, cascades: &sun_views, mesh };
+                    cells = visible_cells(
+                        set,
+                        &model,
+                        &set_view,
+                        |bounds, center, radius| {
+                            !geometry && !transparent && depth.is_some_and(|depth| hidden_by(depth, bounds, &model, center, radius))
+                        },
+                        |center, radius| casts && self.lamp_shadows.reaches(center, radius, m.layers),
+                    );
+                    if cells.is_empty() {
+                        continue;
+                    }
+                }
+                let (in_view, caster, light_caster) = if set.is_some() { (false, 0, false) } else { (in_view, caster, light_caster) };
+                let first_candidate = cands.len() as u32;
+                for (sub, pick) in picks.iter().flatten().enumerate() {
+                    let skinned = animator.gpu_job(id).is_some();
+                    let baked =
+                        if set.is_some() || skinned { None } else { self.lightmaps.of(&self.meshes, lightmap, id, pick.mesh, &model) };
+                    let mesh = baked.map_or(pick.mesh, |b| b.mesh);
+                    let Some(Some(gpu_mesh)) = self.meshes.get(mesh) else { continue };
+                    // A far picture brings its own textures, one per side it was taken from.
+                    let impostor = assets.impostor(spark_core::MeshId(mesh as u32));
+                    // While two levels swap, the shadow belongs to the one that leaves.
+                    let entering = pick.fade != 0 && pick.fade >> 31 == 0;
+                    let (caster, light_caster) = if entering { (0, false) } else { (caster, light_caster) };
+                    let variant = match m.effective_blend() {
+                        BlendMode::Alpha => VARIANT_ALPHA,
+                        BlendMode::Additive => VARIANT_ADDITIVE,
+                        _ => 0,
+                        // Cloth is seen from both sides whatever its material says: a flag has no inside.
+                    } | if m.double_sided || obj.cloth.is_some() { VARIANT_DOUBLE_SIDED } else { 0 }
+                        | if model.determinant() < 0.0 { VARIANT_MIRRORED } else { 0 };
+                    let map_uvs = if impostor.is_some() || obj.terrain().is_some() { MapUvs::NONE } else { m.map_uvs };
+                    let shader = crate::shaders::asset_shader(&self.shaders, m.shader, ShaderKind::Surface).unwrap_or(fallback);
+                    // A game's shader may read the second set whatever the material says.
+                    let wants_uv2 = shader != ShaderRef::Default || (!map_uvs.is_none() && map_uvs.table().uses_second());
+                    let variant = variant
+                        | if layered && transparent { VARIANT_LAYERED } else { 0 }
+                        | if map_uvs.is_none() { 0 } else { VARIANT_UV_MAPS }
+                        | if baked.is_some() {
+                            VARIANT_LIGHTMAP
+                        } else if wants_uv2 && gpu_mesh.uv2.is_some() {
+                            VARIANT_UV2
+                        } else {
+                            0
+                        };
+                    let normal_map =
+                        impostor.map_or(m.normal_map, |i| Some(i.normal)).map(|t| t.0 as usize).filter(|&t| t < self.textures.len());
+                    let normal_two_channel = normal_maps.two_channel(assets, normal_map);
+                    let map = |t: Option<spark_core::TextureId>| t.map(|t| t.0 as usize).filter(|&t| t < self.textures.len());
+                    let on_terrain = obj.terrain().is_some();
+                    let fine_maps = if on_terrain || impostor.is_some() {
+                        [None; 3]
+                    } else {
+                        [m.height_map, m.detail_map, m.detail_normal_map].map(map)
+                    };
+                    let orm_map = m.orm_map.filter(|_| impostor.is_none()).map(|t| t.0 as usize).filter(|&t| t < self.textures.len());
+                    let emissive_map =
+                        m.emissive_map.filter(|_| impostor.is_none()).map(|t| t.0 as usize).filter(|&t| t < self.textures.len());
+                    let emissive = m.emissive.to_linear();
+                    // The spare components keep the instance stride, object.data and group layouts stable.
+                    let sheen = m.sheen_color.map_or([0.0; 4], |c| c.to_linear());
+                    let sheen_maps = if m.pbr && !m.unlit && m.sheen > 0.0 {
+                        [m.sheen_color_map, m.sheen_roughness_map].map(|id| id.filter(|t| (t.0 as usize) < self.textures.len()))
+                    } else {
+                        [None; 2]
+                    };
+                    // A terrain chunk reads its shared layer atlas (base), splat (ORM slot) and normal atlas from the
+                    // material; the uniforms carry the layer count, height range and per-layer tiling.
+                    let terrain = obj.terrain().and_then(|id| terrains.get(id));
+                    let (data, info, terrain_info) = match terrain {
+                        Some(t) => {
+                            let size = t.size();
+                            (
+                                t.layer_tilings(),
+                                [1.0 / size.x, 1.0 / size.y, flag(m.unlit), flag(m.pbr)],
+                                [
+                                    t.layers().len() as f32,
+                                    t.max_height(),
+                                    flag(t.splat_texture().is_some()),
+                                    flag(t.normal_atlas().is_some()),
+                                ],
+                            )
+                        }
+                        None => (m.data, [m.tiling.x, m.tiling.y, flag(m.unlit), flag(m.pbr)], [0.0; 4]),
+                    };
+                    // Blended pixels are only skipped when invisible; opaque ones are cut out below the material's cutoff.
+                    let cutoff = if transparent { 0.004 } else { m.alpha_cutoff };
+                    // A skinned instance is drawn from its own deformed vertices, which only exist for the mesh
+                    // its own skin deforms (an LOD swap would need another pose and is left to the base mesh).
+                    let skin = (animator.gpu_job(id).is_some_and(|job| job.mesh.0 as usize == mesh)
+                        && self.skinning.as_ref().is_some_and(|skinning| skinning.draw(id).is_some()))
+                    .then_some(id);
+                    let texture = impostor.map_or(m.texture, |i| Some(i.color)).map(|t| t.0 as usize).filter(|&t| t < self.textures.len());
+                    let masked_shadow = (caster != 0 || light_caster || (set.is_some() && m.cast_shadow))
+                        && terrain.is_none()
+                        && cutoff > 0.0
+                        && (gpu_mesh.has_alpha || m.color.a < cutoff || texture.is_some_and(|t| self.textures[t].has_alpha));
+                    if light_caster {
+                        lamp_casters.push(LampCaster {
+                            id,
+                            center,
+                            radius,
+                            layers: m.layers,
+                            hash: {
+                                let mut h = std::hash::DefaultHasher::new();
+                                (id, mesh, gpu_mesh.version, skin.map(|_| frame_index), masked_shadow).hash(&mut h);
+                                bytemuck::bytes_of(&model.to_cols_array()).hash(&mut h);
+                                if masked_shadow {
+                                    (texture.map(|t| self.texture_uids[t]), cutoff.to_bits(), m.color.a.to_bits()).hash(&mut h);
+                                    (m.tiling.x.to_bits(), m.tiling.y.to_bits(), pack_offset(m.offset).to_bits()).hash(&mut h);
+                                }
+                                h.finish()
+                            },
+                        });
+                    }
+                    cands.push(Candidate {
+                        masked_shadow,
+                        outline: {
+                            let c = m.outline_color.to_linear();
+                            [c[0], c[1], c[2], m.outline_width]
+                        },
+                        outline_through: m.outline_through,
+                        layers: m.layers,
+                        shown,
                         id,
+                        sub: sub as u8,
+                        fade: pick.fade,
+                        set: set.is_some(),
+                        batch: 0,
+                        uniform: ObjectUniform {
+                            model: model.to_cols_array_2d(),
+                            normal_matrix: {
+                                let mut n = normal_matrix(&model).to_cols_array_2d();
+                                // The shader finds its layers by the place on the terrain, wherever the terrain is.
+                                if let Some(root) = terrain.and_then(|t| t.object()) {
+                                    let at = mats[root.index() as usize].w_axis;
+                                    (n[0][3], n[1][3], n[2][3]) = (at.x, at.y, at.z);
+                                }
+                                n
+                            },
+                            color: m.color.to_linear(),
+                            data,
+                            info,
+                            pbr: [
+                                m.metallic,
+                                m.roughness,
+                                flag(normal_map.is_some() || fine_maps[2].is_some()),
+                                flag(orm_map.is_some())
+                                    + 2.0 * flag(emissive_map.is_some())
+                                    + 4.0 * flag(normal_two_channel)
+                                    + 8.0 * flag(m.sheen_color.is_some())
+                                    + 128.0 * flag(m.wind > 0.0),
+                            ],
+                            emissive: [emissive[0], emissive[1], emissive[2], cutoff],
+                            coat: [m.clearcoat, m.clearcoat_roughness, m.sheen, m.sheen_roughness],
+                            glass: [m.transmission.clamp(0.0, 1.0), m.ior.clamp(1.0, 3.0), m.thickness.max(0.0), sheen[0]],
+                            glass_tint: {
+                                let a = m.transmission_absorption();
+                                [a[0], a[1], a[2], sheen[1]]
+                            },
+                            subsurface: [m.subsurface, m.subsurface_radius, m.subsurface_thickness, sheen[2]],
+                            subsurface_tint: {
+                                let c = m.subsurface_color.to_linear();
+                                [c[0], c[1], c[2], pack_offset(m.offset)]
+                            },
+                            terrain: terrain_info,
+                            relief: [
+                                if fine_maps[0].is_some() { m.height_scale } else { 0.0 },
+                                m.anisotropy,
+                                m.anisotropy_rotation,
+                                m.layers as f32,
+                            ],
+                            detail: [
+                                m.detail_tiling,
+                                if fine_maps[1].is_some() { m.detail_strength } else { 0.0 },
+                                if fine_maps[2].is_some() { m.detail_strength } else { 0.0 },
+                                flag(normal_maps.two_channel(assets, fine_maps[2])),
+                            ],
+                            extra: [
+                                rs.wind.x * m.wind,
+                                rs.wind.y * m.wind,
+                                if m.wind == 0.0 { 0.0 } else { (t_wind % 6000.0) as f32 },
+                                impostor.map_or(0.0, |i| i.views as f32),
+                            ],
+                            film: [m.iridescence, m.iridescence_thickness, m.iridescence_ior, shows],
+                            light: baked.map_or([0.0; 4], |b| b.record),
+                        },
+                        shader,
+                        variant,
+                        mesh,
+                        skin,
+                        texture,
+                        normal_map,
+                        orm_map,
+                        emissive_map,
+                        fine_maps,
+                        sheen_maps,
+                        map_uvs,
+                        baked: baked.map(|b| b.shape),
+                        depth: -view.transform_point3(center).z,
+                        in_view,
+                        caster,
+                        light_caster,
                         center,
                         radius,
-                        layers: m.layers,
-                        hash: {
-                            let mut h = std::hash::DefaultHasher::new();
-                            (id, mesh, gpu_mesh.version, skin.map(|_| world.time.frame), masked_shadow).hash(&mut h);
-                            bytemuck::bytes_of(&model.to_cols_array()).hash(&mut h);
-                            if masked_shadow {
-                                (texture.map(|t| self.texture_uids[t]), cutoff.to_bits(), m.color.a.to_bits()).hash(&mut h);
-                                (m.tiling.x.to_bits(), m.tiling.y.to_bits(), pack_offset(m.offset).to_bits()).hash(&mut h);
-                            }
-                            h.finish()
-                        },
+                        bounds,
+                        triangles: (gpu_mesh.index_count / 3) as u64,
                     });
                 }
-                cands.push(Candidate {
-                    masked_shadow,
-                    outline: {
-                        let c = m.outline_color.to_linear();
-                        [c[0], c[1], c[2], m.outline_width]
-                    },
-                    outline_through: m.outline_through,
-                    layers: m.layers,
-                    shown,
+                let Some(options) = set.map(|s| s.options()) else { continue };
+                let made = &cands[first_candidate as usize..];
+                let starts: Vec<f32> = picks.iter().flatten().map(|p| p.near).collect();
+                let draw = SetDraw {
                     id,
-                    sub: sub as u8,
-                    fade: pick.fade,
-                    set: set.is_some(),
-                    batch: 0,
-                    uniform: ObjectUniform {
-                        model: model.to_cols_array_2d(),
-                        normal_matrix: {
-                            let mut n = normal_matrix(&model).to_cols_array_2d();
-                            // The shader finds its layers by the place on the terrain, wherever the terrain is.
-                            if let Some(root) = terrain.and_then(|t| t.object()) {
-                                let at = mats[root.index() as usize].w_axis;
-                                (n[0][3], n[1][3], n[2][3]) = (at.x, at.y, at.z);
-                            }
-                            n
-                        },
-                        color: m.color.to_linear(),
-                        data,
-                        info,
-                        pbr: [
-                            m.metallic,
-                            m.roughness,
-                            flag(normal_map.is_some() || fine_maps[2].is_some()),
-                            flag(orm_map.is_some())
-                                + 2.0 * flag(emissive_map.is_some())
-                                + 4.0 * flag(normal_two_channel)
-                                + 8.0 * flag(m.sheen_color.is_some())
-                                + 128.0 * flag(m.wind > 0.0),
-                        ],
-                        emissive: [emissive[0], emissive[1], emissive[2], cutoff],
-                        coat: [m.clearcoat, m.clearcoat_roughness, m.sheen, m.sheen_roughness],
-                        glass: [m.transmission.clamp(0.0, 1.0), m.ior.clamp(1.0, 3.0), m.thickness.max(0.0), sheen[0]],
-                        glass_tint: {
-                            let a = m.transmission_absorption();
-                            [a[0], a[1], a[2], sheen[1]]
-                        },
-                        subsurface: [m.subsurface, m.subsurface_radius, m.subsurface_thickness, sheen[2]],
-                        subsurface_tint: {
-                            let c = m.subsurface_color.to_linear();
-                            [c[0], c[1], c[2], pack_offset(m.offset)]
-                        },
-                        terrain: terrain_info,
-                        relief: [
-                            if fine_maps[0].is_some() { m.height_scale } else { 0.0 },
-                            m.anisotropy,
-                            m.anisotropy_rotation,
-                            m.layers as f32,
-                        ],
-                        detail: [
-                            m.detail_tiling,
-                            if fine_maps[1].is_some() { m.detail_strength } else { 0.0 },
-                            if fine_maps[2].is_some() { m.detail_strength } else { 0.0 },
-                            flag(self.normal_map_is_two_channel(&world.assets, fine_maps[2])),
-                        ],
-                        extra: [rs.wind.x * m.wind, rs.wind.y * m.wind, (t_wind % 6000.0) as f32, impostor.map_or(0.0, |i| i.views as f32)],
-                        film: [m.iridescence, m.iridescence_thickness, m.iridescence_ior, shows],
-                        light: baked.map_or([0.0; 4], |b| b.record),
-                    },
-                    shader,
-                    variant,
-                    mesh,
-                    skin,
-                    texture,
-                    normal_map,
-                    orm_map,
-                    emissive_map,
-                    fine_maps,
-                    sheen_maps,
-                    map_uvs,
-                    baked: baked.map(|b| b.shape),
-                    depth: -view.transform_point3(center).z,
-                    in_view,
-                    caster,
-                    light_caster,
-                    center,
-                    radius,
-                    bounds,
-                    triangles: (gpu_mesh.index_count / 3) as u64,
-                });
+                    levels: (0..made.len())
+                        .map(|i| Level {
+                            candidate: first_candidate + i as u32,
+                            near: starts[i],
+                            far: starts.get(i + 1).copied().unwrap_or(f32::MAX * 0.25),
+                        })
+                        .collect(),
+                    band: lod_band,
+                    fade: (options.distance * options.thin_from.clamp(0.0, 0.92), options.distance),
+                    layers: m.layers,
+                    cells,
+                    skin: set.and_then(|s| s.skin()),
+                };
+                for cell in draw.cells.iter().filter(|c| c.lamps) {
+                    let look = (made[0].masked_shadow, made[0].texture.map(|t| self.texture_uids[t]), m.alpha_cutoff.to_bits());
+                    let mut h = std::hash::DefaultHasher::new();
+                    look.hash(&mut h);
+                    let hash = cell.shadow_hash(&draw, &model, h.finish());
+                    lamp_casters.push(LampCaster { id, center: cell.center, radius: cell.radius, layers: m.layers, hash });
+                }
+                sets.push(draw);
             }
-            let Some(options) = set.map(|s| s.options()) else { continue };
-            let made = &cands[first_candidate as usize..];
-            let starts: Vec<f32> = picks.iter().flatten().map(|p| p.near).collect();
-            let draw = SetDraw {
-                id,
-                levels: (0..made.len())
-                    .map(|i| Level {
-                        candidate: first_candidate + i as u32,
-                        near: starts[i],
-                        far: starts.get(i + 1).copied().unwrap_or(f32::MAX * 0.25),
-                    })
-                    .collect(),
-                band: lod_band,
-                fade: (options.distance * options.thin_from.clamp(0.0, 0.92), options.distance),
-                layers: m.layers,
-                cells,
-                skin: set.and_then(|s| s.skin()),
-            };
-            for cell in draw.cells.iter().filter(|c| c.lamps) {
-                let look = (made[0].masked_shadow, made[0].texture.map(|t| self.texture_uids[t]), m.alpha_cutoff.to_bits());
-                let mut h = std::hash::DefaultHasher::new();
-                look.hash(&mut h);
-                let hash = cell.shadow_hash(&draw, &model, h.finish());
-                lamp_casters.push(LampCaster { id, center: cell.center, radius: cell.radius, layers: m.layers, hash });
+            part
+        };
+        let parts = in_parts(mats.len(), &gather);
+        let (mut lamp_casters, mut sets) = (Vec::new(), Vec::new());
+        cands.reserve(parts.iter().map(|part| part.cands.len()).sum());
+        for mut part in parts {
+            for level in part.sets.iter_mut().flat_map(|set| &mut set.levels) {
+                level.candidate += cands.len() as u32;
             }
-            sets.push(draw);
+            cands.append(&mut part.cands);
+            lamp_casters.append(&mut part.lamp_casters);
+            sets.append(&mut part.sets);
+            if !extra {
+                self.mirrors.known.get_or_insert_default().append(&mut part.mirrors);
+            }
+            self.stream.join(part.wants);
+            stats.culled += part.culled;
+            stats.occluded += part.occluded;
         }
         self.world_matrices = mats;
         self.world_visible = vis;
@@ -1004,16 +1055,21 @@ impl Renderer {
         // Order: opaque grouped by batch (instanced), then transparent back to front.
         let mut order = std::mem::take(&mut self.order);
         order.clear();
+        // A capture of a probe looks in all directions before the cull pass runs. Otherwise a draw of what the camera cannot
+        // see costs time and brings nothing: only its record stays, ready for the moment the camera turns.
+        let everything = gpu && capturing;
+        order.extend((0..cands.len() as u32).filter(|&i| {
+            let c = &cands[i as usize];
+            c.in_view || (everything && c.shown && !c.set)
+        }));
         // One id per distinct draw identity: the opaque order sorts on it instead of on every material binding.
-        let mut ids: HashMap<BatchKey, u32> = HashMap::new();
-        for c in cands.iter_mut() {
+        let mut ids: HashMap<BatchKey, u32, Mixed> = HashMap::default();
+        let mut number = |c: &mut Candidate| {
             let next = ids.len() as u32;
             c.batch = *ids.entry(c.key()).or_insert(next);
-        }
-        if gpu {
-            order.extend((0..cands.len() as u32).filter(|&i| cands[i as usize].shown && !cands[i as usize].set));
-        } else {
-            order.extend((0..cands.len() as u32).filter(|&i| cands[i as usize].in_view));
+        };
+        for &i in &order {
+            number(&mut cands[i as usize]);
         }
         let transparent = |c: &Candidate| c.variant & (VARIANT_ALPHA | VARIANT_ADDITIVE) != 0;
         order.sort_by(|&a, &b| {
@@ -1032,6 +1088,9 @@ impl Renderer {
                 let c = &cands[i as usize];
                 !c.in_view && c.shown && !c.set && !transparent(c)
             }));
+            for &i in &order[color_count..] {
+                number(&mut cands[i as usize]);
+            }
             order[color_count..].sort_by_key(|&i| cands[i as usize].batch);
         }
         let scene_count = order.len();
@@ -1930,4 +1989,31 @@ pub(crate) fn shift_history(history: &mut Option<(u64, Mat4, Mat4)>, camera: &mu
     if let Some((position, _)) = camera {
         *position += by;
     }
+}
+
+/// What a part of the scene adds to the frame.
+#[derive(Default)]
+struct Gathered<'a> {
+    cands: Vec<Candidate>,
+    lamp_casters: Vec<LampCaster>,
+    /// The candidates of their levels count from the start of the part.
+    sets: Vec<SetDraw<'a>>,
+    mirrors: Vec<spark_core::ObjectId>,
+    wants: Wants,
+    culled: u32,
+    occluded: u32,
+}
+
+/// Runs `gather` on all indices below `count`, a part per call.
+#[cfg(not(target_arch = "wasm32"))]
+fn in_parts<'a>(count: usize, gather: &(impl Fn(&std::ops::Range<usize>) -> Gathered<'a> + Sync)) -> Vec<Gathered<'a>> {
+    const PART: usize = 256;
+    let parts: Vec<_> = (0..count).step_by(PART).map(|start| start..(start + PART).min(count)).collect();
+    spark_core::tasks::map(&parts, 1, gather)
+}
+
+/// The browser has one thread, and its graphics handles stay on it.
+#[cfg(target_arch = "wasm32")]
+fn in_parts<'a>(count: usize, gather: &impl Fn(&std::ops::Range<usize>) -> Gathered<'a>) -> Vec<Gathered<'a>> {
+    vec![gather(&(0..count))]
 }

@@ -117,6 +117,10 @@ impl LightmapState {
         self.found.get(&(id, mesh))
     }
 
+    pub fn lit(&self) -> impl Iterator<Item = &Lit> {
+        self.found.values()
+    }
+
     /// How many meshes of objects have baked light.
     pub fn len(&self) -> usize {
         self.found.len()

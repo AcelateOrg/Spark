@@ -4,10 +4,12 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use spark_core::{ObjectId, World, lightmap::Lightmap};
+use spark_core::lightmap::{Lightmap, LightmapState};
+use spark_core::{MeshId, ObjectId, World};
 use wgpu::util::DeviceExt;
 
 use crate::renderer::Renderer;
+use crate::resources::GpuMesh;
 
 /// Binding of the pictures in group 0.
 pub(crate) const LIGHTMAP_BINDING: u32 = 26;
@@ -58,6 +60,14 @@ fn view() -> wgpu::TextureViewDescriptor<'static> {
 impl Renderer {
     /// Uploads the pictures when the game picked other ones.
     pub(crate) fn prepare_lightmap(&mut self, world: &World) {
+        self.upload_lightmap(world);
+        let Some(map) = world.lightmap.map() else { return };
+        for lit in world.lightmap.lit() {
+            self.make_baked_stream(world, lit.mesh, map.surfaces[lit.surface as usize].shape);
+        }
+    }
+
+    fn upload_lightmap(&mut self, world: &World) {
         let wanted = world.lightmap.map();
         if self.lightmaps.map.as_ref().map(Arc::as_ptr) == wanted.map(Arc::as_ptr) {
             return;
@@ -90,18 +100,13 @@ impl Renderer {
         self.lightmaps.view = texture.create_view(&view());
     }
 
-    /// The baked light of an object, as long as it stands where it was baked.
-    pub(crate) fn baked_light(&mut self, world: &World, id: ObjectId, mesh: usize, model: &spark_core::Mat4) -> Option<Baked> {
-        let map = world.lightmap.map()?;
-        let lit = world.lightmap.of(id, spark_core::MeshId(mesh as u32)).filter(|lit| lit.fits(model))?;
-        let surface = &map.surfaces[lit.surface as usize];
-        let mesh = lit.mesh.0 as usize;
-        self.meshes.get(mesh)?.as_ref()?;
-        let key = (mesh, surface.shape);
+    fn make_baked_stream(&mut self, world: &World, mesh: MeshId, shape: u32) {
+        let key = (mesh.0 as usize, shape);
+        let Some(map) = world.lightmap.map() else { return };
         if !self.lightmaps.streams.contains_key(&key) {
-            let uvs = &map.shapes[surface.shape as usize].uvs;
-            let data = world.assets.mesh(lit.mesh).filter(|m| m.vertices.len() == uvs.len());
-            let second = world.assets.mesh_uv2(lit.mesh);
+            let uvs = &map.shapes[shape as usize].uvs;
+            let data = world.assets.mesh(mesh).filter(|m| m.vertices.len() == uvs.len());
+            let second = world.assets.mesh_uv2(mesh);
             let buffer = data.map(|m| {
                 let stream: Vec<[f32; 4]> = m
                     .vertices
@@ -120,7 +125,25 @@ impl Renderer {
             });
             self.lightmaps.streams.insert(key, buffer);
         }
-        self.lightmaps.streams[&key].as_ref()?;
+    }
+}
+
+impl Lightmaps {
+    /// The baked light of an object, as long as it stands where it was baked.
+    pub(crate) fn of(
+        &self,
+        meshes: &[Option<GpuMesh>],
+        baked: &LightmapState,
+        id: ObjectId,
+        mesh: usize,
+        model: &spark_core::Mat4,
+    ) -> Option<Baked> {
+        let map = baked.map()?;
+        let lit = baked.of(id, MeshId(mesh as u32)).filter(|lit| lit.fits(model))?;
+        let surface = &map.surfaces[lit.surface as usize];
+        let mesh = lit.mesh.0 as usize;
+        meshes.get(mesh)?.as_ref()?;
+        self.streams.get(&(mesh, surface.shape))?.as_ref()?;
         let [w, h, x, y] = surface.rect;
         // A corner at the very edge of a page must not read as the next page.
         Some(Baked { mesh, shape: surface.shape, record: [w, h, surface.page as f32 + x.min(0.999), y] })

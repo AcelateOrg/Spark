@@ -108,8 +108,7 @@ impl Renderer {
 
     /// Asset shader `id` if it exists and is of `kind`.
     pub(crate) fn asset_shader(&self, id: Option<spark_core::ShaderId>, kind: ShaderKind) -> Option<ShaderRef> {
-        let i = id?.0 as usize;
-        (self.shaders.get(i)?.kind == kind).then_some(ShaderRef::Asset(i))
+        asset_shader(&self.shaders, id, kind)
     }
 
     /// Builds the pipeline of `r` for `format` if needed. `false` = the shader cannot be used.
@@ -377,4 +376,10 @@ pub(crate) fn ensure_pipeline(device: &wgpu::Device, layout: &wgpu::PipelineLayo
         }
     };
     s.pipelines.insert(key, pipeline);
+}
+
+/// See [`Renderer::asset_shader`].
+pub(crate) fn asset_shader(shaders: &[GpuShader], id: Option<spark_core::ShaderId>, kind: ShaderKind) -> Option<ShaderRef> {
+    let i = id?.0 as usize;
+    (shaders.get(i)?.kind == kind).then_some(ShaderRef::Asset(i))
 }
