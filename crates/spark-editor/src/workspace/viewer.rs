@@ -141,6 +141,7 @@ pub(crate) fn insert_presets() -> Vec<InsertPreset> {
         preset(icon::CYLINDER, shape, "hierarchy.cylinder", "insert.cylinder_hint", Group::Shape, NewNode::cylinder()),
         preset(icon::PLANE, shape, "hierarchy.plane", "insert.plane_hint", Group::Shape, NewNode::plane()),
         preset(icon::QUAD, shape, "hierarchy.quad", "insert.quad_hint", Group::Shape, NewNode::quad()),
+        preset(icon::MODEL, shape, "hierarchy.solid", "insert.solid_hint", Group::Shape, NewNode::Solid),
         preset(icon::POINT_LIGHT, theme::WARN, "hierarchy.point_light", "insert.point_light_hint", Group::Light, NewNode::PointLight),
         preset(icon::SPOT_LIGHT, theme::WARN, "hierarchy.spot_light", "insert.spot_light_hint", Group::Light, NewNode::SpotLight),
         preset(icon::CAMERA, theme::INFO, "hierarchy.camera", "insert.camera_hint", Group::Other, NewNode::Camera),

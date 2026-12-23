@@ -2127,6 +2127,117 @@
       ]
     },
     {
+      "name": "SolidPaint",
+      "def": "{ name: string?, color: ColorLike?, texture: string?, normal_map: string?, metallic: number?, roughness: number?, emissive: ColorLike?, surface: string?, }",
+      "doc": "A material for single faces of a solid.",
+      "fields": [
+        {
+          "name": "name",
+          "ty": "string?",
+          "doc": ""
+        },
+        {
+          "name": "color",
+          "ty": "ColorLike?",
+          "doc": ""
+        },
+        {
+          "name": "texture",
+          "ty": "string?",
+          "doc": "paths of pictures"
+        },
+        {
+          "name": "normal_map",
+          "ty": "string?",
+          "doc": ""
+        },
+        {
+          "name": "metallic",
+          "ty": "number?",
+          "doc": "0 to 1 (default 0 and 0.9)"
+        },
+        {
+          "name": "roughness",
+          "ty": "number?",
+          "doc": ""
+        },
+        {
+          "name": "emissive",
+          "ty": "ColorLike?",
+          "doc": ""
+        },
+        {
+          "name": "surface",
+          "ty": "string?",
+          "doc": "what it is made of, for steps and hits (a name from surfaces.toml)"
+        }
+      ]
+    },
+    {
+      "name": "SolidSpec",
+      "def": "{ shape: SolidShape?, mode: (\"separate\" | \"join\" | \"cut\" | \"common\")?, tile: number?, smooth: number?, paints: { SolidPaint }?, }",
+      "doc": "The `solid` component of an object: a form of flat faces that can be reshaped, joined and cut.",
+      "fields": [
+        {
+          "name": "shape",
+          "ty": "SolidShape?",
+          "doc": "default: a cube of 1 m"
+        },
+        {
+          "name": "mode",
+          "ty": "(\"separate\" | \"join\" | \"cut\" | \"common\")?",
+          "doc": "what it does to the solid it is a child of: nothing, become one body with it, cut a hole in it, or leave only what is\ninside of both (default \"separate\")"
+        },
+        {
+          "name": "tile",
+          "ty": "number?",
+          "doc": "metres one repeat of a texture covers (default 1)"
+        },
+        {
+          "name": "smooth",
+          "ty": "number?",
+          "doc": "degrees: faces that meet at a smaller angle are shaded as one round surface (default 0, every edge is sharp)"
+        },
+        {
+          "name": "paints",
+          "ty": "{ SolidPaint }?",
+          "doc": "materials for single faces, see `shape:paint`; the other faces have the material of the object"
+        }
+      ]
+    },
+    {
+      "name": "SolidHit",
+      "def": "{ point: vector, normal: vector, distance: number, paint: number, face: number?, }",
+      "doc": "",
+      "fields": [
+        {
+          "name": "point",
+          "ty": "vector",
+          "doc": "in the world"
+        },
+        {
+          "name": "normal",
+          "ty": "vector",
+          "doc": ""
+        },
+        {
+          "name": "distance",
+          "ty": "number",
+          "doc": ""
+        },
+        {
+          "name": "paint",
+          "ty": "number",
+          "doc": "0 = the material of the object, 1 = the first of `paints` and so on"
+        },
+        {
+          "name": "face",
+          "ty": "number?",
+          "doc": "the face of the solid's own shape; absent on a side that a cut or a joined solid made"
+        }
+      ]
+    },
+    {
       "name": "BlocksSpec",
       "def": "{ palette: string, cell: vector?, shadows: boolean?, distance: number?, layer: string?, }",
       "doc": "The `blocks` component of an object: a level of pieces that stand in the cells of a grid.",
@@ -10418,6 +10529,444 @@
       "doc": "The level of an object's `blocks` component (`obj:blocks()`). Cells are vectors of whole numbers."
     },
     {
+      "name": "SolidShape",
+      "fields": [
+        {
+          "name": "read faces",
+          "ty": "number",
+          "doc": "How many faces there are."
+        },
+        {
+          "name": "read points",
+          "ty": "{ vector }",
+          "doc": ""
+        },
+        {
+          "name": "read closed",
+          "ty": "boolean",
+          "doc": "Whether there are no holes, so that it has an inside. Only such a shape joins and cuts well."
+        }
+      ],
+      "methods": [
+        {
+          "name": "normal",
+          "generics": "",
+          "params": [
+            {
+              "name": "face",
+              "ty": "number",
+              "optional": false
+            }
+          ],
+          "ret": "vector",
+          "doc": ""
+        },
+        {
+          "name": "center",
+          "generics": "",
+          "params": [
+            {
+              "name": "face",
+              "ty": "number",
+              "optional": false
+            }
+          ],
+          "ret": "vector",
+          "doc": ""
+        },
+        {
+          "name": "corners",
+          "generics": "",
+          "params": [
+            {
+              "name": "face",
+              "ty": "number",
+              "optional": false
+            }
+          ],
+          "ret": "{ number }",
+          "doc": "Numbers of the points of a face, counter-clockwise from outside."
+        },
+        {
+          "name": "facing",
+          "generics": "",
+          "params": [
+            {
+              "name": "dir",
+              "ty": "vector",
+              "optional": false
+            },
+            {
+              "name": "angle",
+              "ty": "number?",
+              "optional": true
+            }
+          ],
+          "ret": "{ number }",
+          "doc": "Faces that look in a direction, up to `angle` away from it (default 0.1)."
+        },
+        {
+          "name": "raycast",
+          "generics": "",
+          "params": [
+            {
+              "name": "origin",
+              "ty": "vector",
+              "optional": false
+            },
+            {
+              "name": "dir",
+              "ty": "vector",
+              "optional": false
+            }
+          ],
+          "ret": "(number?, number?)",
+          "doc": "The first face a ray meets from outside, and how far it is. In the space of the shape."
+        },
+        {
+          "name": "bounds",
+          "generics": "",
+          "params": [],
+          "ret": "(vector?, vector?)",
+          "doc": ""
+        },
+        {
+          "name": "push",
+          "generics": "",
+          "params": [
+            {
+              "name": "faces",
+              "ty": "number | { number }",
+              "optional": false
+            },
+            {
+              "name": "distance",
+              "ty": "number",
+              "optional": false
+            }
+          ],
+          "ret": "()",
+          "doc": "Moves faces out (or in with a negative number); the faces next to them follow."
+        },
+        {
+          "name": "extrude",
+          "generics": "",
+          "params": [
+            {
+              "name": "faces",
+              "ty": "number | { number }",
+              "optional": false
+            },
+            {
+              "name": "distance",
+              "ty": "number",
+              "optional": false
+            }
+          ],
+          "ret": "()",
+          "doc": "Pulls faces out with new sides around them."
+        },
+        {
+          "name": "inset",
+          "generics": "",
+          "params": [
+            {
+              "name": "faces",
+              "ty": "number | { number }",
+              "optional": false
+            },
+            {
+              "name": "amount",
+              "ty": "number",
+              "optional": false
+            }
+          ],
+          "ret": "()",
+          "doc": "Draws a smaller face inside of a face, with a frame around it."
+        },
+        {
+          "name": "split",
+          "generics": "",
+          "params": [
+            {
+              "name": "point",
+              "ty": "vector",
+              "optional": false
+            },
+            {
+              "name": "normal",
+              "ty": "vector",
+              "optional": false
+            }
+          ],
+          "ret": "()",
+          "doc": "Splits the faces that a plane goes through, without changing the form."
+        },
+        {
+          "name": "slice",
+          "generics": "",
+          "params": [
+            {
+              "name": "point",
+              "ty": "vector",
+              "optional": false
+            },
+            {
+              "name": "normal",
+              "ty": "vector",
+              "optional": false
+            }
+          ],
+          "ret": "()",
+          "doc": "Cuts off what lies in front of a plane and closes the cut."
+        },
+        {
+          "name": "hollow",
+          "generics": "",
+          "params": [
+            {
+              "name": "wall",
+              "ty": "number",
+              "optional": false
+            }
+          ],
+          "ret": "()",
+          "doc": "Leaves walls of this thickness with an empty room inside."
+        },
+        {
+          "name": "delete",
+          "generics": "",
+          "params": [
+            {
+              "name": "faces",
+              "ty": "number | { number }",
+              "optional": false
+            }
+          ],
+          "ret": "()",
+          "doc": ""
+        },
+        {
+          "name": "fill",
+          "generics": "",
+          "params": [],
+          "ret": "number",
+          "doc": "Closes holes with a face each and returns how many there were."
+        },
+        {
+          "name": "flip",
+          "generics": "",
+          "params": [],
+          "ret": "()",
+          "doc": "Turns the shape inside out."
+        },
+        {
+          "name": "move_point",
+          "generics": "",
+          "params": [
+            {
+              "name": "point",
+              "ty": "number",
+              "optional": false
+            },
+            {
+              "name": "by",
+              "ty": "vector",
+              "optional": false
+            }
+          ],
+          "ret": "()",
+          "doc": ""
+        },
+        {
+          "name": "transform",
+          "generics": "",
+          "params": [
+            {
+              "name": "position",
+              "ty": "vector?",
+              "optional": true
+            },
+            {
+              "name": "rotation",
+              "ty": "vector?",
+              "optional": true
+            },
+            {
+              "name": "scale",
+              "ty": "(number | vector)?",
+              "optional": true
+            }
+          ],
+          "ret": "()",
+          "doc": ""
+        },
+        {
+          "name": "append",
+          "generics": "",
+          "params": [
+            {
+              "name": "other",
+              "ty": "SolidShape",
+              "optional": false
+            }
+          ],
+          "ret": "()",
+          "doc": "Adds the faces of another shape. To really join two bodies use objects with `mode = \"join\"`."
+        },
+        {
+          "name": "paint",
+          "generics": "",
+          "params": [
+            {
+              "name": "faces",
+              "ty": "number | { number }",
+              "optional": false
+            },
+            {
+              "name": "paint",
+              "ty": "number",
+              "optional": false
+            }
+          ],
+          "ret": "()",
+          "doc": "Which material faces have: 0 = that of the object, 1 = the first of `paints` and so on."
+        },
+        {
+          "name": "texture",
+          "generics": "",
+          "params": [
+            {
+              "name": "faces",
+              "ty": "number | { number }",
+              "optional": false
+            },
+            {
+              "name": "opts",
+              "ty": "{ shift: (vector | { number })?, turn: number?, scale: (vector | { number })? }",
+              "optional": false
+            }
+          ],
+          "ret": "()",
+          "doc": "How the texture lies on faces: moved (metres), turned and scaled."
+        },
+        {
+          "name": "copy",
+          "generics": "",
+          "params": [],
+          "ret": "SolidShape",
+          "doc": ""
+        },
+        {
+          "name": "mesh",
+          "generics": "",
+          "params": [
+            {
+              "name": "tile",
+              "ty": "number?",
+              "optional": true
+            },
+            {
+              "name": "smooth",
+              "ty": "number?",
+              "optional": true
+            }
+          ],
+          "ret": "Mesh",
+          "doc": "A mesh for anything that takes one, in one material."
+        },
+        {
+          "name": "to_text",
+          "generics": "",
+          "params": [],
+          "ret": "string",
+          "doc": "The shape as text, for saves and the network (see `Solid.from_text`)."
+        }
+      ],
+      "doc": "A form of flat faces, made by `Solid`. It is a value to work on: an object shows what it was given last. Faces and points\nare counted from 1, and a face keeps its number while others are added. A change that cannot be made is an error and\nleaves the shape as it was. Angles are radians."
+    },
+    {
+      "name": "SolidPart",
+      "fields": [
+        {
+          "name": "shape",
+          "ty": "SolidShape",
+          "doc": "A copy. Assign it after a change, or use `edit`."
+        },
+        {
+          "name": "mode",
+          "ty": "\"separate\" | \"join\" | \"cut\" | \"common\"",
+          "doc": ""
+        },
+        {
+          "name": "tile",
+          "ty": "number",
+          "doc": ""
+        },
+        {
+          "name": "smooth",
+          "ty": "number",
+          "doc": ""
+        },
+        {
+          "name": "paints",
+          "ty": "{ SolidPaint }",
+          "doc": ""
+        },
+        {
+          "name": "read problem",
+          "ty": "string?",
+          "doc": "Why joining or cutting failed; nil when all is well."
+        }
+      ],
+      "methods": [
+        {
+          "name": "edit",
+          "generics": "",
+          "params": [
+            {
+              "name": "change",
+              "ty": "(shape: SolidShape) -> ()",
+              "optional": false
+            }
+          ],
+          "ret": "()",
+          "doc": "Changes the shape: `s:edit(function(shape) shape:extrude(1, 2) end)`."
+        },
+        {
+          "name": "raycast",
+          "generics": "",
+          "params": [
+            {
+              "name": "origin",
+              "ty": "vector",
+              "optional": false
+            },
+            {
+              "name": "dir",
+              "ty": "vector",
+              "optional": false
+            },
+            {
+              "name": "max",
+              "ty": "number?",
+              "optional": true
+            }
+          ],
+          "ret": "SolidHit?",
+          "doc": "The first side a ray of the world meets, those made by cuts included (default 1000 m)."
+        },
+        {
+          "name": "bake",
+          "generics": "",
+          "params": [],
+          "ret": "()",
+          "doc": "Makes the solid and all that joins and cuts it one shape, and destroys those children."
+        }
+      ],
+      "doc": "The `solid` component of an object (`obj:solid()`)."
+    },
+    {
       "name": "SoundEmitter",
       "fields": [
         {
@@ -12085,6 +12634,19 @@
           ],
           "ret": "BlockLevel",
           "doc": "With the path of a palette or a table: gives the object a level of pieces, or replaces it. Without: the one it has."
+        },
+        {
+          "name": "solid",
+          "generics": "",
+          "params": [
+            {
+              "name": "spec",
+              "ty": "(SolidShape | SolidSpec)?",
+              "optional": true
+            }
+          ],
+          "ret": "SolidPart",
+          "doc": "With a shape or a table: makes the object a solid, or replaces it. Without: the one it has."
         },
         {
           "name": "root_motion",
@@ -19929,6 +20491,202 @@
         }
       ],
       "doc": ""
+    },
+    {
+      "name": "Solid",
+      "members": [
+        {
+          "Function": {
+            "name": "box",
+            "generics": "",
+            "params": [
+              {
+                "name": "size",
+                "ty": "vector",
+                "optional": false
+              }
+            ],
+            "ret": "SolidShape",
+            "doc": ""
+          }
+        },
+        {
+          "Function": {
+            "name": "cylinder",
+            "generics": "",
+            "params": [
+              {
+                "name": "size",
+                "ty": "vector",
+                "optional": false
+              },
+              {
+                "name": "sides",
+                "ty": "number?",
+                "optional": true
+              }
+            ],
+            "ret": "SolidShape",
+            "doc": "`sides` around the vertical axis (default 16)"
+          }
+        },
+        {
+          "Function": {
+            "name": "cone",
+            "generics": "",
+            "params": [
+              {
+                "name": "size",
+                "ty": "vector",
+                "optional": false
+              },
+              {
+                "name": "sides",
+                "ty": "number?",
+                "optional": true
+              }
+            ],
+            "ret": "SolidShape",
+            "doc": ""
+          }
+        },
+        {
+          "Function": {
+            "name": "sphere",
+            "generics": "",
+            "params": [
+              {
+                "name": "size",
+                "ty": "vector",
+                "optional": false
+              },
+              {
+                "name": "sides",
+                "ty": "number?",
+                "optional": true
+              }
+            ],
+            "ret": "SolidShape",
+            "doc": ""
+          }
+        },
+        {
+          "Function": {
+            "name": "wedge",
+            "generics": "",
+            "params": [
+              {
+                "name": "size",
+                "ty": "vector",
+                "optional": false
+              }
+            ],
+            "ret": "SolidShape",
+            "doc": ""
+          }
+        },
+        {
+          "Function": {
+            "name": "stairs",
+            "generics": "",
+            "params": [
+              {
+                "name": "size",
+                "ty": "vector",
+                "optional": false
+              },
+              {
+                "name": "steps",
+                "ty": "number?",
+                "optional": true
+              }
+            ],
+            "ret": "SolidShape",
+            "doc": "without `steps` each one is about 18 cm high"
+          }
+        },
+        {
+          "Function": {
+            "name": "arch",
+            "generics": "",
+            "params": [
+              {
+                "name": "size",
+                "ty": "vector",
+                "optional": false
+              },
+              {
+                "name": "wall",
+                "ty": "number?",
+                "optional": true
+              },
+              {
+                "name": "sides",
+                "ty": "number?",
+                "optional": true
+              }
+            ],
+            "ret": "SolidShape",
+            "doc": "a bow over an opening; `wall` is how thick it is (default 0.15 of the width)"
+          }
+        },
+        {
+          "Function": {
+            "name": "prism",
+            "generics": "",
+            "params": [
+              {
+                "name": "outline",
+                "ty": "{ vector }",
+                "optional": false
+              },
+              {
+                "name": "height",
+                "ty": "number",
+                "optional": false
+              }
+            ],
+            "ret": "SolidShape",
+            "doc": "an outline on the ground (x and z of the points) pulled up; it may have dents"
+          }
+        },
+        {
+          "Function": {
+            "name": "custom",
+            "generics": "",
+            "params": [
+              {
+                "name": "points",
+                "ty": "{ vector }",
+                "optional": false
+              },
+              {
+                "name": "faces",
+                "ty": "{ { number } }",
+                "optional": false
+              }
+            ],
+            "ret": "SolidShape",
+            "doc": "points, and for each face the numbers of its points, counter-clockwise from outside"
+          }
+        },
+        {
+          "Function": {
+            "name": "from_text",
+            "generics": "",
+            "params": [
+              {
+                "name": "text",
+                "ty": "string",
+                "optional": false
+              }
+            ],
+            "ret": "SolidShape",
+            "doc": ""
+          }
+        }
+      ],
+      "doc": "Shapes for the `solid` component. They stand on y = 0 with their middle at the origin; stairs and slopes rise towards -Z."
     },
     {
       "name": "Blocks",
@@ -28676,6 +29434,115 @@
             "luau_type": "{ string }",
             "doc": "Which piece stands where: a line per chunk of 16 x 16 x 16 cells.",
             "default": [],
+            "read_only": false,
+            "hidden": true,
+            "transient": false
+          }
+        ]
+      },
+      {
+        "name": "solid",
+        "doc": "A form made of flat faces that can be reshaped, joined and cut.",
+        "required": false,
+        "lua_scope": "handle:solid",
+        "fields": [
+          {
+            "name": "mode",
+            "kind": "enum",
+            "luau_type": "\"separate\" | \"join\" | \"cut\" | \"common\"",
+            "doc": "What it does to the solid it is a child of.",
+            "default": "separate",
+            "read_only": false,
+            "hidden": false,
+            "transient": false,
+            "variants": [
+              {
+                "name": "separate",
+                "doc": "Nothing: it is a body of its own.",
+                "fields": []
+              },
+              {
+                "name": "join",
+                "doc": "Becomes one body with it.",
+                "fields": []
+              },
+              {
+                "name": "cut",
+                "doc": "Cuts a hole: a door, a window, a tunnel.",
+                "fields": []
+              },
+              {
+                "name": "common",
+                "doc": "Leaves only what is inside of both.",
+                "fields": []
+              }
+            ]
+          },
+          {
+            "name": "tile",
+            "kind": "float",
+            "luau_type": "number",
+            "doc": "Metres one repeat of a texture covers.",
+            "default": 1.0,
+            "range": {
+              "min": 0.01,
+              "max": 1000.0,
+              "clamp": true
+            },
+            "step": 0.1,
+            "unit": "m",
+            "read_only": false,
+            "hidden": false,
+            "transient": false
+          },
+          {
+            "name": "smooth",
+            "kind": "float",
+            "luau_type": "number",
+            "doc": "Faces that meet at a smaller angle than this are shaded as one round surface; 0 = every edge is sharp.",
+            "default": 0.0,
+            "range": {
+              "min": 0.0,
+              "max": 180.0,
+              "clamp": true
+            },
+            "step": 1.0,
+            "unit": "deg",
+            "read_only": false,
+            "hidden": false,
+            "transient": false
+          },
+          {
+            "name": "paints",
+            "kind": "list",
+            "luau_type": "{ SolidPaint }",
+            "doc": "Materials for single faces. Faces without one have the material of the object.",
+            "default": [],
+            "read_only": false,
+            "hidden": false,
+            "transient": false
+          },
+          {
+            "name": "shape",
+            "kind": "list",
+            "luau_type": "{ string }",
+            "doc": "Points and faces, a line each.",
+            "default": [
+              "p -0.5 0 0.5",
+              "p 0.5 0 0.5",
+              "p 0.5 0 -0.5",
+              "p -0.5 0 -0.5",
+              "p -0.5 1 0.5",
+              "p 0.5 1 0.5",
+              "p 0.5 1 -0.5",
+              "p -0.5 1 -0.5",
+              "f 4 5 6 7",
+              "f 3 2 1 0",
+              "f 0 1 5 4",
+              "f 1 2 6 5",
+              "f 2 3 7 6",
+              "f 3 0 4 7"
+            ],
             "read_only": false,
             "hidden": true,
             "transient": false

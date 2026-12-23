@@ -74,6 +74,7 @@ pub(crate) fn glyph(cmd: Cmd) -> &'static str {
         C::ToolMove | C::DropFloor | C::DropSurface | C::DropGroup | C::AlignNormal => icon::MOVE,
         C::ToolRotate => icon::ROTATE,
         C::ToolScale => icon::SCALE,
+        C::ToolSolids => icon::MODEL,
         C::ToggleAxes => icon::WORLD,
         C::TogglePivot | C::ToggleGizmo | C::Isolate | C::IsolateAdd | C::IsolateRemove => icon::LOCAL,
         C::ToggleSnap => icon::SNAP,

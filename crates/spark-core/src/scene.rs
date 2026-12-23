@@ -204,6 +204,8 @@ pub struct Object {
     pub soft_body: Option<crate::soft::SoftBody>,
     /// A level of pieces on a grid: the `blocks` component.
     pub blocks: Option<crate::blocks::Blocks>,
+    /// A form of flat faces that can be reshaped: the `solid` component. It makes the mesh.
+    pub solid: Option<crate::solid::Solid>,
     /// Authored navigation obstacle component.
     pub nav_obstacle: Option<NavObstacle>,
     /// Script attached to the object (`None` = none). Changed through [`Scene::set_script`] (or set before
@@ -267,6 +269,7 @@ impl Object {
             && self.sound.is_none()
             && self.soft_body.is_none()
             && self.blocks.is_none()
+            && self.solid.is_none()
             && self.nav_obstacle.is_none()
             && self.script.is_none()
     }
@@ -308,6 +311,7 @@ impl Object {
             sound: None,
             soft_body: None,
             blocks: None,
+            solid: None,
             nav_obstacle: None,
             script: None,
             camera: None,
@@ -729,6 +733,7 @@ impl Slot {
                 || o.sound.is_some()
                 || o.soft_body.is_some()
                 || o.blocks.is_some()
+                || o.solid.is_some()
         })
     }
 
@@ -1677,6 +1682,7 @@ impl Scene {
                 ("animator", o.animator.is_some()),
                 ("cloth", o.cloth.is_some()),
                 ("soft_body", o.soft_body.is_some()),
+                ("solid", o.solid.is_some()),
                 ("vehicle", o.vehicle.is_some()),
             ]
             .iter()

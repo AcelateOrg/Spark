@@ -434,6 +434,7 @@ impl UserData for Obj {
         crate::sequence::add_object_methods(m);
         crate::music::add_object_methods(m);
         crate::blocks::add_object_methods(m);
+        crate::solid::add_object_methods(m);
         crate::trail::add_object_methods(m);
         crate::skeleton2d::add_object_methods(m);
         m.add_method("exists", |lua, this, ()| with(lua, |w| Ok(w.scene.contains(this.0))));

@@ -412,6 +412,7 @@ impl World {
         self.update_terrains();
         sync(self);
         crate::blocks::build::sync(self);
+        crate::solid::sync(self);
         crate::instances::update(self);
         crate::water::update(self);
     }

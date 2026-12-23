@@ -73,6 +73,7 @@ mod sequence;
 mod shader;
 mod skeleton2d;
 mod soft;
+mod solid;
 mod spline;
 mod subtitles;
 mod synth;

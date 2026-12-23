@@ -32,6 +32,7 @@ impl SceneView {
             self.candidate = None;
             self.marquee = None;
             self.cancel_drag(doc);
+            self.undo_drag(doc);
             return;
         }
         let engaged = response.is_pointer_button_down_on() && ui.input(|i| i.pointer.any_pressed());
@@ -47,7 +48,9 @@ impl SceneView {
         let click = self.fly(ui, response, doc);
         self.keys(ui, response, doc, events);
         if !self.looking && self.secondary.is_none() && !popup {
-            if self.building() {
+            if self.shaping() {
+                self.shape_mouse(ui, response, doc, events);
+            } else if self.building() {
                 self.build_mouse(ui, response, response.rect, doc);
             } else if self.painting() {
                 self.paint_mouse(ui, response, response.rect, doc);

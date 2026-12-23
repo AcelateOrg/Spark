@@ -309,6 +309,28 @@ The player needs the matching imported mesh. Set `lod = true` for that model in 
 run `spark import . --asset models/bridge.glb --json`. A tiny mesh or one with skinning or morph targets
 may have no simplified levels. Keep the base recipe when no compatible level is available.
 
+### Solids
+
+A `solid` is a shape of flat faces that is written into the scene itself: walls, floors, ramps, rooms. The Shape tool of
+the editor makes them. The mesh and the collider are built from the faces, so the node has no `mesh`.
+
+```toml
+[node.solid]
+tile = 2.0        # metres per repeat of a texture
+smooth = 40.0     # edges flatter than this many degrees are shaded round
+paints = [{ name = "brick", color = "#c05a40", texture = "brick.png", surface = "brick" }]
+shape = [
+  "p 0 0 0", "p 2 0 0", "p 0 0 -2", "p 0 2 0",
+  "f 0 2 1", "f 0 1 3", "f 1 2 3 paint=1", "f 2 0 3 shift=0.5,0 turn=90 scale=2,2",
+]
+```
+
+- `p x y z` is a point. `f a b c ...` is a face: the numbers of its points, counted from 0, against the clock seen from
+  outside. `paint=1` gives it the first entry of `paints`; without it the face has the material of the node.
+- `shift`, `turn` (degrees) and `scale` place the texture on that face.
+- `mode` of a solid whose parent is a solid: `"separate"` (its own body, the default), `"join"`, `"cut"` (a hole in the
+  parent) or `"common"` (only what both share is left). Move the child to move the hole.
+
 ### Animation machines
 
 `[node.animator]` is the animation state machine of a model node: the states it plays, the transitions between them and

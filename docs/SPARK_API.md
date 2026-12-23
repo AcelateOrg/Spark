@@ -264,6 +264,12 @@ A `blocks` component builds a level from the pieces of a palette on a 3D grid.
 
 [Read Terrain](api/terrain.md#levels-from-pieces).
 
+## Levels from solids
+
+A `solid` component is a form of flat faces that is pulled, cut and painted.
+
+[Read Terrain](api/terrain.md#levels-from-solids).
+
 ## Instances and foliage
 
 Thousands of copies in a few draw calls: placed by hand, or grass and forests grown by a rule.

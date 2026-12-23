@@ -898,6 +898,40 @@ export type SoundSpec = {
     -- spoken: played in the language of the game (see locale.asset), with the `.srt` or `.vtt` file next to it as subtitles
     voice: boolean?,
 }
+-- A material for single faces of a solid.
+export type SolidPaint = {
+    name: string?,
+    color: ColorLike?,
+    -- paths of pictures
+    texture: string?, normal_map: string?,
+    -- 0 to 1 (default 0 and 0.9)
+    metallic: number?, roughness: number?,
+    emissive: ColorLike?,
+    -- what it is made of, for steps and hits (a name from surfaces.toml)
+    surface: string?,
+}
+-- The `solid` component of an object: a form of flat faces that can be reshaped, joined and cut.
+export type SolidSpec = {
+    -- default: a cube of 1 m
+    shape: SolidShape?,
+    -- what it does to the solid it is a child of: nothing, become one body with it, cut a hole in it, or leave only what is
+    -- inside of both (default "separate")
+    mode: ("separate" | "join" | "cut" | "common")?,
+    -- metres one repeat of a texture covers (default 1)
+    tile: number?,
+    -- degrees: faces that meet at a smaller angle are shaded as one round surface (default 0, every edge is sharp)
+    smooth: number?,
+    -- materials for single faces, see `shape:paint`; the other faces have the material of the object
+    paints: { SolidPaint }?,
+}
+export type SolidHit = {
+    -- in the world
+    point: vector, normal: vector, distance: number,
+    -- 0 = the material of the object, 1 = the first of `paints` and so on
+    paint: number,
+    -- the face of the solid's own shape; absent on a side that a cut or a joined solid made
+    face: number?,
+}
 -- The `blocks` component of an object: a level of pieces that stand in the cells of a grid.
 export type BlocksSpec = {
     -- the `.blocks` file with the pieces
@@ -1691,6 +1725,74 @@ declare extern type BlockLevel with
     function from_text(self, text: string): ()
 end
 
+-- A form of flat faces, made by `Solid`. It is a value to work on: an object shows what it was given last. Faces and points
+-- are counted from 1, and a face keeps its number while others are added. A change that cannot be made is an error and
+-- leaves the shape as it was. Angles are radians.
+declare extern type SolidShape with
+    -- How many faces there are.
+    read faces: number
+    read points: { vector }
+    -- Whether there are no holes, so that it has an inside. Only such a shape joins and cuts well.
+    read closed: boolean
+    function normal(self, face: number): vector
+    function center(self, face: number): vector
+    -- Numbers of the points of a face, counter-clockwise from outside.
+    function corners(self, face: number): { number }
+    -- Faces that look in a direction, up to `angle` away from it (default 0.1).
+    function facing(self, dir: vector, angle: number?): { number }
+    -- The first face a ray meets from outside, and how far it is. In the space of the shape.
+    function raycast(self, origin: vector, dir: vector): (number?, number?)
+    function bounds(self): (vector?, vector?)
+    -- Moves faces out (or in with a negative number); the faces next to them follow.
+    function push(self, faces: number | { number }, distance: number): ()
+    -- Pulls faces out with new sides around them.
+    function extrude(self, faces: number | { number }, distance: number): ()
+    -- Draws a smaller face inside of a face, with a frame around it.
+    function inset(self, faces: number | { number }, amount: number): ()
+    -- Splits the faces that a plane goes through, without changing the form.
+    function split(self, point: vector, normal: vector): ()
+    -- Cuts off what lies in front of a plane and closes the cut.
+    function slice(self, point: vector, normal: vector): ()
+    -- Leaves walls of this thickness with an empty room inside.
+    function hollow(self, wall: number): ()
+    function delete(self, faces: number | { number }): ()
+    -- Closes holes with a face each and returns how many there were.
+    function fill(self): number
+    -- Turns the shape inside out.
+    function flip(self): ()
+    function move_point(self, point: number, by: vector): ()
+    function transform(self, position: vector?, rotation: vector?, scale: (number | vector)?): ()
+    -- Adds the faces of another shape. To really join two bodies use objects with `mode = "join"`.
+    function append(self, other: SolidShape): ()
+    -- Which material faces have: 0 = that of the object, 1 = the first of `paints` and so on.
+    function paint(self, faces: number | { number }, paint: number): ()
+    -- How the texture lies on faces: moved (metres), turned and scaled.
+    function texture(self, faces: number | { number }, opts: { shift: (vector | { number })?, turn: number?, scale: (vector | { number })? }): ()
+    function copy(self): SolidShape
+    -- A mesh for anything that takes one, in one material.
+    function mesh(self, tile: number?, smooth: number?): Mesh
+    -- The shape as text, for saves and the network (see `Solid.from_text`).
+    function to_text(self): string
+end
+
+-- The `solid` component of an object (`obj:solid()`).
+declare extern type SolidPart with
+    -- A copy. Assign it after a change, or use `edit`.
+    shape: SolidShape
+    mode: "separate" | "join" | "cut" | "common"
+    tile: number
+    smooth: number
+    paints: { SolidPaint }
+    -- Why joining or cutting failed; nil when all is well.
+    read problem: string?
+    -- Changes the shape: `s:edit(function(shape) shape:extrude(1, 2) end)`.
+    function edit(self, change: (shape: SolidShape) -> ()): ()
+    -- The first side a ray of the world meets, those made by cuts included (default 1000 m).
+    function raycast(self, origin: vector, dir: vector, max: number?): SolidHit?
+    -- Makes the solid and all that joins and cuts it one shape, and destroys those children.
+    function bake(self): ()
+end
+
 -- The player of an object's `sound` component (`obj:sound()`).
 declare extern type SoundEmitter with
     playing: boolean
@@ -2329,6 +2431,8 @@ declare extern type Object with
     function sound(self, spec: (string | SoundEmitterSpec)?): SoundEmitter
     -- With the path of a palette or a table: gives the object a level of pieces, or replaces it. Without: the one it has.
     function blocks(self, spec: (string | BlocksSpec)?): BlockLevel
+    -- With a shape or a table: makes the object a solid, or replaces it. Without: the one it has.
+    function solid(self, spec: (SolidShape | SolidSpec)?): SolidPart
     function root_motion(self, node: string?, apply: boolean?): ()
     function root_motion_delta(self): vector
     -- guide horizontal root motion to a world-space target over a positive duration; nil cancels
@@ -4304,6 +4408,25 @@ declare ui: {
     -- moves the focus to the first focusable widget; false when there is none
     focus_first: () -> boolean,
     hovered: () -> boolean,
+}
+
+-- Shapes for the `solid` component. They stand on y = 0 with their middle at the origin; stairs and slopes rise towards -Z.
+declare Solid: {
+    box: (size: vector) -> SolidShape,
+    -- `sides` around the vertical axis (default 16)
+    cylinder: (size: vector, sides: number?) -> SolidShape,
+    cone: (size: vector, sides: number?) -> SolidShape,
+    sphere: (size: vector, sides: number?) -> SolidShape,
+    wedge: (size: vector) -> SolidShape,
+    -- without `steps` each one is about 18 cm high
+    stairs: (size: vector, steps: number?) -> SolidShape,
+    -- a bow over an opening; `wall` is how thick it is (default 0.15 of the width)
+    arch: (size: vector, wall: number?, sides: number?) -> SolidShape,
+    -- an outline on the ground (x and z of the points) pulled up; it may have dents
+    prism: (outline: { vector }, height: number) -> SolidShape,
+    -- points, and for each face the numbers of its points, counter-clockwise from outside
+    custom: (points: { vector }, faces: { { number } }) -> SolidShape,
+    from_text: (text: string) -> SolidShape,
 }
 
 -- The 24 turns of a piece in a `blocks` level.

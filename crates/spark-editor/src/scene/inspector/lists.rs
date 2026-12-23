@@ -18,6 +18,7 @@ pub(super) fn title(path: &str) -> Option<&'static str> {
         "animator.constraints" => "property.constraints",
         "particles.forces" => "property.forces",
         "particles.children" => "property.children",
+        "solid.paints" => "property.paints",
         _ => return None,
     }))
 }

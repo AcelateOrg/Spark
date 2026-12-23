@@ -24,6 +24,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::mpsc;
 
 use rapier3d::control::{CharacterAutostep, CharacterLength, KinematicCharacterController};
+use rapier3d::parry::shape::TriMeshFlags;
 use rapier3d::prelude as rp;
 use rapier3d::prelude::{
     ActiveCollisionTypes, ActiveEvents, ChannelEventCollector, ColliderBuilder, ColliderHandle, CollisionEvent, GenericJoint,
@@ -758,7 +759,8 @@ impl RapierBackend {
         let ids: Vec<_> = world
             .scene
             .body_objects()
-            .filter(|(_, o)| o.soft_body.is_none())
+            // A solid without a mesh only shapes its parent.
+            .filter(|(_, o)| o.soft_body.is_none() && (o.solid.is_none() || o.mesh.is_some()))
             .filter_map(|(id, o)| o.body.as_ref().map(|b| (id, b.kind)))
             .collect();
         // A kind change replaces the body too. Retire the entire sorted batch together:
@@ -1849,6 +1851,23 @@ fn make_collider(world: &World, id: ObjectId, o: &Object, body: &Body, key: &Col
     collider
 }
 
+/// All faces of a solid, also the ones that another mesh draws.
+fn solid_collider(body: &spark_core::solid::SolidBody, kind: BodyKind, scale: Vec3) -> ColliderBuilder {
+    let points: Vec<rp::Vector> = body.points.iter().map(|p| rv(*p * scale)).collect();
+    let built = if kind == BodyKind::Dynamic {
+        ColliderBuilder::convex_hull(&points)
+    } else {
+        let mut triangles = body.triangles.clone();
+        if scale.x * scale.y * scale.z < 0.0 {
+            triangles.iter_mut().for_each(|t| t.swap(1, 2));
+        }
+        // Bodies slide over the seams between triangles instead of catching on them.
+        let flags = TriMeshFlags::MERGE_DUPLICATE_VERTICES | TriMeshFlags::FIX_INTERNAL_EDGES;
+        ColliderBuilder::trimesh_with_flags(points, triangles, flags).ok()
+    };
+    built.unwrap_or_else(|| ColliderBuilder::ball(0.005))
+}
+
 fn cuboid(half: Vec3) -> ColliderBuilder {
     let h = half.max(Vec3::splat(0.005));
     ColliderBuilder::cuboid(h.x, h.y, h.z)
@@ -1856,6 +1875,9 @@ fn cuboid(half: Vec3) -> ColliderBuilder {
 
 /// `scale` keeps its sign: a mirrored object has a mirrored mesh.
 fn auto_collider(world: &World, o: &Object, kind: BodyKind, scale: Vec3) -> ColliderBuilder {
+    if let Some(body) = o.mesh.filter(|_| o.solid.is_some()).and_then(|m| world.solids.body_of(m)) {
+        return solid_collider(body, kind, scale);
+    }
     let s = scale.abs();
     let bounds = o.local_bounds();
     if bounds.is_empty() {

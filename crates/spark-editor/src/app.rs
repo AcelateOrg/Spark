@@ -70,8 +70,68 @@ struct Shot {
     requested: bool,
     /// `SPARK_EDITOR_SHOT_POINTER=x,y[,left|right]`: where the mouse rests, and a click made there early on.
     pointer: Option<(egui::Pos2, Option<egui::PointerButton>)>,
+    /// `SPARK_EDITOR_SHOT_MOUSE`: what the mouse does before the picture, see [`ShotMouse`].
+    mouse: Option<ShotMouse>,
     /// When everything was ready for the picture.
     ready: Option<std::time::Instant>,
+}
+
+/// Steps of the mouse for a screenshot, separated by spaces: `x,y` moves there, `down` and `up` press and release the left
+/// button, `click` does both, `alt`, `shift` and `ctrl` hold a key or let it go, `key:Enter` presses one, `wait` lets a few
+/// frames pass.
+struct ShotMouse {
+    steps: std::collections::VecDeque<String>,
+    at: egui::Pos2,
+    /// Frames spent on the current step.
+    spent: u32,
+    held: egui::Modifiers,
+}
+
+impl ShotMouse {
+    /// Frames one move takes: tools see a drag, not a jump.
+    const MOVE: u32 = 6;
+
+    fn new(text: &str) -> Self {
+        Self { steps: text.split_whitespace().map(str::to_owned).collect(), at: egui::Pos2::ZERO, spent: 0, held: Default::default() }
+    }
+
+    fn play(&mut self, events: &mut Vec<egui::Event>) {
+        let Some(step) = self.steps.front().cloned() else { return };
+        let (pos, modifiers) = (self.at, self.held);
+        let press = |pressed| egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers };
+        self.spent += 1;
+        let mut last = 2;
+        if let Some((to, _)) = shot_pointer(&step) {
+            self.at += (to - self.at) / (Self::MOVE + 1).saturating_sub(self.spent).max(1) as f32;
+            events.push(egui::Event::PointerMoved(self.at));
+            last = Self::MOVE;
+        } else if self.spent == 1 {
+            match step.as_str() {
+                "down" | "click" => events.push(press(true)),
+                "up" => events.push(press(false)),
+                "alt" => self.held.alt = !self.held.alt,
+                "shift" => self.held.shift = !self.held.shift,
+                "ctrl" => {
+                    self.held.ctrl = !self.held.ctrl;
+                    self.held.command = self.held.ctrl;
+                }
+                "wait" => {}
+                step => match step.strip_prefix("key:").and_then(egui::Key::from_name) {
+                    Some(key) => events.push(egui::Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers }),
+                    None => log::warn!("unknown mouse step: {step}"),
+                },
+            }
+        } else if step == "click" {
+            events.push(press(false));
+        }
+        if step == "wait" {
+            last = 15;
+        }
+        if self.spent >= last {
+            self.spent = 0;
+            self.steps.pop_front();
+        }
+    }
 }
 
 fn shot_pointer(text: &str) -> Option<(egui::Pos2, Option<egui::PointerButton>)> {
@@ -128,6 +188,7 @@ impl EditorApp {
                 state: std::env::var("SPARK_EDITOR_SHOT_STATE").unwrap_or_default(),
                 frame: 0,
                 requested: false,
+                mouse: std::env::var("SPARK_EDITOR_SHOT_MOUSE").ok().map(|text| ShotMouse::new(&text)),
                 pointer: std::env::var("SPARK_EDITOR_SHOT_POINTER").ok().and_then(|text| shot_pointer(&text)),
                 ready: None,
             }),
@@ -278,6 +339,11 @@ impl EditorApp {
             ctx.request_repaint_after(std::time::Duration::from_millis(50));
             return;
         }
+        if shot.mouse.as_ref().is_some_and(|m| !m.steps.is_empty()) {
+            // The picture waits for the last step.
+            shot.frame = shot.frame.min(20);
+            return;
+        }
         // Tooltips need a moment under a resting mouse.
         if shot.ready.get_or_insert_with(std::time::Instant::now).elapsed().as_secs_f32() < 1. && shot.pointer.is_some() {
             return;
@@ -398,7 +464,7 @@ impl eframe::App for EditorApp {
     fn raw_input_hook(&mut self, _ctx: &egui::Context, input: &mut egui::RawInput) {
         // The desktop pointer may be over any dock when an automated capture starts. Do not let
         // an unrelated hover tooltip cover the scene, or move the user's actual pointer.
-        if let Some(shot) = &self.shot {
+        if let Some(shot) = &mut self.shot {
             input.events.retain(|event| {
                 !matches!(
                     event,
@@ -407,8 +473,17 @@ impl eframe::App for EditorApp {
                         | egui::Event::MouseMoved(_)
                         | egui::Event::MouseWheel { .. }
                         | egui::Event::Touch { .. }
+                        | egui::Event::PointerGone
+                        | egui::Event::WindowFocused(false)
                 )
             });
+            input.focused = true;
+            if let Some(mouse) = &mut shot.mouse
+                && shot.frame >= 15
+            {
+                input.events.push(egui::Event::ModifiersChanged(mouse.held));
+                mouse.play(&mut input.events);
+            }
             if let Some((pos, button)) = shot.pointer
                 && shot.frame >= 10
             {

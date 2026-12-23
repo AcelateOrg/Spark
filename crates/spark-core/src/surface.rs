@@ -154,5 +154,8 @@ pub fn at(world: &crate::World, id: crate::ObjectId, point: crate::Vec3) -> Opti
     if let Some(name) = crate::blocks::build::surface_at(world, id, point).filter(|s| named(s)) {
         return Some(name);
     }
+    if let Some(name) = crate::solid::surface_at(world, id, point).filter(|s| named(s)) {
+        return Some(name);
+    }
     world.scene.get(id)?.body.as_ref().map(|b| b.surface.as_str()).filter(|s| named(s))
 }

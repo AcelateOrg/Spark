@@ -48,6 +48,7 @@ use crate::scene::{Light, Object, ScriptComponent, Transform};
 use crate::scenery::{FoliageComponent, WaterComponent};
 use crate::sequence::Sequence;
 use crate::soft::SoftBody;
+use crate::solid::Solid;
 use crate::spline::Spline;
 use crate::terrain::TerrainComponent;
 use crate::trail::TrailSpec;
@@ -128,6 +129,7 @@ pub fn registry() -> &'static Registry {
             component::<WaterComponent>(),
             component::<FoliageComponent>(),
             component::<Blocks>(),
+            component::<Solid>(),
             component::<CameraRigComponent>(),
             component::<DestructibleOptions>(),
             component::<TerrainComponent>(),
@@ -330,6 +332,7 @@ pub const OBJECT_FIELDS: &[(&str, FieldDecision)] = &[
     ("sound", FieldDecision::Component("sound")),
     ("soft_body", FieldDecision::Component("soft_body")),
     ("blocks", FieldDecision::Component("blocks")),
+    ("solid", FieldDecision::Component("solid")),
     ("nav_obstacle", FieldDecision::Component("nav_obstacle")),
     ("tags", FieldDecision::Free("tags")),
     ("parent", FieldDecision::Hierarchy),
@@ -712,6 +715,24 @@ impl Component for TrailSpec {
     }
     fn clear(o: &mut Object) -> bool {
         o.trail.take().is_some()
+    }
+    fn create() -> Option<Self> {
+        Some(Self::default())
+    }
+}
+
+impl Component for Solid {
+    const NAME: &'static str = "solid";
+    const REQUIRED: bool = false;
+    const LUA: LuaScope = LuaScope::Handle("solid");
+    fn load(o: &Object) -> Option<Self> {
+        o.solid.clone()
+    }
+    fn store(self, o: &mut Object) {
+        o.solid = Some(self);
+    }
+    fn clear(o: &mut Object) -> bool {
+        o.solid.take().is_some()
     }
     fn create() -> Option<Self> {
         Some(Self::default())

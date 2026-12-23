@@ -153,6 +153,42 @@ end
   `PageDown` or Alt and the wheel change the floor, `T`, `V` and `N` turn the piece.
 - The scene file keeps the cells as text, a line per chunk. `to_text` and `from_text` do the same for saves.
 
+## Levels from solids
+
+A `solid` component makes an object out of a form with flat faces: walls, floors, ramps, a whole house. It is the quickest
+way to try a level before there are models, and good enough to stay for plain architecture. In the editor press **Shape** in
+the scene view; a script does the same:
+
+```lua
+local wall = group({ name = "wall" })
+wall:add_body({ kind = "fixed" })
+wall:solid({
+    shape = Solid.box(vec3(6, 3, 0.3)),
+    tile = 2, -- a texture repeats every 2 m, on every face
+    paints = { { name = "brick", texture = "textures/brick.png", surface = "brick" } },
+})
+
+local door = group({ parent = wall, position = vec3(-1, 0, 0) })
+door:solid({ shape = Solid.box(vec3(1, 2.1, 1)), mode = "cut" })
+
+wall:solid():edit(function(shape)
+    shape:paint(shape:facing(vec3(0, 0, 1)), 1) -- the front is brick
+    shape:extrude(shape:facing(vec3(0, 1, 0)), 0.5) -- and the wall is higher
+end)
+```
+
+- `mode` says what a solid does to the solid it is a **child** of: `cut` makes a hole, `join` makes one body of both, `common`
+  leaves what is inside of both. Move, turn or hide the child and the hole moves, turns or closes. A child that cuts or joins
+  has no body and no look of its own; its paints are those of the parent. Solids inside of solids work the same way.
+- The component makes the mesh of the object, so `obj.mesh` is not yours to set. A body with the shape `auto` has every face,
+  a dynamic body the convex hull. Rays, navigation, shadows and baked light treat it like any other mesh.
+- `obj.color`, `obj.texture` and the rest are the material of all faces without a paint. Textures lie in metres and do not
+  stretch when a face is pulled.
+- Equal solids share one mesh. Changing a shape builds it again, so animate `position` and `scale` and not the points.
+- Only closed shapes join and cut well: `shape.closed` tells, `shape:fill()` closes holes. `problem` says why it failed.
+- `solid:bake()` makes one plain shape out of a solid and everything that cuts it.
+- In a scene file the shape is a list of lines, `"p x y z"` for a point and `"f 0 1 2 3 paint=1"` for a face, counted from 0.
+
 ## Instances and foliage
 
 ```lua
@@ -403,6 +439,148 @@ type BlockHit = { cell: vector?, piece: string?, turn: number?, place: vector, f
 - `point`: `vector` - in the world
 - `normal`: `vector`
 - `distance`: `number`
+
+### `Solid` (table)
+
+Shapes for the `solid` component. They stand on y = 0 with their middle at the origin; stairs and slopes rise towards -Z.
+
+```luau
+Solid.box(size: vector) -> SolidShape
+Solid.cylinder(size: vector, sides: number?) -> SolidShape
+Solid.cone(size: vector, sides: number?) -> SolidShape
+Solid.sphere(size: vector, sides: number?) -> SolidShape
+Solid.wedge(size: vector) -> SolidShape
+Solid.stairs(size: vector, steps: number?) -> SolidShape
+Solid.arch(size: vector, wall: number?, sides: number?) -> SolidShape
+Solid.prism(outline: { vector }, height: number) -> SolidShape
+Solid.custom(points: { vector }, faces: { { number } }) -> SolidShape
+Solid.from_text(text: string) -> SolidShape
+```
+
+- `cylinder`: `sides` around the vertical axis (default 16)
+- `stairs`: without `steps` each one is about 18 cm high
+- `arch`: a bow over an opening; `wall` is how thick it is (default 0.15 of the width)
+- `prism`: an outline on the ground (x and z of the points) pulled up; it may have dents
+- `custom`: points, and for each face the numbers of its points, counter-clockwise from outside
+
+### `SolidShape` (class)
+
+A form of flat faces, made by `Solid`. It is a value to work on: an object shows what it was given last. Faces and points
+are counted from 1, and a face keeps its number while others are added. A change that cannot be made is an error and
+leaves the shape as it was. Angles are radians.
+
+```luau
+solidShape.read faces: number
+solidShape.read points: { vector }
+solidShape.read closed: boolean
+solidShape:normal(face: number) -> vector
+solidShape:center(face: number) -> vector
+solidShape:corners(face: number) -> { number }
+solidShape:facing(dir: vector, angle: number?) -> { number }
+solidShape:raycast(origin: vector, dir: vector) -> (number?, number?)
+solidShape:bounds() -> (vector?, vector?)
+solidShape:push(faces: number | { number }, distance: number)
+solidShape:extrude(faces: number | { number }, distance: number)
+solidShape:inset(faces: number | { number }, amount: number)
+solidShape:split(point: vector, normal: vector)
+solidShape:slice(point: vector, normal: vector)
+solidShape:hollow(wall: number)
+solidShape:delete(faces: number | { number })
+solidShape:fill() -> number
+solidShape:flip()
+solidShape:move_point(point: number, by: vector)
+solidShape:transform(position: vector?, rotation: vector?, scale: (number | vector)?)
+solidShape:append(other: SolidShape)
+solidShape:paint(faces: number | { number }, paint: number)
+solidShape:texture(faces: number | { number }, opts: { shift: (vector | { number })?, turn: number?, scale: (vector | { number })? })
+solidShape:copy() -> SolidShape
+solidShape:mesh(tile: number?, smooth: number?) -> Mesh
+solidShape:to_text() -> string
+```
+
+- `read faces`: How many faces there are.
+- `read closed`: Whether there are no holes, so that it has an inside. Only such a shape joins and cuts well.
+- `corners`: Numbers of the points of a face, counter-clockwise from outside.
+- `facing`: Faces that look in a direction, up to `angle` away from it (default 0.1).
+- `raycast`: The first face a ray meets from outside, and how far it is. In the space of the shape.
+- `push`: Moves faces out (or in with a negative number); the faces next to them follow.
+- `extrude`: Pulls faces out with new sides around them.
+- `inset`: Draws a smaller face inside of a face, with a frame around it.
+- `split`: Splits the faces that a plane goes through, without changing the form.
+- `slice`: Cuts off what lies in front of a plane and closes the cut.
+- `hollow`: Leaves walls of this thickness with an empty room inside.
+- `fill`: Closes holes with a face each and returns how many there were.
+- `flip`: Turns the shape inside out.
+- `append`: Adds the faces of another shape. To really join two bodies use objects with `mode = "join"`.
+- `paint`: Which material faces have: 0 = that of the object, 1 = the first of `paints` and so on.
+- `texture`: How the texture lies on faces: moved (metres), turned and scaled.
+- `mesh`: A mesh for anything that takes one, in one material.
+- `to_text`: The shape as text, for saves and the network (see `Solid.from_text`).
+
+### `SolidPart` (class)
+
+The `solid` component of an object (`obj:solid()`).
+
+```luau
+solidPart.shape: SolidShape
+solidPart.mode: "separate" | "join" | "cut" | "common"
+solidPart.tile: number
+solidPart.smooth: number
+solidPart.paints: { SolidPaint }
+solidPart.read problem: string?
+solidPart:edit(change: (shape: SolidShape) -> ())
+solidPart:raycast(origin: vector, dir: vector, max: number?) -> SolidHit?
+solidPart:bake()
+```
+
+- `shape`: A copy. Assign it after a change, or use `edit`.
+- `read problem`: Why joining or cutting failed; nil when all is well.
+- `edit`: Changes the shape: `s:edit(function(shape) shape:extrude(1, 2) end)`.
+- `raycast`: The first side a ray of the world meets, those made by cuts included (default 1000 m).
+- `bake`: Makes the solid and all that joins and cuts it one shape, and destroys those children.
+
+### `SolidSpec` (type)
+
+```luau
+type SolidSpec = { shape: SolidShape?, mode: ("separate" | "join" | "cut" | "common")?, tile: number?, smooth: number?, paints: { SolidPaint }?, }
+```
+
+The `solid` component of an object: a form of flat faces that can be reshaped, joined and cut.
+
+- `shape`: `SolidShape?` - default: a cube of 1 m
+- `mode`: `("separate" | "join" | "cut" | "common")?` - what it does to the solid it is a child of: nothing, become one body with it, cut a hole in it, or leave only what is inside of both (default "separate")
+- `tile`: `number?` - metres one repeat of a texture covers (default 1)
+- `smooth`: `number?` - degrees: faces that meet at a smaller angle are shaded as one round surface (default 0, every edge is sharp)
+- `paints`: `{ SolidPaint }?` - materials for single faces, see `shape:paint`; the other faces have the material of the object
+
+### `SolidPaint` (type)
+
+```luau
+type SolidPaint = { name: string?, color: ColorLike?, texture: string?, normal_map: string?, metallic: number?, roughness: number?, emissive: ColorLike?, surface: string?, }
+```
+
+A material for single faces of a solid.
+
+- `name`: `string?`
+- `color`: `ColorLike?`
+- `texture`: `string?` - paths of pictures
+- `normal_map`: `string?`
+- `metallic`: `number?` - 0 to 1 (default 0 and 0.9)
+- `roughness`: `number?`
+- `emissive`: `ColorLike?`
+- `surface`: `string?` - what it is made of, for steps and hits (a name from surfaces.toml)
+
+### `SolidHit` (type)
+
+```luau
+type SolidHit = { point: vector, normal: vector, distance: number, paint: number, face: number?, }
+```
+
+- `point`: `vector` - in the world
+- `normal`: `vector`
+- `distance`: `number`
+- `paint`: `number` - 0 = the material of the object, 1 = the first of `paints` and so on
+- `face`: `number?` - the face of the solid's own shape; absent on a side that a cut or a joined solid made
 
 ### `instances` (table)
 

@@ -301,6 +301,12 @@ Generated from `docs/spark.d.luau` for Spark 1.0.2; edit it and run `SPARK_BLESS
 - `BlocksSpec` (type) - The `blocks` component of an object: a level of pieces that stand in the cells of a grid.
 - `BlockCell` (type) - A filled cell. `turn` is one of the 24 ways a piece can stand, 0 to 23.
 - `BlockHit` (type)
+- `Solid` (table) - Shapes for the `solid` component. They stand on y = 0 with their middle at the origin; stairs and slopes rise towards -Z.
+- `SolidShape` (class) - A form of flat faces, made by `Solid`. It is a value to work on: an object shows what it was given last. Faces and points
+- `SolidPart` (class) - The `solid` component of an object (`obj:solid()`).
+- `SolidSpec` (type) - The `solid` component of an object: a form of flat faces that can be reshaped, joined and cut.
+- `SolidPaint` (type) - A material for single faces of a solid.
+- `SolidHit` (type)
 - `instances` (table) - Copies placed by hand: fences, stones, lamps, crowds of props.
 - `foliage` (table) - Plants that grow by a rule around the camera, in any number, always the same in the same place.
 - `Instances` (class) - Many copies of one object in a few draw calls. They are not objects: no scripts, no names, no single handles.

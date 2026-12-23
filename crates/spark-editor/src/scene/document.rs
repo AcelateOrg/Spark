@@ -12,6 +12,7 @@ use std::path::{Path, PathBuf};
 
 use engine::doc::{Environment, FileKind, FileNode, PrefabInstance, SceneFile, capture, instantiate};
 use engine::file_tx::{self, Revision};
+use engine::solid::{Solid, SolidShape};
 use engine::{
     Applied, CameraNode, Color, Command, ComponentState, History, Light, MeshDoc, MeshSource, MeshState, NodeDoc, NodeId, ObjectId, Quat,
     SceneDoc, Vec3, World,
@@ -33,6 +34,8 @@ pub enum NewNode {
     Empty,
     /// A generated shape.
     Mesh(MeshSource),
+    /// A box of flat faces for shaping a level.
+    Solid,
     PointLight,
     SpotLight,
     Camera,
@@ -71,6 +74,7 @@ impl NewNode {
             NewNode::Mesh(MeshSource::Plane { .. }) => "Plane",
             NewNode::Mesh(MeshSource::Quad { .. }) => "Quad",
             NewNode::Mesh(_) => "Mesh",
+            NewNode::Solid => "Block",
             NewNode::PointLight => "Point Light",
             NewNode::SpotLight => "Spot Light",
             NewNode::Camera => "Camera",
@@ -87,7 +91,7 @@ impl NewNode {
             NewNode::Mesh(MeshSource::Sphere { radius, .. }) => *radius,
             NewNode::Mesh(MeshSource::Cylinder { height, .. }) => height * 0.5,
             NewNode::Mesh(MeshSource::Quad { height, .. }) => height * 0.5,
-            NewNode::Mesh(_) => 0.0,
+            NewNode::Mesh(_) | NewNode::Solid => 0.0,
             NewNode::PointLight | NewNode::SpotLight => 3.0,
             NewNode::Camera => 1.5,
         }
@@ -99,6 +103,12 @@ impl NewNode {
         match self {
             NewNode::Empty => {}
             NewNode::Mesh(source) => n.mesh = Some(MeshState { mesh: MeshDoc::from_source(source.clone()), lod: Vec::new() }),
+            NewNode::Solid => {
+                if let Ok(shape) = SolidShape::cuboid(Vec3::splat(2.0)) {
+                    n.solid = Some(Solid { shape: shape.into(), ..Solid::default() });
+                }
+                n.body = Some(engine::Body::fixed());
+            }
             NewNode::PointLight => n.light = Some(Light::point(Color::WHITE, 1.0, 10.0)),
             NewNode::SpotLight => {
                 n.light = Some(Light::spot(Color::WHITE, 1.0, 10.0, 45f32.to_radians(), 0.3));
@@ -914,7 +924,7 @@ impl SceneDocument {
     }
 
     /// A name no node of the scene has yet: `base`, else `base 2`, `base 3`, ...
-    fn unique_name(&mut self, base: &str) -> String {
+    pub(crate) fn unique_name(&mut self, base: &str) -> String {
         let names = &mut self.creation_names;
         let revision = (self.revision, self.world.scene.revision());
         if names.revision != Some(revision) {

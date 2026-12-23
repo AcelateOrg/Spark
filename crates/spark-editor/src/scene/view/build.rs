@@ -171,6 +171,7 @@ impl SceneView {
     fn begin_build(&mut self, doc: &mut SceneDocument) -> Result<(), String> {
         self.finish_paint(doc)?;
         self.finish_shape();
+        self.leave_shaping(doc);
         let node = doc.primary().cloned().ok_or(t("sceneview.nothing_selected"))?;
         let oid = doc.object(&node).ok_or(t("sceneview.nothing_selected"))?;
         let path = blocks_of(doc, oid).ok_or(t("build.stale"))?.palette.clone();

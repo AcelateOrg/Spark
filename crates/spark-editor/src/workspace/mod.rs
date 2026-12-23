@@ -799,6 +799,19 @@ impl Workspace {
                     log::warn!("terrain preview unavailable: {error}");
                 }
             }
+            // `solid:<object>:<draw|faces|points|knife>`
+            step if step.starts_with("solid:") => {
+                let mut parts = step.split(':').skip(1);
+                let (name, tool) = (parts.next().unwrap_or(""), parts.next().unwrap_or(""));
+                let Some(doc) = &mut self.scene else { return };
+                let rows = crate::scene::hierarchy::build_rows(doc, |_, _| true);
+                if let Some(row) = rows.iter().find(|r| doc.display_name(&r.id) == name) {
+                    doc.select(row.id.clone());
+                }
+                if let Err(e) = self.scene_view.shape_for_shot(doc, tool) {
+                    log::warn!("solid: {e}");
+                }
+            }
             // `build:<object>:<paint|box|erase>[:done]`
             step if step.starts_with("build:") => {
                 let mut parts = step.split(':').skip(1);

@@ -30,8 +30,13 @@ fn entry(ui: &mut egui::Ui, glyph: &str, cmd: Cmd, enabled: bool) -> egui::Respo
 
 impl SceneView {
     /// Switches the workspace reaches by key, menu and palette. `false` = not one of them.
-    pub fn switch(&mut self, cmd: Cmd, doc: &SceneDocument) -> bool {
+    pub fn switch(&mut self, cmd: Cmd, doc: &mut SceneDocument) -> bool {
         match cmd {
+            Cmd::ToolSolids => {
+                if let Err(e) = self.toggle_shaping(doc) {
+                    log::error!("{e}");
+                }
+            }
             Cmd::ToolSelect => self.set_tool(Tool::Select),
             Cmd::ToolMove => self.set_tool(Tool::Move),
             Cmd::ToolRotate => self.set_tool(Tool::Rotate),
@@ -174,7 +179,7 @@ impl SceneView {
     }
 
     /// Field of view of the editor camera and the straight views.
-    pub(super) fn view_controls(&mut self, ui: &mut egui::Ui, doc: &SceneDocument) {
+    pub(super) fn view_controls(&mut self, ui: &mut egui::Ui, doc: &mut SceneDocument) {
         ui.horizontal(|ui| {
             let mut fov = self.fov.unwrap_or(doc.world.scene.camera.fov);
             ui.label(t("sceneview.fov"));

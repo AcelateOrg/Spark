@@ -168,6 +168,14 @@ impl World {
             let inv = m.inverse();
             let lo = inv.transform_point3(origin);
             let ld = inv.transform_vector3(d);
+            if let Some(body) = self.solids.body(id) {
+                if let Some(hit) = body.raycast(lo, ld, limit) {
+                    let n = inv.transpose().transform_vector3(hit.normal).normalize_or_zero();
+                    let normal = if n.dot(d) > 0.0 { -n } else { n };
+                    best = Some(PickHit { object: owner, point: origin + d * hit.distance, normal, distance: hit.distance });
+                }
+                continue;
+            }
             let mut local_best: Option<(f32, Vec3)> = None;
             let pos = |i: u32| {
                 if let Some((job, source, skin)) = gpu_skin {

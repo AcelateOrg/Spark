@@ -146,6 +146,7 @@ commands! {
     ToolMove, "tool_move", Scene, View, "W";
     ToolRotate, "tool_rotate", Scene, View, "E";
     ToolScale, "tool_scale", Scene, View, "R";
+    ToolSolids, "tool_solids", Scene, View, "B";
     ToggleAxes, "toggle_axes", Scene, View, "X";
     TogglePivot, "toggle_pivot", Scene, View, "Z";
     ToggleSnap, "toggle_snap", Scene, View, "Shift+G";

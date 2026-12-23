@@ -19,20 +19,28 @@ type Pieces = Arc<Vec<Vec<Vector>>>;
 static CUT: Mutex<Option<HashMap<u64, Pieces>>> = Mutex::new(None);
 
 pub(super) fn collider(world: &World, o: &Object, pieces: u32, scale: Vec3) -> Option<ColliderBuilder> {
-    let mesh = world.assets.mesh(o.mesh?)?;
+    let id = o.mesh?;
+    // The mesh of a solid is the part with one of its materials: the body has them all.
+    let (points, indices): (Vec<Vec3>, Vec<u32>) = match world.solids.body_of(id).filter(|_| o.solid.is_some()) {
+        Some(body) => (body.points.clone(), body.triangles.iter().flatten().copied().collect()),
+        None => {
+            let mesh = world.assets.mesh(id)?;
+            (mesh.vertices.iter().map(|v| Vec3::from_array(v.position)).collect(), mesh.indices.to_vec())
+        }
+    };
     let pieces = pieces.clamp(1, 64);
-    if pieces == 1 || mesh.indices.len() < 12 {
+    if pieces == 1 || indices.len() < 12 {
         return None;
     }
     let mut key = DefaultHasher::new();
     pieces.hash(&mut key);
-    mesh.indices.hash(&mut key);
-    mesh.vertices.iter().for_each(|v| v.position.map(f32::to_bits).hash(&mut key));
+    indices.hash(&mut key);
+    points.iter().for_each(|p| p.to_array().map(f32::to_bits).hash(&mut key));
     let key = key.finish();
     let known = CUT.lock().unwrap_or_else(PoisonError::into_inner).get_or_insert_default().get(&key).cloned();
     let hulls = known.unwrap_or_else(|| {
-        let points: Vec<Vector> = mesh.vertices.iter().map(|v| Vector::from_array(v.position)).collect();
-        let hulls = Arc::new(cut(points, &mesh.indices, pieces));
+        let points: Vec<Vector> = points.iter().map(|&p| rv(p)).collect();
+        let hulls = Arc::new(cut(points, &indices, pieces));
         let mut all = CUT.lock().unwrap_or_else(PoisonError::into_inner);
         let all = all.get_or_insert_default();
         if all.len() >= KEPT {

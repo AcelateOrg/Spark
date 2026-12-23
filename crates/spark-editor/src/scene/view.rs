@@ -24,6 +24,7 @@ mod drops;
 mod interaction;
 mod paint;
 mod shape;
+mod solids;
 mod tools;
 pub(crate) use camera::has_camera;
 use compass::Projection;
@@ -193,6 +194,7 @@ pub struct SceneView {
     shape: Option<shape::Session>,
     brush: paint::Brush,
     builder: build::Builder,
+    shaper: solids::Shaper,
     move_step: f32,
     rotate_step_deg: f32,
     scale_step: f32,
@@ -259,6 +261,7 @@ impl SceneView {
             shape: None,
             brush: paint::Brush::default(),
             builder: build::Builder::default(),
+            shaper: solids::Shaper::default(),
             move_step: 0.5,
             rotate_step_deg: 15.0,
             scale_step: 0.1,
@@ -478,6 +481,7 @@ impl SceneView {
         self.paint_ghost(ui, rect, doc);
         self.paint_cursor(ui, rect, doc);
         self.build_cursor(ui, rect, doc);
+        self.shape_cursor(ui, rect, doc);
         if response.has_focus() {
             theme::focus_ring(ui, rect.shrink(1.));
         }
@@ -494,9 +498,13 @@ impl SceneView {
         let before = (self.cam, self.projection);
         self.orientation_gizmo(ui, rect, doc);
         self.commit_navigation(ui.ctx(), doc, before, events);
-        self.shape_controls(ui, rect, doc);
-        self.paint_controls(ui, rect, doc, events);
-        self.build_controls(ui, rect, doc, events);
+        if self.shaping() {
+            self.shape_tools(ui, rect, doc, events);
+        } else {
+            self.shape_controls(ui, rect, doc);
+            self.paint_controls(ui, rect, doc, events);
+            self.build_controls(ui, rect, doc, events);
+        }
         self.isolation_pill(ui, rect, doc);
         self.camera_preview(ui, rect, doc, events);
     }
@@ -519,9 +527,9 @@ impl SceneView {
         theme::overlay_frame().show(&mut left, |ui| {
             ui.spacing_mut().item_spacing = egui::Vec2::splat(2.);
             let side = if short {
-                ((strip.width() - if tiny { 74. } else { 24. }) / 5.).clamp(16., 28.)
+                ((strip.width() - if tiny { 74. } else { 24. }) / 6.).clamp(16., 28.)
             } else {
-                ((rect.height() - 48.) / 5.).min(28.)
+                ((rect.height() - 48.) / 6.).min(28.)
             };
             for (tool, glyph, label, key) in [
                 (Tool::Select, icon::SELECT, "sceneview.select", Cmd::ToolSelect),
@@ -540,6 +548,11 @@ impl SceneView {
                 ui.painter().hline(line.x_range().shrink(4.0), line.center().y, Stroke::new(1.0, Color32::from_white_alpha(20)));
             }
             ui.add_space(2.0);
+            if theme::icon_button_sized(ui, icon::MODEL, self.shaping(), &with_keys(t("solids.start"), Cmd::ToolSolids), side).clicked()
+                && let Err(e) = self.toggle_shaping(doc)
+            {
+                events.push(SceneEvent::Error(e));
+            }
             if theme::icon_button_sized(ui, icon::FRAME, false, &with_keys(t("sceneview.frame"), Cmd::Frame), side).clicked() {
                 if let Some(id) = doc.primary().cloned() {
                     self.focus(doc, &id);
@@ -748,6 +761,10 @@ impl SceneView {
             return;
         }
         if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+            if self.shaping() {
+                self.escape_shaping(doc);
+                return;
+            }
             self.finish_shape();
             self.leave_build(doc);
             if let Err(e) = self.finish_paint(doc) {
@@ -757,7 +774,7 @@ impl SceneView {
     }
 
     fn gizmo(&self, doc: &SceneDocument, cam: &Camera, screen: Vec2) -> Option<Gizmo> {
-        if self.tool == Tool::Select || !self.handles || self.clean || self.painting() || self.building() {
+        if self.tool == Tool::Select || !self.handles || self.clean || self.painting() || self.building() || self.shaping() {
             return None;
         }
         if self.shape.is_some() {
@@ -953,7 +970,7 @@ impl SceneView {
             theme::symbol(&painter, p, glyph, 15.0, color);
         }
         // The extra visual bounds would obscure the editable collision volume.
-        for id in doc.selection().iter().filter(|id| self.shape.is_none() && !self.clean && !doc.masked(id)) {
+        for id in doc.selection().iter().filter(|id| self.shape.is_none() && !self.shaping() && !self.clean && !doc.masked(id)) {
             let Some(oid) = doc.object(id) else { continue };
             let c = if let Some(bounds) = terrain_bounds(doc, oid) {
                 bounds.corners()
@@ -969,7 +986,7 @@ impl SceneView {
                 segment(c[a], c[z], Stroke::new(1.5, if doc.is_locked(id) { theme::WARN } else { theme::ACCENT }));
             }
         }
-        for outline in if self.clean { &[] } else { self.colliders.outlines(doc) } {
+        for outline in if self.clean || self.shaping() { &[] } else { self.colliders.outlines(doc) } {
             let tint = if outline.sensor { Color32::from_rgb(228, 143, 255) } else { Color32::from_rgb(100, 235, 155) };
             let stroke = if outline.selected { Stroke::new(2., tint) } else { Stroke::new(1., tint.gamma_multiply(0.58)) };
             for &[a, b] in &outline.lines {

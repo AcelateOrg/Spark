@@ -2202,6 +2202,42 @@ end
   `PageDown` or Alt and the wheel change the floor, `T`, `V` and `N` turn the piece.
 - The scene file keeps the cells as text, a line per chunk. `to_text` and `from_text` do the same for saves.
 
+## Levels from solids
+
+A `solid` component makes an object out of a form with flat faces: walls, floors, ramps, a whole house. It is the quickest
+way to try a level before there are models, and good enough to stay for plain architecture. In the editor press **Shape** in
+the scene view; a script does the same:
+
+```lua
+local wall = group({ name = "wall" })
+wall:add_body({ kind = "fixed" })
+wall:solid({
+    shape = Solid.box(vec3(6, 3, 0.3)),
+    tile = 2, -- a texture repeats every 2 m, on every face
+    paints = { { name = "brick", texture = "textures/brick.png", surface = "brick" } },
+})
+
+local door = group({ parent = wall, position = vec3(-1, 0, 0) })
+door:solid({ shape = Solid.box(vec3(1, 2.1, 1)), mode = "cut" })
+
+wall:solid():edit(function(shape)
+    shape:paint(shape:facing(vec3(0, 0, 1)), 1) -- the front is brick
+    shape:extrude(shape:facing(vec3(0, 1, 0)), 0.5) -- and the wall is higher
+end)
+```
+
+- `mode` says what a solid does to the solid it is a **child** of: `cut` makes a hole, `join` makes one body of both, `common`
+  leaves what is inside of both. Move, turn or hide the child and the hole moves, turns or closes. A child that cuts or joins
+  has no body and no look of its own; its paints are those of the parent. Solids inside of solids work the same way.
+- The component makes the mesh of the object, so `obj.mesh` is not yours to set. A body with the shape `auto` has every face,
+  a dynamic body the convex hull. Rays, navigation, shadows and baked light treat it like any other mesh.
+- `obj.color`, `obj.texture` and the rest are the material of all faces without a paint. Textures lie in metres and do not
+  stretch when a face is pulled.
+- Equal solids share one mesh. Changing a shape builds it again, so animate `position` and `scale` and not the points.
+- Only closed shapes join and cut well: `shape.closed` tells, `shape:fill()` closes holes. `problem` says why it failed.
+- `solid:bake()` makes one plain shape out of a solid and everything that cuts it.
+- In a scene file the shape is a list of lines, `"p x y z"` for a point and `"f 0 1 2 3 paint=1"` for a face, counted from 0.
+
 ## Instances and foliage
 
 ```lua

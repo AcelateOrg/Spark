@@ -55,6 +55,7 @@ use crate::scene::{Light, Object, ObjectId, ScriptComponent, Transform};
 use crate::scenery::{FoliageComponent, WaterComponent};
 use crate::sequence::Sequence;
 use crate::soft::SoftBody;
+use crate::solid::Solid;
 use crate::terrain::TerrainComponent;
 use crate::vehicle::Vehicle;
 use crate::world::World;
@@ -249,6 +250,8 @@ pub struct NodeDoc {
     /// How soft it is, when it is.
     pub soft_body: Option<SoftBody>,
     pub blocks: Option<Blocks>,
+    /// The form it is shaped into, when it is a solid.
+    pub solid: Option<Solid>,
     pub nav_obstacle: Option<NavObstacle>,
     pub mesh: Option<MeshState>,
     /// The attached script and its props.
@@ -290,6 +293,7 @@ impl Clone for NodeDoc {
             sound: n.sound.clone(),
             soft_body: n.soft_body.clone(),
             blocks: n.blocks.clone(),
+            solid: n.solid.clone(),
             nav_obstacle: n.nav_obstacle.clone(),
             mesh: n.mesh.clone(),
             script: n.script.clone(),
@@ -338,6 +342,7 @@ impl Default for NodeDoc {
             sound: None,
             soft_body: None,
             blocks: None,
+            solid: None,
             nav_obstacle: None,
             mesh: None,
             script: None,
@@ -414,6 +419,7 @@ pub enum ComponentState {
     Sound(Option<SoundEmitter>),
     SoftBody(Option<SoftBody>),
     Blocks(Option<Blocks>),
+    Solid(Option<Solid>),
     NavObstacle(Option<NavObstacle>),
     Mesh(Option<MeshState>),
     /// The scene environment, restored through the node address [`NodeId::ENVIRONMENT`] (it is not a node component).
@@ -451,6 +457,7 @@ impl ComponentState {
             ComponentState::Sound(_) => "sound",
             ComponentState::SoftBody(_) => "soft_body",
             ComponentState::Blocks(_) => "blocks",
+            ComponentState::Solid(_) => "solid",
             ComponentState::NavObstacle(_) => "nav_obstacle",
             ComponentState::Mesh(_) => "mesh",
             ComponentState::Environment(_) => "environment",
@@ -485,6 +492,7 @@ impl ComponentState {
                 | ComponentState::Sound(None)
                 | ComponentState::SoftBody(None)
                 | ComponentState::Blocks(None)
+                | ComponentState::Solid(None)
                 | ComponentState::NavObstacle(None)
                 | ComponentState::Mesh(None)
                 | ComponentState::Prefab(None)
@@ -729,6 +737,7 @@ impl World {
         o.sound = n.sound.clone();
         o.soft_body = n.soft_body.clone();
         o.blocks = n.blocks.clone();
+        o.solid = n.solid.clone();
         o.nav_obstacle = n.nav_obstacle.clone();
         o.script = n.script.clone();
         o.camera = n.camera;
@@ -838,6 +847,7 @@ impl World {
                 sound: ob.sound.clone(),
                 soft_body: ob.soft_body.clone(),
                 blocks: ob.blocks.clone(),
+                solid: ob.solid.clone(),
                 nav_obstacle: ob.nav_obstacle.clone(),
                 mesh: self.mesh_state(ob),
                 script: ob.script.clone(),
@@ -1103,6 +1113,10 @@ impl World {
     }
 
     pub(crate) fn mesh_state(&self, o: &Object) -> Option<MeshState> {
+        // The mesh of a solid is made from its component.
+        if o.solid.is_some() {
+            return None;
+        }
         // A soft body is written with the mesh it was made of, not with the bent one.
         let doc = |m: MeshId| {
             let m = self.assets.rest_mesh(m);
@@ -1140,6 +1154,7 @@ impl World {
             "sound" => ComponentState::Sound(o.sound.clone()),
             "soft_body" => ComponentState::SoftBody(o.soft_body.clone()),
             "blocks" => ComponentState::Blocks(o.blocks.clone()),
+            "solid" => ComponentState::Solid(o.solid.clone()),
             "nav_obstacle" => ComponentState::NavObstacle(o.nav_obstacle.clone()),
             "mesh" => ComponentState::Mesh(self.mesh_state(o)),
             _ => return None,
@@ -1181,6 +1196,7 @@ impl World {
             ComponentState::Sound(s) => self.scene[oid].sound = s,
             ComponentState::SoftBody(s) => self.scene[oid].soft_body = s,
             ComponentState::Blocks(b) => self.scene[oid].blocks = b,
+            ComponentState::Solid(s) => self.scene[oid].solid = s,
             ComponentState::NavObstacle(o) => self.scene[oid].nav_obstacle = o,
             ComponentState::Camera(c) => {
                 self.scene.set_camera_node(oid, c);

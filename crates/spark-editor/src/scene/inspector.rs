@@ -19,7 +19,9 @@ use eframe::egui::{self, Align, Layout, RichText};
 use engine::doc::Environment;
 use engine::registry::{ComponentInfo, registry};
 use engine::{ColliderPart, MeshSource, NodeId};
-use spark_reflect::{EnumInfo, FieldFlags, FieldInfo, FieldType, Reflect, ReflectEnum, ReflectField, TypeInfo, Unit, Value, VariantInfo};
+use spark_reflect::{
+    AssetKind, EnumInfo, FieldFlags, FieldInfo, FieldType, Reflect, ReflectEnum, ReflectField, TypeInfo, Unit, Value, VariantInfo,
+};
 
 use super::SceneEvent;
 use super::document::SceneDocument;
@@ -364,6 +366,8 @@ struct Cx<'a> {
     read_only: bool,
     highlight: Option<usize>,
     menu: Option<property::Menu>,
+    /// Folder of the project, for fields that name a file of it.
+    root: Option<std::path::PathBuf>,
 }
 
 impl<'a> Cx<'a> {
@@ -384,6 +388,7 @@ impl<'a> Cx<'a> {
             read_only: false,
             highlight: None,
             menu: None,
+            root: None,
         }
     }
 
@@ -905,6 +910,9 @@ fn simple_widget(ui: &mut egui::Ui, cx: &mut Cx, ty: &FieldType, meta: &Meta, pa
                 cx.push(path, Value::Str(text), false);
             }
         }
+        (FieldType::Asset(kind), Value::Asset(s) | Value::Str(s)) if !meta.read_only && file_types(*kind).is_some() => {
+            file_field(ui, cx, *kind, path, s);
+        }
         (FieldType::Vec2, Value::Vec2(a)) => vector(ui, cx, meta, path, *a, Value::Vec2),
         (FieldType::Vec3, Value::Vec3(a)) => vector(ui, cx, meta, path, *a, Value::Vec3),
         (FieldType::Vec4, Value::Vec4(a)) => vector(ui, cx, meta, path, *a, Value::Vec4),
@@ -931,6 +939,60 @@ fn simple_widget(ui: &mut egui::Ui, cx: &mut Cx, ty: &FieldType, meta: &Meta, pa
         (_, v) => {
             ui.weak(value_text(v));
         }
+    }
+}
+
+/// Extensions of files a field of this kind takes; `None` = its section has a widget of its own.
+fn file_types(kind: AssetKind) -> Option<&'static [&'static str]> {
+    match kind {
+        AssetKind::Texture => Some(engine::ImageData::SOURCE_EXTENSIONS),
+        AssetKind::Sound => Some(&["wav", "ogg", "mp3", "flac"]),
+        _ => None,
+    }
+}
+
+/// The path of a project file: typed, or picked from the files that fit.
+fn file_field(ui: &mut egui::Ui, cx: &mut Cx, kind: AssetKind, path: &str, current: &str) {
+    let extensions = file_types(kind).unwrap_or_default();
+    let shown = if cx.mixed.contains(path) { "" } else { current };
+    ui.spacing_mut().item_spacing.x = 4.0;
+    let mut wanted = text_field(ui, cx.text, path, shown, !cx.read_only, (ui.available_width() - 32.0).max(16.0));
+    let Some(root) = cx.root.clone().filter(|_| !cx.read_only) else { return };
+    let id = ui.id().with(("files", path));
+    let menu = ui.menu_button(theme::icon::FOLDER_OPEN, |ui| {
+        let state = ui.data_mut(|d| {
+            let new = || std::sync::Arc::new(std::sync::Mutex::new((ProjectFiles::start(&root, extensions), String::new())));
+            d.get_temp_mut_or_insert_with(id, new).clone()
+        });
+        let Ok(mut state) = state.lock() else { return };
+        let (files, search) = &mut *state;
+        let size = ui.ctx().content_rect().size();
+        ui.set_width((size.x - 56.0).clamp(110.0, 320.0));
+        let field = theme::search_field(ui, search, t("inspect_ui.browse"), ui.available_width());
+        if ui.is_sizing_pass() {
+            field.request_focus();
+        }
+        let glyph = if kind == AssetKind::Sound { theme::icon::SOUND } else { theme::icon::IMAGE };
+        if !current.is_empty() && ui.button(t("inspect_ui.clear_asset")).clicked() {
+            wanted = Some(String::new());
+            ui.close();
+        }
+        if let Some(file) = files.choose(ui, search, (size.y * 0.45).min(270.0), glyph, field.has_focus() || field.lost_focus()) {
+            wanted = Some(file);
+            ui.close();
+        }
+    });
+    menu.response.on_hover_text(t("inspect_ui.browse"));
+    if menu.inner.is_none() {
+        ui.data_mut(|d| d.remove::<std::sync::Arc<std::sync::Mutex<(ProjectFiles, String)>>>(id));
+    }
+    let Some(file) = wanted.filter(|f| f != current) else { return };
+    if file.trim().is_empty() {
+        cx.push(path, Value::Asset(String::new()), false);
+    } else if let Some(file) = checked_file(&root, &file, extensions) {
+        cx.push(path, Value::Asset(file), false);
+    } else {
+        input::reject(ui, cx.text, path, file, t("inspect_ui.bad_asset"));
     }
 }
 
@@ -2308,7 +2370,9 @@ impl InspectorPanel {
                     })
                 };
                 let idle = c.name == "material" && selection.iter().all(bare);
-                !idle && !self.pinned_whole(c.name) && self.passes(c, value)
+                // The mesh of a solid is made from its faces.
+                let made = c.name == "mesh" && doc.world.scene[oid].solid.is_some();
+                !idle && !made && !self.pinned_whole(c.name) && self.passes(c, value)
             })
             .collect();
         common.sort_by_key(|(c, _)| section_order(c.name));
@@ -2641,6 +2705,7 @@ impl InspectorPanel {
     ) {
         let wanted: Vec<_> = component.info().fields.iter().filter(|f| self.field_passes(component.name, f, value)).collect();
         let mut cx = Cx::new(&mut self.text, &mut self.color_dirty);
+        cx.root = Some(doc.root().to_owned());
         cx.multiple = selection.len() > 1;
         cx.read_only = selection.iter().all(|id| doc.is_locked(id));
         if let [id] = selection

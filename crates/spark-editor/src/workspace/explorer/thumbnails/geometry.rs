@@ -4,6 +4,7 @@ use std::collections::{HashMap, HashSet};
 use std::path::Path;
 
 use super::{Color32, ColorImage, Details, HEIGHT, MIB, Picture, WIDTH, read_local};
+use engine::solid::Solid;
 use engine::{Assets, Color, Mat4, MeshData, MeshSource, Quat, SceneFile, Transform, Vec2, Vec3};
 use spark_reflect::{Reflect, Value};
 
@@ -53,6 +54,7 @@ pub(super) fn scene(root: &Path, path: &Path) -> Option<Picture> {
     }
     let mut models = Models::new(root);
     let mut parents = HashMap::new();
+    let mut solids = Solids::default();
     // SceneFile is in document order (parent before child). Omit invisible subtrees
     // and never instantiate physics, scripts, materials or the game just to browse.
     for node in &file.nodes {
@@ -69,15 +71,19 @@ pub(super) fn scene(root: &Path, path: &Path) -> Option<Picture> {
         let local = node.component("transform").and_then(|v| Transform::from_value(v).ok()).unwrap_or_default();
         let world = parent * Mat4::from_scale_rotation_translation(local.scale, local.rotation, local.position);
         parents.insert(node.id.clone(), world);
+        let color = match node.component("material").and_then(|m| m.field("color")) {
+            Some(Value::Color([r, g, b, a])) => Color::rgba(*r, *g, *b, *a),
+            _ => Color::WHITE,
+        };
+        if let Some(solid) = node.component("solid").and_then(|v| Solid::from_value(v).ok()) {
+            solids.add(node.id.clone(), node.parent.as_ref(), solid, world, color);
+            continue;
+        }
         let Some(value) = node.component("mesh") else {
             drawing.partial |= node.component("terrain").is_some();
             continue;
         };
         let (mut recipe, _) = engine::doc::mesh_from_value(value).ok()?;
-        let color = match node.component("material").and_then(|m| m.field("color")) {
-            Some(Value::Color([r, g, b, a])) => Color::rgba(*r, *g, *b, *a),
-            _ => Color::WHITE,
-        };
         // Surface grids and high segment counts don't change the silhouette at this resolution.
         match &mut recipe {
             MeshSource::Plane { surface, .. } | MeshSource::Box { surface, .. } | MeshSource::Quad { surface, .. } => *surface = false,
@@ -96,7 +102,45 @@ pub(super) fn scene(root: &Path, path: &Path) -> Option<Picture> {
             drawing.partial = true;
         }
     }
+    solids.draw(&mut drawing);
     drawing.finish()
+}
+
+/// The solids of a scene in a world of their own: holes and joins need the parents.
+#[derive(Default)]
+struct Solids {
+    world: engine::World,
+    objects: HashMap<engine::NodeId, engine::ObjectId>,
+}
+
+impl Solids {
+    fn add(&mut self, node: engine::NodeId, parent: Option<&engine::NodeId>, solid: Solid, world: Mat4, color: Color) {
+        let scene = &mut self.world.scene;
+        let parent = parent.and_then(|p| self.objects.get(p)).copied();
+        let local = parent.map_or(world, |p| scene.world_matrix(p).inverse() * world);
+        let (scale, rotation, position) = local.to_scale_rotation_translation();
+        let mut object = engine::Object::empty();
+        object.transform = Transform { position, rotation, scale };
+        object.material.color = color;
+        object.solid = Some(solid);
+        let id = scene.add(object);
+        // The parent was added a moment ago and cannot be below its child.
+        let _ = scene.set_parent(id, parent);
+        self.objects.insert(node, id);
+    }
+
+    fn draw(mut self, drawing: &mut Drawing) {
+        if self.objects.is_empty() {
+            return;
+        }
+        engine::solid::sync(&mut self.world);
+        let scene = &self.world.scene;
+        for (id, object) in scene.iter() {
+            if let Some(mesh) = object.mesh.and_then(|m| self.world.assets.mesh(m)) {
+                drawing.add(mesh, scene.world_matrix(id), object.material.color);
+            }
+        }
+    }
 }
 
 struct Models {
