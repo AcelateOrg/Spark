@@ -177,6 +177,7 @@ impl WindowForm {
             theme::setting_switch(ui, &mut draft.fullscreen, t("project_options.fullscreen"));
             theme::setting_switch(ui, &mut draft.vsync, t("project_options.vsync"));
             theme::setting_switch(ui, &mut draft.splash, t("project_options.splash"));
+            theme::setting_switch(ui, &mut draft.mods, t("project_options.mods"));
             let mut fps = draft.show_fps.unwrap_or(self.title.trim().is_empty());
             if theme::setting_switch(ui, &mut fps, t("project_options.fps")).changed() {
                 draft.show_fps = Some(fps);
@@ -351,7 +352,8 @@ impl ProjectOptions {
                 t("project_options.vsync"),
                 t("project_options.splash"),
                 t("project_options.fps"),
-                "title width height fullscreen vsync splash show_fps game.toml",
+                t("project_options.mods"),
+                "title width height fullscreen vsync splash show_fps mods game.toml",
             ],
         );
         let package = show(

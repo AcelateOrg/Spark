@@ -311,9 +311,12 @@ pub fn with_window_settings(source: &str, next: &Manifest) -> Result<String, Str
             set(&mut doc, key, Value::from(i64::from(new)));
         }
     }
-    for (key, old, new) in
-        [("fullscreen", before.fullscreen, next.fullscreen), ("vsync", before.vsync, next.vsync), ("splash", before.splash, next.splash)]
-    {
+    for (key, old, new) in [
+        ("fullscreen", before.fullscreen, next.fullscreen),
+        ("vsync", before.vsync, next.vsync),
+        ("splash", before.splash, next.splash),
+        ("mods", before.mods, next.mods),
+    ] {
         if old != new {
             set(&mut doc, key, Value::from(new));
         }
