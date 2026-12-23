@@ -87,7 +87,7 @@ It can be reconsidered when 64-bit atomics are in WebGPU and Spark has a deferre
   triangles in view) take 17.6 ms with 3.5 and 2.2 million. Choosing the clusters is 0.3 to 0.6 ms of that.
 - Fine relief that is less than a pixel high is still visible in the shading of the full mesh and fades earlier here.
 - The lists of a frame take GPU memory beside the budget for pages, about 190 MB in these scenes.
-- Building takes time: importing a glTF of two million triangles took 10 seconds on a six-core desktop.
+- Building takes time: importing a glTF of two million triangles took 10 seconds with 12 hardware threads.
 - Index-pulled vertices do not use the fixed-function vertex fetch, and a simple mesh is faster without clusters. Below 1024
   triangles a mesh is refused.
 - `graphics.meshlet_lod` stays for terrain and for models with plain levels.
