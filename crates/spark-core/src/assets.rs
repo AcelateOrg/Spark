@@ -1297,6 +1297,10 @@ impl Assets {
     /// files they name.
     pub fn read_shader(&self, full: &Path) -> Result<(String, Vec<PathBuf>), String> {
         let code = crate::vfs::read_string(full).map_err(|e| format!("cannot read shader: {e}"))?;
+        if crate::shader_graph::is_graph_file(full) {
+            let graph = crate::shader_graph::Graph::parse(&code).map_err(|e| format!("{}: {e}", self.relative(full)))?;
+            return Ok((graph.to_wgsl(None).map_err(|e| format!("{}: {e}", self.relative(full)))?, Vec::new()));
+        }
         let mut read = |name: &str, from: &Path| {
             let beside = from.parent().map(|dir| self.relative(&dir.join(name)));
             let mut found = Err(format!("no file '{name}'"));

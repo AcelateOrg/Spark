@@ -85,6 +85,7 @@ pub mod scenery;
 pub mod schedule;
 pub mod sequence;
 pub mod shader;
+pub mod shader_graph;
 pub mod skeleton2d;
 pub mod snapshot;
 pub mod spline;

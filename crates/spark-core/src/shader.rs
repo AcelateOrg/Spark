@@ -177,6 +177,21 @@ fn strip_comments(code: &str) -> String {
     out
 }
 
+/// What the params start with: `speed: f32, // = 0.5` in `struct Params`.
+fn defaults(code: &str) -> Vec<(String, Vec<f32>)> {
+    let Some(at) = code.find("struct Params") else { return Vec::new() };
+    let mut out = Vec::new();
+    for line in code[at..].lines().skip(1).take_while(|l| !l.trim_start().starts_with('}')) {
+        let Some((field, value)) = line.split_once("//") else { continue };
+        let (Some((name, _)), Some(value)) = (field.split_once(':'), value.trim_start().strip_prefix('=')) else { continue };
+        let numbers: Result<Vec<f32>, _> = value.split(',').map(|v| v.trim().parse()).collect();
+        if let Ok(numbers) = numbers {
+            out.push((name.trim().to_string(), numbers));
+        }
+    }
+    out
+}
+
 /// `fn <name>(` somewhere in `code`, ignoring comments.
 fn defines_fn(code: &str, name: &str) -> bool {
     let code = strip_comments(code);
@@ -284,7 +299,7 @@ impl ShaderData {
         }
         let workgroup = entry.map_or([1; 3], |e| e.workgroup_size);
         let (params, size) = params_layout(&module).map_err(|e| format!("{name}: {e}"))?;
-        Ok(Self {
+        let mut data = Self {
             name: name.to_string(),
             kind,
             code: code.to_string(),
@@ -298,7 +313,11 @@ impl ShaderData {
             includes: Vec::new(),
             version: 0,
             vertex: true,
-        })
+        };
+        for (param, value) in defaults(code) {
+            data.set_param(&param, &value).map_err(|e| format!("{e} (after `// =` in struct Params)"))?;
+        }
+        Ok(data)
     }
 
     /// Turns the code's `fn vertex` on / off (a surface shader's PS1 snapping, wobble, ...). With it on, the
@@ -315,9 +334,16 @@ impl ShaderData {
     /// Replaces the code (hot reload). Keeps values of params that still exist with the same type.
     pub fn recompile(&mut self, code: &str) -> Result<(), String> {
         let mut new = Self::compile(&self.name, code)?;
+        // A value nobody changed follows the default the code has now.
+        let before = defaults(&self.code);
         for p in &self.params {
+            let value = self.param(&p.name);
+            let old = before.iter().find(|(name, _)| *name == p.name).map_or_else(|| vec![0.0; p.ty.len()], |(_, v)| v.clone());
+            if value.as_ref() == Some(&old) {
+                continue;
+            }
             if new.params.iter().any(|q| q.name == p.name && q.ty == p.ty)
-                && let Some(v) = self.param(&p.name)
+                && let Some(v) = value
             {
                 let _ = new.set_param(&p.name, &v);
             }

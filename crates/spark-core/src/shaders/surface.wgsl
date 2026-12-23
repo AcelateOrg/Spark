@@ -1431,6 +1431,66 @@ fn terrain_shade(world: vec3<f32>, surface_y: f32, normal: vec3<f32>) -> Terrain
     return shade;
 }
 
+// What a surface is like at one pixel, all in linear values.
+struct SparkSurface {
+    color: vec4<f32>,
+    normal: vec3<f32>,
+    metallic: f32,
+    roughness: f32,
+    occlusion: f32,
+    emissive: vec3<f32>,
+}
+
+// Light, decals, glass and fog for a surface a shader made up itself.
+fn shade_surface(f: Fragment, s: SparkSurface) -> vec4<f32> {
+    return spark_finish(f, s, spark_sheen_maps(f), true);
+}
+
+fn spark_finish(f: Fragment, s: SparkSurface, sheen_maps: vec4<f32>, pbr: bool) -> vec4<f32> {
+    let n = s.normal;
+    let metal = s.metallic;
+    let rough = s.roughness;
+    let occlusion = s.occlusion;
+    var base = s.color;
+    if (frame.light_count.y > 0u && base.a >= 0.999) {
+        base = vec4<f32>(apply_decals(f.world_pos, n, base.rgb), base.a);
+    }
+    // The cutoff is per object (Material.alpha_cutoff; blended materials use 0.004).
+    if (base.a < object.emissive.a) {
+        discard;
+    }
+    let debug = u32(frame.ibl.w + 0.5);
+    let lighting_only = debug == 5u;
+    if (debug != 0u && !lighting_only) {
+        return vec4<f32>(debug_view(debug, f.world_pos, n, base.rgb, metal, rough), base.a);
+    }
+    // Share the expensive branches with the lighting view. FXC inlines the entire lighting
+    // and screen-space reflection code at each call site, even when the view is disabled.
+    var rgb = select(base.rgb, vec3<f32>(1.0), lighting_only);
+    if (object.info.z < 0.5 || lighting_only) {
+        if (pbr) {
+            let albedo = select(base.rgb * occlusion, vec3<f32>(1.0), lighting_only);
+            rgb = spark_pbr_lighting(f.world_pos, n, albedo, select(metal, 0.0, lighting_only), select(rough, 1.0, lighting_only), sheen_maps);
+        } else {
+            rgb = rgb * lighting(f.world_pos, n);
+        }
+    }
+    if (lighting_only) {
+        return vec4<f32>(rgb, base.a);
+    }
+    rgb = rgb + s.emissive;
+    var alpha = base.a;
+    if (object.glass.x > 0.0) {
+        // The pane replaces the pixel (alpha 1): the blended pass draws its reflection and refraction over the opaque
+        // image instead of fading whatever was blended under it.
+        let screen_uv = f.clip.xy / vec2<f32>(textureDimensions(spark_transmission_color));
+        let glass = transmission_shade(screen_uv, f.world_pos, n, base.rgb, rough);
+        rgb = mix(rgb, glass, clamp(object.glass.x, 0.0, 1.0));
+        alpha = 1.0;
+    }
+    return vec4<f32>(apply_fog(rgb, f.world_pos), alpha);
+}
+
 fn default_fragment(input: Fragment) -> vec4<f32> {
     var f = input;
     var base_in: vec4<f32>;
@@ -1499,14 +1559,6 @@ fn default_fragment(input: Fragment) -> vec4<f32> {
     let lit = spark_mapped(f, SPARK_MAP_EMISSIVE, grad, grad2);
     let glow = object.emissive.rgb * textureSampleGrad(emissive_texture, base_sampler, lit.uv, lit.dx, lit.dy).rgb;
     let sheen_maps = spark_sheen_maps(f);
-    var base = base_in;
-    if (frame.light_count.y > 0u && base.a >= 0.999) {
-        base = vec4<f32>(apply_decals(f.world_pos, n, base.rgb), base.a);
-    }
-    // The cutoff is per object (Material.alpha_cutoff; blended materials use 0.004).
-    if (base.a < object.emissive.a) {
-        discard;
-    }
     // A terrain chunk reuses the ORM slot for its splat weights, so it must not read them as occlusion / roughness /
     // metal.
     let metal_at = spark_mapped(f, SPARK_MAP_METALLIC_ROUGHNESS, grad, grad2);
@@ -1519,36 +1571,8 @@ fn default_fragment(input: Fragment) -> vec4<f32> {
     var metal = select(object.pbr.x, object.pbr.x * orm_sample.b, has_orm);
     var rough = select(object.pbr.y, object.pbr.y * orm_sample.g, has_orm);
     let occlusion = select(1.0, orm_sample.r, has_orm);
-    let debug = u32(frame.ibl.w + 0.5);
-    let lighting_only = debug == 5u;
-    if (debug != 0u && !lighting_only) {
-        return vec4<f32>(debug_view(debug, f.world_pos, n, base.rgb, metal, rough), base.a);
-    }
-    // Share the expensive branches with the lighting view. FXC inlines the entire lighting
-    // and screen-space reflection code at each call site, even when the view is disabled.
-    var rgb = select(base.rgb, vec3<f32>(1.0), lighting_only);
-    if (object.info.z < 0.5 || lighting_only) {
-        if (object.info.w > 0.5) {
-            let albedo = select(base.rgb * occlusion, vec3<f32>(1.0), lighting_only);
-            rgb = spark_pbr_lighting(f.world_pos, n, albedo, select(metal, 0.0, lighting_only), select(rough, 1.0, lighting_only), sheen_maps);
-        } else {
-            rgb = rgb * lighting(f.world_pos, n);
-        }
-    }
-    if (lighting_only) {
-        return vec4<f32>(rgb, base.a);
-    }
-    rgb = rgb + glow;
-    var alpha = base.a;
-    if (object.glass.x > 0.0) {
-        // The pane replaces the pixel (alpha 1): the blended pass draws its reflection and refraction over the opaque
-        // image instead of fading whatever was blended under it.
-        let screen_uv = f.clip.xy / vec2<f32>(textureDimensions(spark_transmission_color));
-        let glass = transmission_shade(screen_uv, f.world_pos, n, base.rgb, rough);
-        rgb = mix(rgb, glass, clamp(object.glass.x, 0.0, 1.0));
-        alpha = 1.0;
-    }
-    return vec4<f32>(apply_fog(rgb, f.world_pos), alpha);
+    let surface = SparkSurface(base_in, n, metal, rough, occlusion, glow);
+    return spark_finish(f, surface, sheen_maps, object.info.w > 0.5);
 }
 
 // The vertex of a distant picture faces the camera; any other stays as it is.

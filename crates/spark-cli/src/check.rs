@@ -643,7 +643,7 @@ fn check_references(dir: &Path, report: &mut Report) {
     }
 }
 
-/// Static checks of the game's assets: every `.wgsl` compiles and validates (the same check `Shader.load` runs),
+/// Static checks of the game's assets: every `.wgsl` and `.graph.toml` compiles and validates (the same check `Shader.load` runs),
 /// every game texture decodes, every `.gltf` / `.glb` parses, and so does what Blender exports from every `.blend` the
 /// game uses.
 fn check_assets(dir: &Path, report: &mut Report) {
@@ -651,13 +651,16 @@ fn check_assets(dir: &Path, report: &mut Report) {
     let mut extensions = engine::ImageData::SOURCE_EXTENSIONS.to_vec();
     extensions.extend(["wgsl", "gltf", "glb", "fbx"]);
     files_with_ext(dir, dir, &extensions, &mut files);
+    let mut graphs = Vec::new();
+    files_with_ext(dir, dir, &["toml"], &mut graphs);
+    files.extend(graphs.into_iter().filter(|f| engine::shader_graph::is_graph_file(f)));
     files.extend(crate::blends::used_in(dir));
     for rel in files {
         let name = rel.to_string_lossy().replace('\\', "/");
         let full = dir.join(&rel);
         let ext = rel.extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
         let result = match ext.as_str() {
-            "wgsl" => {
+            "wgsl" | "toml" => {
                 let mut assets = engine::Assets::new();
                 assets.root = dir.to_path_buf();
                 assets.read_shader(&full).and_then(|(code, _)| {
@@ -672,7 +675,7 @@ fn check_assets(dir: &Path, report: &mut Report) {
             _ => engine::model::ModelData::load(&full, &mut engine::Assets::new()).map(|_| ()),
         };
         if let Err(e) = result {
-            report.errors.push(problem(&name, None, &e));
+            report.errors.push(problem(&name, None, e.strip_prefix(&format!("{name}: ")).unwrap_or(&e)));
         }
     }
 }
