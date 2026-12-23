@@ -9,6 +9,7 @@ use crate::util::{EXIT_FAILED, EXIT_OK, EXIT_USAGE, take_flag, take_value};
 
 pub const USAGE: &str = "usage:
   spark native new <name> [--rust | --cpp | --c] [--game DIR]   start a module in native/<name>/ (default: --rust)
+  spark native new --wwise [--game DIR]                         the bridge to Wwise, to build against your SDK
   spark native build [name] [--debug] [--game DIR]              build it, or all of them, into native/bin/<system>/
   spark native trust [--game DIR]                               allow the libraries that somebody else built
   spark native list [--game DIR]                                what is there for this system";
@@ -17,6 +18,7 @@ pub fn run(args: &[String]) -> i32 {
     let mut args = args.to_vec();
     let (rust, cpp, c, debug) =
         (take_flag(&mut args, "--rust"), take_flag(&mut args, "--cpp"), take_flag(&mut args, "--c"), take_flag(&mut args, "--debug"));
+    let wwise = take_flag(&mut args, "--wwise");
     let game = match take_value(&mut args, "--game") {
         Ok(game) => PathBuf::from(game.unwrap_or_else(|| ".".into())),
         Err(e) => return usage(&e),
@@ -25,18 +27,21 @@ pub fn run(args: &[String]) -> i32 {
         return usage(&format!("'{}' has no main.luau: run it in the folder of a game or pass --game", game.display()));
     }
     let words: Vec<&str> = args.iter().map(String::as_str).collect();
-    let language = if cpp {
+    let language = if wwise {
+        Language::Wwise
+    } else if cpp {
         Language::Cpp
     } else if c {
         Language::C
     } else {
         Language::Rust
     };
-    if [rust, cpp, c].iter().filter(|v| **v).count() > 1 || (words.first() != Some(&"new") && (rust || cpp || c)) {
+    if [rust, cpp, c, wwise].iter().filter(|v| **v).count() > 1 || (words.first() != Some(&"new") && (rust || cpp || c || wwise)) {
         return usage("one language, and only for `new`");
     }
     let result = match words.as_slice() {
-        ["new", name] => new(&game, name, language),
+        ["new"] if wwise => new(&game, "spark_wwise", language),
+        ["new", name] if !wwise => new(&game, name, language),
         ["build"] => build(&game, None, debug),
         ["build", name] => build(&game, Some(name), debug),
         ["trust"] => trust(&game),
@@ -62,6 +67,8 @@ enum Language {
     Rust,
     Cpp,
     C,
+    /// C++ of ours for the SDK of Audiokinetic.
+    Wwise,
 }
 
 fn valid(name: &str) -> Result<(), String> {
@@ -100,6 +107,16 @@ fn new(game: &Path, name: &str, language: Language) -> Result<(), String> {
             write(&dir.join("spark_native.h"), spark_native::HEADER)?;
             let file = if language == Language::C { "module.c" } else { "module.cpp" };
             write(&dir.join(file), C_START)?;
+        }
+        Language::Wwise => {
+            write(&dir.join("spark_wwise.h"), spark_middleware::WWISE_HEADER)?;
+            write(&dir.join("spark_wwise.cpp"), spark_middleware::WWISE_SOURCE)?;
+            for (system, flags) in WWISE_FLAGS {
+                write(&dir.join(flags_file(system)), flags)?;
+            }
+            println!("spark native: {}", dir.display());
+            println!("next: set WWISESDK to the SDK folder of your Wwise, look through {}, then spark native build", flags_file(OS));
+            return Ok(());
         }
     }
     println!("spark native: {}", dir.display());
@@ -140,6 +157,79 @@ static void add(spark_call *call, const spark_value *args, uint32_t count, void 
     spark->give_number(call, args[0].as.number + args[1].as.number);
 }
 "#;
+
+const OS: &str = std::env::consts::OS;
+
+/// More arguments for the compiler, one in a line; `${NAME}` is a variable of the environment.
+fn flags_file(system: &str) -> String {
+    format!("flags-{system}.txt")
+}
+
+const WWISE_FLAGS: [(&str, &str); 3] = [
+    (
+        "windows",
+        "# What the compiler needs to find Wwise. x64_vc170 is Visual Studio 2022.\n\
+         /DNOMINMAX\n\
+         /I${WWISESDK}/include\n\
+         /I${WWISESDK}/samples/SoundEngine/Win32\n\
+         /I${WWISESDK}/samples/SoundEngine/Common\n\
+         ${WWISESDK}/samples/SoundEngine/Win32/AkDefaultIOHookDeferred.cpp\n\
+         ${WWISESDK}/samples/SoundEngine/Common/AkFileLocationBase.cpp\n\
+         ${WWISESDK}/samples/SoundEngine/Common/AkMultipleFileLocation.cpp\n\
+         ${WWISESDK}/samples/SoundEngine/Common/AkGeneratedSoundBanksResolver.cpp\n\
+         ${WWISESDK}/x64_vc170/Release/lib/AkSoundEngine.lib\n\
+         ${WWISESDK}/x64_vc170/Release/lib/AkMemoryMgr.lib\n\
+         ${WWISESDK}/x64_vc170/Release/lib/AkStreamMgr.lib\n\
+         ${WWISESDK}/x64_vc170/Release/lib/AkMusicEngine.lib\n\
+         ${WWISESDK}/x64_vc170/Release/lib/AkVorbisDecoder.lib\n\
+         ole32.lib\nuser32.lib\nadvapi32.lib\ndxguid.lib\n",
+    ),
+    ("linux", UNIX_FLAGS_LINUX),
+    ("macos", UNIX_FLAGS_MACOS),
+];
+
+const UNIX_FLAGS_LINUX: &str = "# What the compiler needs to find Wwise.\n\
+    -I${WWISESDK}/include\n\
+    -I${WWISESDK}/samples/SoundEngine/POSIX\n\
+    -I${WWISESDK}/samples/SoundEngine/Common\n\
+    ${WWISESDK}/samples/SoundEngine/POSIX/AkDefaultIOHookDeferred.cpp\n\
+    ${WWISESDK}/samples/SoundEngine/Common/AkFileLocationBase.cpp\n\
+    ${WWISESDK}/samples/SoundEngine/Common/AkMultipleFileLocation.cpp\n\
+    ${WWISESDK}/samples/SoundEngine/Common/AkGeneratedSoundBanksResolver.cpp\n\
+    -L${WWISESDK}/Linux_x64/Release/lib\n\
+    -lAkMusicEngine\n-lAkSoundEngine\n-lAkStreamMgr\n-lAkVorbisDecoder\n-lAkMemoryMgr\n-lpthread\n-ldl\n";
+
+const UNIX_FLAGS_MACOS: &str = "# What the compiler needs to find Wwise.\n\
+    -I${WWISESDK}/include\n\
+    -I${WWISESDK}/samples/SoundEngine/POSIX\n\
+    -I${WWISESDK}/samples/SoundEngine/Common\n\
+    ${WWISESDK}/samples/SoundEngine/POSIX/AkDefaultIOHookDeferred.cpp\n\
+    ${WWISESDK}/samples/SoundEngine/Common/AkFileLocationBase.cpp\n\
+    ${WWISESDK}/samples/SoundEngine/Common/AkMultipleFileLocation.cpp\n\
+    ${WWISESDK}/samples/SoundEngine/Common/AkGeneratedSoundBanksResolver.cpp\n\
+    -L${WWISESDK}/Mac/Release/lib\n\
+    -lAkMusicEngine\n-lAkSoundEngine\n-lAkStreamMgr\n-lAkVorbisDecoder\n-lAkMemoryMgr\n\
+    -framework\nCoreAudio\n-framework\nAudioToolbox\n-framework\nAudioUnit\n-framework\nAVFoundation\n-framework\nFoundation\n";
+
+/// The arguments of [`flags_file`]; none when there is no such file.
+fn flags(dir: &Path) -> Result<Vec<String>, String> {
+    let file = dir.join(flags_file(OS));
+    let Ok(text) = std::fs::read_to_string(&file) else { return Ok(Vec::new()) };
+    let mut out = Vec::new();
+    for line in text.lines().map(str::trim).filter(|l| !l.is_empty() && !l.starts_with('#')) {
+        let (mut rest, mut flag) = (line, String::new());
+        while let Some((before, after)) = rest.split_once("${") {
+            let (name, tail) = after.split_once('}').ok_or_else(|| format!("'{}': no '}}' in '{line}'", file.display()))?;
+            let value = std::env::var(name).map_err(|_| format!("'{}': the environment has no variable {name}", file.display()))?;
+            flag.push_str(before);
+            flag.push_str(value.trim_end_matches(['/', '\\']));
+            rest = tail;
+        }
+        flag.push_str(rest);
+        out.push(flag);
+    }
+    Ok(out)
+}
 
 fn build(game: &Path, only: Option<&str>, debug: bool) -> Result<(), String> {
     let native = game.join("native");
@@ -225,6 +315,7 @@ fn compile(dir: &Path, name: &str, debug: bool) -> Result<PathBuf, String> {
     if files.is_empty() {
         return Err(format!("'{}' has neither Cargo.toml nor C or C++ files", dir.display()));
     }
+    let more = flags(dir)?;
     let work = dir.join("build");
     std::fs::create_dir_all(&work).map_err(|e| format!("cannot create '{}': {e}", work.display()))?;
     let made = work.join(file_name(name));
@@ -239,7 +330,7 @@ fn compile(dir: &Path, name: &str, debug: bool) -> Result<PathBuf, String> {
         if cpp {
             cl.arg("/std:c++20").args(files.iter().filter(|f| !f.extension().is_some_and(|e| e.eq_ignore_ascii_case("c"))));
         }
-        cl.arg("/I").arg(dir).arg(format!("/Fe:{}", made.display()));
+        cl.arg("/I").arg(dir).arg(format!("/Fe:{}", made.display())).args(&more);
         ran(cl, "cl.exe")?;
         return Ok(made);
     }
@@ -250,7 +341,7 @@ fn compile(dir: &Path, name: &str, debug: bool) -> Result<PathBuf, String> {
     if cpp {
         command.arg("-std=c++20");
     }
-    command.arg("-I").arg(dir).args(&files).arg("-o").arg(&made);
+    command.arg("-I").arg(dir).args(&files).args(&more).arg("-o").arg(&made);
     ran(command, &compiler.to_string_lossy())?;
     Ok(made)
 }

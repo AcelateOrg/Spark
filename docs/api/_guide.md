@@ -70,8 +70,11 @@ exclude = ["notes"]      # extra files / folders `spark build` leaves out
 mods = false             # players may add mods (see "Mods")
 splash = false           # show the "POWERED BY SPARK" splash before start() (default: off)
 
-[dependencies]           # packages (see "Packages"); the only table of game.toml
+[dependencies]           # packages (see "Packages")
 ui-kit = { path = "../shared/ui-kit" }
+
+[middleware]             # FMOD Studio or Wwise (see "FMOD and Wwise")
+engine = "fmod"
 ```
 
 Unknown keys are errors (typos do not pass silently).
@@ -2509,9 +2512,6 @@ local cape = cloth.wear(hero:find("Cape"), { loose = 1, wind = vec3(0, 0, -5), g
 - A scene file authors a cloth as `[node.cloth]` (see SCENE_FORMAT.md): it gets its mesh on the first step and
   settles from its rest pose. `cloth.of(obj)` returns the handle of the cloth an object already has.
 
-## Soft bodies
-
-`soft.attach` makes a mesh bend, squash and spring back. It is a real body: it lies on the ground, rolls, is pushed by
 ## Hair and fur
 
 `hair.grow` covers a mesh with strands. A few of them, the guides, are simulated; the graphics card places all the others
@@ -2554,6 +2554,9 @@ hair.fur(cat:find("Body"), { density = 400000, length = 0.02, direction = vec3(0
 - It is a picture: it runs once per drawn frame and moves nothing else. The mirror images of reflection probes do not
   show it.
 
+## Soft bodies
+
+`soft.attach` makes a mesh bend, squash and spring back. It is a real body: it lies on the ground, rolls, is pushed by
 others and pushes them, floats in water and is found by raycasts.
 
 ```luau
@@ -4934,6 +4937,56 @@ print(crowd.add(2, 3))
 - `spark build` packs the libraries of the system it builds for, without the sources. For another system (`--for`) put its
   libraries into `native/bin/` first, like `native/bin/linux-x86_64/`. A signed macOS app refuses libraries that are not signed by you: sign them before
   the build. Not in the browser.
+
+## FMOD and Wwise
+
+A game can play the banks of FMOD Studio 2.02 / 2.03 or Wwise beside Spark's own sound. Both are licensed products: Spark
+has nothing of them, you bring the libraries from your own copy and answer for its licence.
+
+```toml
+[middleware]
+engine = "fmod"          # or "wwise"
+banks = "banks"          # folder of the banks in the game
+version = "2.02.20"      # FMOD: the exact version of the libraries; left out, Spark finds it out
+channels = 256           # voices at most
+live_update = false      # FMOD Studio may connect to the running game; never in a built one
+```
+
+**FMOD.** Put the two libraries of the FMOD Engine into `native/bin/<system>/`: `fmod.dll` and `fmodstudio.dll` for
+`windows-x86_64`, `libfmod.so` and `libfmodstudio.so` for `linux-x86_64`, the two `.dylib` for `macos-aarch64`. Export the banks
+into the folder of banks, `Master.strings.bank` with them: it holds the names.
+
+**Wwise.** It has only a C++ interface, so a small bridge is compiled against your SDK. `spark native new --wwise` puts its source into
+`native/spark_wwise/`. Set the variable `WWISESDK` to the SDK folder, look through `flags-<system>.txt` (paths, plug-ins of your
+project) and run `spark native build`. Load `Init` before the other banks.
+
+Then allow the libraries once with `spark native trust`, as any native code.
+
+```lua
+middleware.load("Master"); middleware.load("Master.strings"); middleware.load("Cars")
+local engine = middleware.start("event:/Cars/Engine", { at = car, parameters = { rpm = 800 } })
+function update(dt) engine:set("rpm", 800 + car_speed * 90) end
+
+middleware.set("surface", "gravel", car)          -- everything on the car, now and later
+middleware.set("weather", 0.7)                    -- the whole game
+middleware.bus("vca:/Music"):set_volume(0.5)
+middleware.listeners({ player1, player2 })        -- split screen
+on("middleware_ended", function(event) if event == engine then print("silence") end end)
+on("middleware_marker", function(event, name, seconds) print(name) end)
+```
+
+- An event `at` an object follows it with its place, direction and speed. If the object is destroyed the sound goes on where it
+  was; stop it yourself. The camera hears, unless `middleware.listeners` names others.
+- `event:stop()` lets it fade as it was made, `event:stop(true)` cuts it. All others end when the game restarts.
+- Events stand still while the game is paused (`time.scale = 0`), except those with `always = true`. The editor's pause and the debugger stop all sound.
+- Strings are labels in FMOD. In Wwise `middleware.set(group, name)` is a state, with an object it is a switch, numbers are game
+  parameters. An event of Wwise has no `volume` and `pitch`, and a bus is changed by a game parameter, as Wwise wants it.
+- `middleware.ready()` says whether it can start, so a game can go on without: `local ok, why = middleware.ready()`.
+- `spark build` ships the libraries of the system it builds for, and the banks. Banks are read into memory. What Wwise streams
+  from separate `.wem` files needs files on the disk: build with `--loose`, or keep it in the banks.
+- With `--headless` and `--mute` FMOD runs without a device, Wwise with its volume at zero.
+- Spark's own `sound` works as before; the two do not share buses, effects or occlusion.
+- Not in the browser: `middleware.ready()` is false there, and `spark build --web` stops with a message.
 
 ## Console
 

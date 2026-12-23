@@ -45,6 +45,7 @@ mod label;
 mod light;
 mod loading;
 mod locale;
+mod middleware;
 mod model;
 mod mods;
 mod modules;
@@ -1085,6 +1086,7 @@ impl Game for ScriptGame {
             }
             sequence::dispatch(lua)?;
             music::dispatch(lua)?;
+            middleware::dispatch(lua)?;
             video::dispatch(lua)?;
             call_global(lua, "late_update", dt)?;
             if objects {

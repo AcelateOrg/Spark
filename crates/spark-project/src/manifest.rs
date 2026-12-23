@@ -16,7 +16,7 @@ pub const FILE: &str = "game.toml";
 /// Largest window width / height (a bigger one is a typo, and no GPU makes such a window).
 pub const MAX_SIZE: u32 = 16384;
 const KEYS: &str = "title, name, width, height, fullscreen, vsync, icon, show_fps, splash, save_name, build_name, exclude, \
-                    spark, registry, http_hosts, asset_memory_limit_kib, mods, [dependencies]";
+                    spark, registry, http_hosts, asset_memory_limit_kib, mods, [middleware], [dependencies]";
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Manifest {
@@ -45,6 +45,8 @@ pub struct Manifest {
     pub http_hosts: Vec<String>,
     /// Players may add mods (see `spark_core::mods`).
     pub mods: bool,
+    /// FMOD or Wwise beside Spark's own sound (`[middleware]`).
+    pub middleware: Option<spark_core::audio::middleware::Settings>,
     /// Maximum decoded CPU bytes for any imported texture, model or cubemap, in KiB.
     pub asset_memory_limit_kib: Option<u64>,
 }
@@ -67,6 +69,7 @@ impl Default for Manifest {
             registry: None,
             http_hosts: Vec::new(),
             mods: false,
+            middleware: None,
             asset_memory_limit_kib: None,
         }
     }
@@ -186,13 +189,14 @@ impl Manifest {
                         .ok_or("asset_memory_limit_kib must be an integer from 1 to 1048576")?;
                     m.asset_memory_limit_kib = Some(limit as u64);
                 }
+                "middleware" => m.middleware = spark_core::audio::middleware::Settings::of(&table)?,
                 // Checked here so a typo is found by every command that reads game.toml; used by `packages`.
                 "dependencies" => {
                     crate::packages::dependencies_of(&table)?;
                 }
                 _ if val.is_table() => {
                     return Err(format!(
-                        "[{key}]: game.toml has no sections other than [dependencies]; write the keys at the top (allowed: {KEYS})"
+                        "[{key}]: game.toml has no sections other than [middleware] and [dependencies]; write the keys at the top (allowed: {KEYS})"
                     ));
                 }
                 _ => return Err(format!("unknown key '{key}' (allowed: {KEYS})")),

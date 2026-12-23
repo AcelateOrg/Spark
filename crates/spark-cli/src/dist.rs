@@ -546,14 +546,15 @@ impl<'a> ExportPackages<'a> {
         Ok(Self { access: package_access, required: installed.required_files })
     }
 
-    pub(crate) fn files(&self, dir: &Path, m: &Manifest, out_real: &Path) -> Result<(Vec<PathBuf>, Vec<PathBuf>), String> {
+    /// `system` is what [`engine::native::left_out`] takes.
+    pub(crate) fn files(&self, dir: &Path, m: &Manifest, out_real: &Path, system: &str) -> Result<(Vec<PathBuf>, Vec<PathBuf>), String> {
         if !self.required.is_empty() && out_real.starts_with(dir.join(spark_project::packages::DIR)) {
             return Err("build output cannot go inside locked packages/; choose another folder with --out".into());
         }
         let mut files = Vec::new();
         let mut links = Vec::new();
         // The output folder may lie inside the game (`--out builds`): an earlier build is never packed into the next one.
-        collect(dir, dir, m, out_real, &mut files, &mut links)?;
+        collect(dir, dir, (m, system), out_real, &mut files, &mut links)?;
         crate::blends::keep_used(dir, &mut files);
         prepare_game_files(&mut files)?;
         if !self.required.is_empty() {
@@ -686,7 +687,10 @@ fn build(args: &[String], log: &mut Log) -> Result<Vec<Artifact>, String> {
     let requested_archive = zip.then_some(archive.as_str());
     check_targets(&dir, &out_real, &names, requested_archive)?;
 
-    let (files, links) = packages.files(&dir, &m, &out_real)?;
+    let (files, links) = packages.files(&dir, &m, &out_real, platform.system())?;
+    if let Some(problem) = middleware_problem(&m, &files, platform.system()) {
+        log.warn(problem);
+    }
     if let Some((mut assets, dependencies)) = pending_assets {
         dependencies.check(&files, &mut assets);
         report_assets(log, assets, allow_broken)?;
@@ -1023,7 +1027,23 @@ pub(crate) fn verify_pinned_assets(
     Ok(())
 }
 
-fn skipped(rel: &Path, is_dir: bool, m: &Manifest) -> bool {
+/// What of FMOD or Wwise would be missing in a build.
+fn middleware_problem(m: &Manifest, files: &[PathBuf], system: &str) -> Option<String> {
+    let settings = m.middleware.as_ref()?;
+    let there = |name: &str| {
+        files
+            .iter()
+            .any(|f| f.starts_with("native/bin") && f.file_stem().is_some_and(|s| s.to_string_lossy().trim_start_matches("lib") == name))
+    };
+    let engine = settings.engine.code();
+    if let Some(name) = spark_middleware::libraries(settings.engine).iter().find(|n| !there(n)) {
+        return Some(format!("[middleware]: no {engine} library '{name}' in native/bin/{system}-*/: the built game cannot start {engine}"));
+    }
+    let banks = files.iter().any(|f| f.starts_with(&settings.banks));
+    (!banks).then(|| format!("[middleware]: no banks of {engine} in '{}/'", settings.banks))
+}
+
+fn skipped(rel: &Path, is_dir: bool, m: &Manifest, system: &str) -> bool {
     if rel == Path::new(spark_project::import_profile::FILE) {
         return true;
     }
@@ -1034,7 +1054,7 @@ fn skipped(rel: &Path, is_dir: bool, m: &Manifest) -> bool {
     if is_dir && m.mods && rel == Path::new("mods") {
         return true;
     }
-    if engine::native::left_out(&rel.to_string_lossy().replace('\\', "/"), is_dir) {
+    if engine::native::left_out(&rel.to_string_lossy().replace('\\', "/"), is_dir, system) {
         return true;
     }
     if is_dir && rel.components().count() == 1 && SKIP_DIRS.contains(&name.as_str()) {
@@ -1061,7 +1081,7 @@ fn skipped(rel: &Path, is_dir: bool, m: &Manifest) -> bool {
 pub(crate) fn collect(
     root: &Path,
     dir: &Path,
-    m: &Manifest,
+    (m, system): (&Manifest, &str),
     out_dir: &Path,
     out: &mut Vec<PathBuf>,
     links: &mut Vec<PathBuf>,
@@ -1075,20 +1095,20 @@ pub(crate) fn collect(
         // `DirEntry::file_type` does not follow links
         let kind = entry.file_type().map_err(|e| format!("cannot inspect '{}': {e}", path.display()))?;
         if kind.is_symlink() {
-            if !skipped(&rel, kind.is_dir(), m) {
+            if !skipped(&rel, kind.is_dir(), m, system) {
                 links.push(rel);
             }
             continue;
         }
         let is_dir = kind.is_dir();
-        if skipped(&rel, is_dir, m) {
+        if skipped(&rel, is_dir, m, system) {
             continue;
         }
         if is_dir && path == out_dir && path != root {
             continue;
         }
         if is_dir {
-            collect(root, &path, m, out_dir, out, links)?;
+            collect(root, &path, (m, system), out_dir, out, links)?;
         } else if kind.is_file() {
             out.push(rel);
         }

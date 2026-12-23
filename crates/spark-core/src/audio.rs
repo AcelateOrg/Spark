@@ -15,6 +15,7 @@ pub mod event;
 mod falloff;
 pub mod feed;
 pub mod microphone;
+pub mod middleware;
 mod music;
 pub mod synth;
 mod voices;
@@ -673,6 +674,8 @@ pub struct Audio {
     /// The clock of a run without audio.
     silent_clock: f64,
     pub hearing: microphone::Hearing,
+    /// FMOD or Wwise, when the game uses one.
+    pub middleware: middleware::Middleware,
 }
 
 impl std::fmt::Debug for Audio {
@@ -687,6 +690,7 @@ impl std::fmt::Debug for Audio {
 
 impl Audio {
     pub(crate) fn shift(&mut self, by: Vec3) {
+        self.middleware.shift(by);
         for sound in &mut self.spatial {
             sound.last_pos += by;
             sound.detour.forget();
@@ -1507,6 +1511,7 @@ impl Audio {
         // A new level's camera has no previous position, so the first frame has no listener velocity.
         self.last_camera = None;
         self.beats.clear();
+        self.middleware.clear();
         self.voices.no_limits();
         for duck in std::mem::take(&mut self.ducks) {
             self.send_bus_volume(duck.bus, 0.0);
@@ -1596,6 +1601,7 @@ impl Audio {
             return;
         }
         self.output_muted = muted;
+        self.middleware.set_muted(muted);
         let volume = if muted { 0. } else { self.master_volume() };
         if let Some(b) = self.backend.as_mut() {
             b.apply(vec![AudioCommand::MasterVolume { volume }]);
@@ -1604,6 +1610,7 @@ impl Audio {
 
     /// Freezes the output in the middle of a frame, without a trace in the game's own mixer and transport.
     pub fn set_halted(&mut self, halted: bool) {
+        self.middleware.set_halted(halted);
         if let Some(b) = self.backend.as_mut() {
             b.set_halted(halted);
         }
@@ -1781,6 +1788,8 @@ pub fn flush(world: &mut World) {
     world.audio.update_voices(dt);
     world.audio.update_ducks(world.time.unscaled_dt);
     world.audio.update_music(silent_dt);
+    let paused = world.time.is_paused();
+    world.audio.middleware.update(&world.scene, dt, paused);
     // update_playlists prepared the device. Do not select another output underneath this mix.
     world.audio.apply_prepared();
 }

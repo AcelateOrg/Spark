@@ -5528,6 +5528,74 @@ declare window: {
     cursor_image: (self: any, image: Texture | string, size: number?, x: number?, y: number?) -> (),
 }
 
+export type SoundEventOptions = {
+    -- An object it follows, or a point of the world. Without it the event is heard the same everywhere.
+    at: (Object | vector)?,
+    -- Values it starts with: numbers, or labels (Wwise: switches).
+    parameters: { [string]: number | string | boolean }?,
+    -- FMOD only. Default 1.
+    volume: number?,
+    -- FMOD only. Default 1.
+    pitch: number?,
+    paused: boolean?,
+    -- Goes on while the game is paused. Default false.
+    always: boolean?,
+}
+
+-- An event of FMOD or Wwise that was started. When it has ended, writing to it does nothing.
+declare extern type SoundEvent with
+    -- Its name; nil when it has ended.
+    read event: string?
+    read playing: boolean
+    paused: boolean
+    -- FMOD only.
+    volume: number
+    -- FMOD only.
+    pitch: number
+    -- Seconds from its start; writing jumps there.
+    time: number
+    -- A parameter of this event alone; a string is a label (Wwise: a switch of its object).
+    function set(self, name: string, value: number | string | boolean): ()
+    -- Ends it with the fade it was made with, or at once. False if it had ended already.
+    function stop(self, now: boolean?): boolean
+end
+
+-- A bus ("bus:/Music") or a VCA ("vca:/Voices") of FMOD. In Wwise a bus follows a parameter: use `middleware.set`.
+declare extern type SoundEventBus with
+    function set_volume(self, volume: number): ()
+    function pause(self, on: boolean?): ()
+    function mute(self, on: boolean?): ()
+    -- Ends every event in it.
+    function stop(self, now: boolean?): ()
+end
+
+-- FMOD Studio or Wwise with your own libraries (see "FMOD and Wwise" in the guide). The first call starts the engine that
+-- `[middleware]` of game.toml names, and is an error when it cannot. Events: `on("middleware_ended", fn(event))`,
+-- `on("middleware_marker", fn(event, name, seconds))`, `on("middleware_beat", fn(event, bar, beat, tempo))`.
+declare middleware: {
+    -- Starts the engine. False and the reason when that fails, instead of an error.
+    ready: () -> (boolean, string?),
+    -- "fmod" or "wwise" and its version; nil before it was started.
+    engine: () -> (string?, string?),
+    -- Loads a bank of the folder of banks: "Master", "Init", "cars/Engines". False if it was loaded already.
+    load: (bank: string) -> boolean,
+    -- Ends the events that need it. False if it was not loaded.
+    unload: (bank: string) -> boolean,
+    -- Files of the loaded banks.
+    banks: () -> { string },
+    start: (event: string, options: SoundEventOptions?) -> SoundEvent,
+    -- A parameter of the whole game (a string is a label; Wwise: a state), or of everything on an object, also of events that
+    -- start there later (a string is a label; Wwise: a switch).
+    set: (name: string, value: number | string | boolean, object: Object?) -> (),
+    bus: (path: string) -> SoundEventBus,
+    -- Who hears, at most 8: one for each player of a split screen. Without a list, the camera.
+    listeners: (objects: { Object }?) -> (),
+    -- Reads or sets the volume of all it plays.
+    volume: (volume: number?) -> number,
+    -- Lets the sound device go, and time stands still; `false` goes on.
+    suspend: (on: boolean?) -> (),
+}
+
 -- Functions of the game written in C, C++ or Rust (see "Native code" in the guide).
 declare native: {
     -- the functions of native/bin/<platform>/<name>.dll (.so, .dylib); an error when it is missing, was not built on this

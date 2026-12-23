@@ -271,7 +271,7 @@ impl ExportPlan {
         let packages = crate::dist::ExportPackages::read(&dir)?;
         let manifest = spark_project::manifest::Manifest::load(&dir)?;
         let profile = spark_project::import_profile::ImportProfile::load(&dir)?;
-        let (files, links) = packages.files(&dir, &manifest, &dir.join("dist"))?;
+        let (files, links) = packages.files(&dir, &manifest, &dir.join("dist"), std::env::consts::OS)?;
         let (mut report, dependencies) = validate::validate_for_export(&dir)?;
         dependencies.check(&files, &mut report);
         if report.ok() {

@@ -31,16 +31,23 @@ pub fn folder() -> String {
     format!("{FOLDER}/{}", platform())
 }
 
-/// Whether a build for this system leaves a file of the game's `native` folder out: sources, and what other systems need.
-pub fn left_out(rel: &str, is_dir: bool) -> bool {
-    let Some(rest) = rel.strip_prefix("native").filter(|r| r.is_empty() || r.starts_with('/')) else { return false };
-    let folder = folder();
-    let own = &folder["native".len()..];
-    if is_dir {
-        return !(own == rest || own.starts_with(&format!("{rest}/")) || rest.starts_with(&format!("{own}/")));
+/// Whether a build for `system` (`windows`, `linux`, `macos`, `web`) leaves a file of the game's `native` folder out:
+/// sources, and what other systems need.
+pub fn left_out(rel: &str, is_dir: bool, system: &str) -> bool {
+    let mut parts = rel.split('/');
+    if parts.next() != Some("native") {
+        return false;
     }
-    let linker = [".pdb", ".lib", ".exp", ".a", ".ilk", ".dsym"].iter().any(|e| rest.to_ascii_lowercase().ends_with(e));
-    linker || !rest.starts_with(&format!("{own}/"))
+    let ours = match (parts.next(), parts.next()) {
+        (None, _) => is_dir,
+        (Some("bin"), None) => is_dir,
+        // Another system than this one: every processor it runs on.
+        (Some("bin"), Some(folder)) if system == std::env::consts::OS => folder == platform(),
+        (Some("bin"), Some(folder)) => folder.strip_prefix(system).is_some_and(|r| r.starts_with('-')),
+        _ => false,
+    };
+    let linker = [".pdb", ".lib", ".exp", ".a", ".ilk", ".dsym"].iter().any(|e| rel.to_ascii_lowercase().ends_with(e));
+    !ours || (!is_dir && linker)
 }
 
 /// All libraries of a game for this system: they may need each other.
@@ -69,7 +76,7 @@ impl Libraries {
             None => {
                 for entry in std::fs::read_dir(root.join(&folder)).into_iter().flatten().flatten() {
                     let name = entry.file_name().to_string_lossy().into_owned();
-                    if entry.file_type().is_ok_and(|t| t.is_file()) && !left_out(&format!("{folder}/{name}"), false) {
+                    if entry.file_type().is_ok_and(|t| t.is_file()) && !left_out(&format!("{folder}/{name}"), false, std::env::consts::OS) {
                         let bytes = std::fs::read(entry.path()).map_err(|e| format!("cannot read '{folder}/{name}': {e}"))?;
                         files.push((name, bytes));
                     }
