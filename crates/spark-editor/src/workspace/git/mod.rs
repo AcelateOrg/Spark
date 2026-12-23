@@ -606,7 +606,7 @@ impl GitPanel {
 }
 
 /// A menu with a text field: a click into the field must not close it.
-fn form_menu(ui: &mut egui::Ui, label: &str, content: impl FnOnce(&mut egui::Ui)) {
+pub(super) fn form_menu(ui: &mut egui::Ui, label: &str, content: impl FnOnce(&mut egui::Ui)) {
     use egui::containers::menu::{MenuButton, MenuConfig};
     let config = MenuConfig::new().close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside);
     MenuButton::new(label).config(config).ui(ui, content);

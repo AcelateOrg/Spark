@@ -206,6 +206,14 @@ impl Workspace {
                     self.save(&path, settings, toasts);
                 }
             }
+            Action::Package(task) => self.package_task(task, toasts),
+            Action::PackageFolder => self.package_folder(toasts),
+            Action::OpenPackage(name) => {
+                let folder = self.project.root.join("packages").join(name);
+                // A file in it opens the folder itself.
+                self.explorer.reveal(&folder.join("package.toml"));
+                self.show_tab(Tab::Explorer);
+            }
             Action::Git(task) => self.git_task(task, toasts),
             Action::GitOpen(path) => {
                 if let Some(file) = self.git.file(&self.project.root, &path) {
@@ -988,6 +996,7 @@ impl Workspace {
                 | Tab::Debug
                 | Tab::Debugger
                 | Tab::Git
+                | Tab::Packages
                 | Tab::Profiler
                 | Tab::Timeline
                 | Tab::Scene => {

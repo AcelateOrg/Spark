@@ -72,6 +72,7 @@ pub(super) struct Viewer<'a> {
     pub(super) profiler: &'a mut ProfilerPanel,
     pub(super) game: &'a mut GameSession,
     pub(super) git: &'a mut super::git::GitPanel,
+    pub(super) packages: &'a mut super::packages::PackagesPanel,
     pub(super) debugger: &'a mut super::debugger::ScriptDebugger,
     pub(super) viewport: &'a mut Viewport,
     pub(super) assets: &'a mut AssetPreviews,
@@ -316,6 +317,7 @@ impl TabViewer for Viewer<'_> {
             Tab::Debugger if self.debugger.paused() => {
                 RichText::new(format!("{}  {}", icon::PAUSE, t("debugger.title"))).color(theme::WARN).into()
             }
+            Tab::Packages => plain(icon::PREFAB, t("packages.title")),
             Tab::Git => {
                 let n = self.git.status().map_or(0, |s| s.files.len());
                 if n > 0 { plain(icon::GIT, &format!("{} ({n})", t("git.title"))) } else { plain(icon::GIT, t("git.title")) }
@@ -463,6 +465,7 @@ impl TabViewer for Viewer<'_> {
             }
             Tab::Debugger => self.debugger.ui(ui, self.actions),
             Tab::Git => self.git.ui(ui, self.actions),
+            Tab::Packages => self.packages.ui(ui, self.actions),
             Tab::Profiler => {
                 let run = if self.viewport.is_edit() {
                     GameRun::Stopped
@@ -625,6 +628,7 @@ impl TabViewer for Viewer<'_> {
             | Tab::Debug
             | Tab::Debugger
             | Tab::Git
+            | Tab::Packages
             | Tab::Profiler
             | Tab::Timeline
             | Tab::Scene => {
@@ -633,6 +637,7 @@ impl TabViewer for Viewer<'_> {
                     (icon::BUG, t("tab.debug"), Tab::Debug),
                     (icon::BREAKPOINT, t("debugger.title"), Tab::Debugger),
                     (icon::GIT, t("git.title"), Tab::Git),
+                    (icon::PREFAB, t("packages.title"), Tab::Packages),
                     (icon::PROFILER, t("tab.profiler"), Tab::Profiler),
                     (icon::FIRST_FRAME, t("tab.timeline"), Tab::Timeline),
                     (icon::LIVE, t("tab.scene"), Tab::Scene),

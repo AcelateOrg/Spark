@@ -100,6 +100,7 @@ impl Workspace {
         let mut actions = self.run_extensions(&ctx, toasts);
         self.poll_debugger(&ctx, toasts);
         self.poll_git(&ctx, toasts);
+        self.poll_packages(&ctx, toasts);
         if !self.viewport.play_active() && self.before_play.is_some() {
             self.return_from_play();
         }
@@ -635,6 +636,7 @@ impl Workspace {
                     (Tab::Debug, t("tab.debug"), ""),
                     (Tab::Debugger, t("debugger.title"), ""),
                     (Tab::Git, t("git.title"), ""),
+                    (Tab::Packages, t("packages.title"), ""),
                     (Tab::Profiler, t("tab.profiler"), ""),
                     (Tab::Timeline, t("tab.timeline"), ""),
                     (Tab::Scene, t("tab.scene"), ""),
@@ -791,6 +793,7 @@ impl Workspace {
             profiler: &mut self.profiler,
             game: &mut self.game,
             git: &mut self.git,
+            packages: &mut self.packages,
             debugger: &mut self.debugger,
             viewport: &mut self.viewport,
             assets: &mut self.assets,

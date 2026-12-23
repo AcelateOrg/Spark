@@ -573,6 +573,7 @@ impl Workspace {
             (icon::BUG, Tab::Debug, "tab.debug"),
             (icon::BREAKPOINT, Tab::Debugger, "debugger.title"),
             (icon::GIT, Tab::Git, "git.title"),
+            (icon::PREFAB, Tab::Packages, "packages.title"),
             (icon::PROFILER, Tab::Profiler, "tab.profiler"),
             (icon::FIRST_FRAME, Tab::Timeline, "tab.timeline"),
             (icon::LIVE, Tab::Scene, "tab.scene"),

@@ -24,6 +24,7 @@ const PANELS: &[(&str, Tab)] = &[
     ("debug", Tab::Debug),
     ("debugger", Tab::Debugger),
     ("git", Tab::Git),
+    ("packages", Tab::Packages),
     ("profiler", Tab::Profiler),
     ("timeline", Tab::Timeline),
     ("live", Tab::Scene),

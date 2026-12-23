@@ -8,6 +8,7 @@
 //! - [`template`] - the `spark new` games (3d / 2d / empty) and the engine docs shipped into every game
 #![deny(unsafe_code)]
 
+pub mod about;
 pub mod assets;
 pub mod detect;
 pub mod import_profile;

@@ -16,7 +16,7 @@ const INSTALL_USAGE: &str = "usage: spark install [--locked | --recover] [--game
 const LIST_USAGE: &str = "usage: spark packages [--game DIR] [--json]";
 const SEARCH_USAGE: &str = "usage: spark search WORD [--registry URL] [--game DIR] [--json]";
 const UPDATE_USAGE: &str = "usage: spark update [NAME] [--registry URL] [--game DIR] [--json]";
-const PUBLISH_USAGE: &str = "usage: spark publish-index-entry DIR [--git URL] [--rev REV] [--spark RANGE] [--json]";
+const PUBLISH_USAGE: &str = "usage: spark publish-index-entry DIR [--git URL] [--rev REV] [--spark RANGE] [--into INDEX] [--json]\n  --into INDEX   add the entry and the preview picture to the index in this folder";
 
 fn usage(command: &str, json: bool, text: &str, usage: &str) -> i32 {
     if json {
@@ -59,6 +59,7 @@ struct PublishArgs {
     git: Option<String>,
     rev: Option<String>,
     spark: Option<String>,
+    into: Option<PathBuf>,
 }
 
 pub fn add(mut args: Vec<String>) -> i32 {
@@ -344,28 +345,38 @@ pub fn publish_index_entry(mut args: Vec<String>) -> i32 {
         let git = take_value(&mut args, "--git")?;
         let rev = take_value(&mut args, "--rev")?;
         let spark = take_value(&mut args, "--spark")?;
+        let into = take_value(&mut args, "--into")?.map(PathBuf::from);
         if let Some(a) = args.iter().find(|a| a.starts_with("--")) {
             return Err(format!("unknown option '{a}'"));
         }
         let [dir] = args.as_slice() else { return Err("give one package folder".into()) };
-        Ok(PublishArgs { dir: PathBuf::from(dir), git, rev, spark })
+        Ok(PublishArgs { dir: PathBuf::from(dir), git, rev, spark, into })
     })();
-    let PublishArgs { dir, git, rev, spark } = match parsed {
+    let PublishArgs { dir, git, rev, spark, into } = match parsed {
         Ok(v) => v,
         Err(e) => return usage("publish-index-entry", json, &e, PUBLISH_USAGE),
     };
-    match spark_project::registry::index_entry(&dir, git.as_deref(), rev.as_deref(), spark.as_deref()) {
+    let entry = spark_project::registry::index_entry(&dir, git.as_deref(), rev.as_deref(), spark.as_deref());
+    let entry = entry.and_then(|(version, package)| {
+        if let Some(index) = &into {
+            spark_project::registry::publish(&dir, &package, index)?;
+        }
+        Ok((version, package))
+    });
+    match entry {
         Ok((version, package)) => {
             let entry = spark_project::registry::index_entry_toml(&package);
             if json {
                 print_json(&json!({
                     "command": "publish-index-entry", "ok": true,
                     "package": {
-                        "name": package.name, "description": package.description, "version": version.version,
+                        "name": package.name, "description": package.about.description, "version": version.version,
                         "git": version.git, "rev": version.rev, "sha256": version.sha256, "spark": version.spark
                     },
                     "entry": entry
                 }));
+            } else if let Some(index) = &into {
+                println!("{} {} is in {}; commit and push that folder", package.name, version.version, index.display());
             } else {
                 print!("{entry}");
             }

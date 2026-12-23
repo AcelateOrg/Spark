@@ -63,8 +63,9 @@ function update(dt) player:update(dt) end
 ### Packages
 
 Code and assets shared between games (a UI kit, a dialogue system) are packages: a folder with `package.toml`
-(`name`, `version`, optional `spark` and `description`) and `init.luau`. Only Luau and assets: a package runs in the
-same sandbox as the game.
+(`name`, `version`, optional `spark` and the lines people read before they take it, see below) and `init.luau`, or only
+assets. A package runs in the same sandbox as the game. The **Packages** panel of the editor does everything below with
+the mouse: search, tags, pictures, versions, updates.
 
 ```
 spark add ui-kit                               # newest version in the registry
@@ -78,6 +79,7 @@ spark install --recover                        # finish an interrupted package t
 spark packages                                 # list them, and whether their files match spark.lock
 spark remove ui-kit
 spark publish-index-entry .                    # print the index.toml entry (name, version, sha256) of a package folder
+spark publish-index-entry . --into ../index    # or write it into the index in that folder, with the preview picture
 ```
 
 ```toml
@@ -89,12 +91,27 @@ ui-kit = { git = "https://host/ui-kit.git", rev = "v1.2.0", version = "^1.2" }
 dialogue = { path = "../shared/dialogue" }
 ```
 
-A registry index is a folder (or git repository) with `index.toml`:
+```toml
+# package.toml
+name = "ui-kit"
+version = "1.2.0"
+spark = "1.0"                                   # oldest engine version it runs on
+description = "Buttons and panels"
+author = "Somebody"
+license = "MIT"                                 # an SPDX name; without it nobody knows whether they may ship it
+homepage = "https://example.com/ui-kit"
+tags = ["ui", "2d"]
+preview = "preview.png"                         # .png or .jpg up to 2 MB
+```
+
+A registry index is a folder (or git repository) with `index.toml`. There is no central one: a team or a community keeps
+its own. Publishing a version is a commit there: commit the package, run `spark publish-index-entry . --into INDEX`, then
+commit and push the index. A published version never changes, so a new one needs a higher `version`:
 
 ```toml
 [[package]]
 name = "ui-kit"
-description = "Buttons and panels"
+description = "Buttons and panels"              # author, license, homepage, tags and preview work here too
 [[package.versions]]
 version = "1.2.0"
 git = "https://host/ui-kit.git"                # package repository at this version

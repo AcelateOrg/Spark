@@ -27,6 +27,7 @@ mod launch;
 mod layout;
 mod layout_profiles;
 mod menus;
+mod packages;
 mod palette;
 mod problems;
 mod profiler;
@@ -89,6 +90,12 @@ pub enum ImportPin {
 /// Every command of the workspace.
 #[derive(Clone, Debug)]
 pub enum Action {
+    /// A change of the packages.
+    Package(packages::work::Task),
+    /// Asks for a folder with a package.
+    PackageFolder,
+    /// Shows the files of a package in the project tree.
+    OpenPackage(String),
     /// Something for Git to do.
     Git(git::run::Task),
     /// Opens a file by its path in the repository.
@@ -271,6 +278,8 @@ pub enum Tab {
     Debug,
     /// Changes, commits, branches and conflicts of the project.
     Git,
+    /// Code and assets from the package index.
+    Packages,
     /// The script debugger: call stack, values, watches and breakpoints.
     Debugger,
     /// Per-phase CPU time of the in-editor game (the same frame report `spark profile` exports).
@@ -402,6 +411,7 @@ pub struct Workspace {
     problems: Problems,
     profiler: ProfilerPanel,
     git: git::GitPanel,
+    packages: packages::PackagesPanel,
     debugger: debugger::ScriptDebugger,
     /// Continuing goes back to the Game tab that was visible before the pause.
     debug_return: bool,
@@ -561,6 +571,7 @@ impl Workspace {
             extensions,
             extensions_asked: false,
             git: git::GitPanel::default(),
+            packages: packages::PackagesPanel::default(),
             debugger: debugger::ScriptDebugger::new(&local.state.debugger),
             debug_return: false,
             local,
@@ -785,6 +796,11 @@ impl Workspace {
             }
             "debugger" => self.show_tab(Tab::Debugger),
             "git" => self.show_tab(Tab::Git),
+            "packages" => self.show_tab(Tab::Packages),
+            step if step.starts_with("packages:") => {
+                self.show_tab(Tab::Packages);
+                self.packages.choose(&step[9..]);
+            }
             step if step.starts_with("git:") => {
                 self.show_tab(Tab::Git);
                 let mut actions = Vec::new();

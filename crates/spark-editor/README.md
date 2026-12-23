@@ -41,6 +41,13 @@ dot, the status bar shows the branch.
 When both sides changed the same thing, the panel lists every such place with both values. Everything else is already joined.
 Open documents are saved before Git touches the files and reload after it.
 
+## Add packages
+
+**View → Packages** lists the code and assets of the package index the game uses, with pictures, licenses and tags. Install
+a version, update one package or all, or remove it. **Index** sets the address: a folder or a Git repository with an
+`index.toml`. **Add from** takes a package that is in no index, from a folder or a Git address. The format and the way to
+publish are in the API guide under "Packages".
+
 ## Choose a panel layout
 
 Move the panels into place, then use **View → Panel layouts → Save layout as…**. Choose the
