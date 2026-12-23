@@ -232,6 +232,18 @@ impl SceneDocument {
 
     /// The one gate every edit passes, whoever asks for it (a panel, a gizmo, the assistant).
     pub(super) fn check_locks(&self, cmd: &Command) -> Result<(), String> {
+        if self.is_shared() {
+            // The file cannot hold it, so the others would never see it.
+            let mut list = Vec::new();
+            leaves(cmd, &mut list);
+            let stays = |cmd: &&Command| match cmd {
+                Command::Reparent { node, parent, .. } => spark_collab::can_hang(&self.world, node, parent.as_ref()),
+                _ => true,
+            };
+            if !list.iter().all(stays) {
+                return Err(t("collab.prefab_part").to_owned());
+            }
+        }
         let shared = self.has_shared_locks();
         if self.locked.is_empty() && !shared {
             return Ok(());

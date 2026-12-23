@@ -45,6 +45,12 @@ fn unit(world: &World, id: &NodeId) -> NodeId {
     world.prefab_owner(id).unwrap_or(id).clone()
 }
 
+/// Whether a file can say that `node` hangs from `parent`: a part of a prefab stays in its instance.
+pub fn can_hang(world: &World, node: &NodeId, parent: Option<&NodeId>) -> bool {
+    let owner = world.prefab_owner(node).filter(|root| *root != node);
+    owner.is_none() || parent.and_then(|p| world.prefab_owner(p)) == owner
+}
+
 /// Where a live node hangs, as a file says it.
 fn hangs(world: &World, object: ObjectId) -> (Option<NodeId>, Option<NodeId>) {
     let Some(parent) = world.scene[object].parent().and_then(|p| world.node_id_of(p)) else { return (None, None) };

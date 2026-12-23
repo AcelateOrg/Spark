@@ -26,7 +26,7 @@ mod wire;
 
 pub use files::{backup_folder, check_path, is_shared};
 pub use invite::{Invite, local_address, new_password};
-pub use mirror::{Mirror, Written};
+pub use mirror::{Mirror, Written, can_hang};
 pub use model::{Change, Model, Op, Rollback, squash};
 pub use protocol::{Camera, DocEvent, Person, Presence, Refusal, Uid};
 pub use replica::{Replica, Update};

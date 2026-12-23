@@ -343,6 +343,10 @@ impl Collab {
         let ids: Vec<u32> = live.people.iter().map(|p| p.id).collect();
         live.presence.retain(|id, _| ids.contains(id));
         self.follow = self.follow.filter(|id| ids.contains(id));
+        if old.is_empty() {
+            // Just joined: they were here before.
+            return;
+        }
         for text in gone.into_iter().chain(came) {
             toasts.info(text.clone());
             self.note(None, text);

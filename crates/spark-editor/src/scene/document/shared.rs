@@ -1,4 +1,4 @@
-//! A document several people edit at the same time (`spark-collab`, ADR 0017).
+//! A document several people edit at the same time (`spark-collab`, ADR 0018).
 //!
 //! The edits still go through the commands and the history of the document. What they changed is read from the world
 //! and sent as operations, and the operations of the others are shown in the world. Undo takes the operations of a

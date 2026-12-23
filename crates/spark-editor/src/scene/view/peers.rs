@@ -54,8 +54,8 @@ impl SceneView {
                 }
             }
             let Some(camera) = &peer.camera else { continue };
-            // Looking along with someone, their marker would be all there is to see.
-            if self.along.is_some() && self.cam.pos.distance(Vec3::from(camera.pos)) < 0.5 {
+            // From the same place their marker would be all there is to see.
+            if self.cam.pos.distance(Vec3::from(camera.pos)) < 1.5 {
                 continue;
             }
             let eye = Vec3::from(camera.pos);

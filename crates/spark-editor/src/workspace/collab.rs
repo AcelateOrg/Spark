@@ -269,6 +269,7 @@ impl Workspace {
                 self.collab_steps = rest;
                 self.collab_steps.pop_front();
             }
+            log::info!("screenshot step '{step}' done");
             self.collab_since = None;
         }
     }
@@ -276,7 +277,8 @@ impl Workspace {
     /// Screenshot steps: `collab`, `collab:host:<name>:<port>:<password>`, `collab:join:<name>:<invite>`,
     /// `collab:people:<count>`, `collab:node:<name>` and `collab:gone:<name>` (wait for them), `collab:wait:<seconds>`,
     /// `collab:select:<name>`, `collab:move:<name>:<x>:<y>:<z>`, `collab:say:<text>`, `collab:follow`, `collab:lock`,
-    /// `collab:save`, `collab:leave`. `false` = not yet.
+    /// `collab:save`, `collab:undo`, `collab:redo`, `collab:delete:<name>`, `collab:leave`, `collab:look:<x>:<y>:<z>:<yaw>:<pitch>`, `collab:asks` (waits for a question),
+    /// `collab:answer:mine` or `theirs`. `false` = not yet.
     fn collab_step(&mut self, step: &str, settings: &mut Settings, toasts: &mut Toasts) -> bool {
         let ctx = egui::Context::default();
         let mut parts = step.splitn(3, ':').skip(1);
@@ -323,6 +325,36 @@ impl Workspace {
                     && let Some(id) = node(doc, name)
                 {
                     _ = doc.set_property(&[id], "transform.position", value, false);
+                }
+            }
+            "look" => {
+                let at: Vec<f32> = rest.split(':').filter_map(|n| n.parse().ok()).collect();
+                if let [x, y, z, yaw, pitch] = at[..] {
+                    self.scene_view.go_to_person(&spark_collab::Camera { pos: [x, y, z], yaw, pitch, roll: 0.0, ortho: None });
+                }
+            }
+            "answer" => {
+                let answer = match self.dialog.take() {
+                    Some(Dialog::Collab(Question::Differences(list))) => {
+                        Answer::Files(list.into_iter().map(|(file, _)| (file.path, rest == "mine")).collect())
+                    }
+                    Some(Dialog::Collab(Question::Clash(path))) => Answer::Files(vec![(path, rest == "mine")]),
+                    Some(Dialog::Collab(Question::Offline)) => Answer::Offline(rest == "mine"),
+                    other => {
+                        self.dialog = other;
+                        return false;
+                    }
+                };
+                deed = Some(Deed::Answer(answer));
+            }
+            "asks" => return matches!(self.dialog, Some(Dialog::Collab(_))),
+            "undo" => _ = self.handle(super::Action::SceneUndo, settings, toasts),
+            "redo" => _ = self.handle(super::Action::SceneRedo, settings, toasts),
+            "delete" => {
+                if let Some(doc) = &mut self.scene
+                    && let Some(node) = node(doc, rest)
+                {
+                    _ = doc.apply(engine::Command::Delete { node });
                 }
             }
             "say" => deed = Some(Deed::Say(rest.to_owned())),
