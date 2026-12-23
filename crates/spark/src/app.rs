@@ -11,6 +11,8 @@ use crate::bench::Bench;
 use crate::debug_host::time_paused;
 use crate::devtools::{self, Devtools};
 use crate::input_script::{apply_input, parse_input_script};
+use crate::recorder::Recorder;
+use spark_core::record::Request;
 use winit::application::ApplicationHandler;
 use winit::event::{DeviceEvent, DeviceId, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
@@ -32,6 +34,9 @@ Spark Engine flags:
   --snapshot-out PATH   save the newest snapshot at exit (implies --snapshot-ring 1)
   --restore PATH        start from a saved snapshot after start(), before the first frame (see `spark state-diff --restore`)
   --screenshot-every N  also save a PNG every N frames (PATH-00042.png next to --screenshot)
+  --record PATH         write the run into a video (.avi). Without a window every frame is a picture, without sound;
+                        in a window it is recorded as it is played
+  --record-fps N        pictures per second of a run in a window (default 60)
   --input FILE          scripted input for --headless and --serve, one event per line (logic frames start at 1):
                         `FRAME key|mouse_button DOWN|UP NAME`, `FRAME mouse X Y`, `FRAME wheel AMOUNT`, `FRAME text STRING`
   --save-file PATH      use a separate save file for this Luau game, including headless and packed runs
@@ -71,6 +76,8 @@ pub struct RunArgs {
     pub dump_scene: bool,
     pub dump_scene_json: Option<PathBuf>,
     pub screenshot_every: Option<u64>,
+    pub record: Option<PathBuf>,
+    pub record_fps: Option<u32>,
     pub input: Option<PathBuf>,
     /// Explicit save destination for Luau games. Headless runs default to memory.
     pub save_file: Option<PathBuf>,
@@ -155,6 +162,11 @@ impl RunArgs {
                     let n: u64 =
                         value("--screenshot-every")?.parse().map_err(|_| "--screenshot-every: expected a whole number".to_string())?;
                     out.screenshot_every = Some(n.max(1));
+                }
+                "--record" => out.record = Some(PathBuf::from(value("--record")?)),
+                "--record-fps" => {
+                    let n = value("--record-fps")?.parse().ok().filter(|n| spark_core::record::FPS.contains(n));
+                    out.record_fps = Some(n.ok_or("--record-fps: expected a whole number from 1 to 240")?);
                 }
                 "--input" => out.input = Some(PathBuf::from(value("--input")?)),
                 "--save-file" => {
@@ -259,6 +271,8 @@ const FLAGS: &[&str] = &[
     "--dump-scene",
     "--dump-scene-json",
     "--screenshot-every",
+    "--record",
+    "--record-fps",
     "--input",
     "--save-file",
     "--snapshot-ring",
@@ -1231,6 +1245,17 @@ fn run_headless<G: Game>(app: App, game: G) -> Result<(), String> {
     }
     let mut bench = Bench::default();
     let mut capture_draws = 0u64;
+    // The clock of the run is the step, so a frame that took a second to draw is one picture like any other.
+    let mut recorder = None;
+    if let Some(path) = &app.args.record
+        && matches!(reason, EndReason::Frames)
+    {
+        let fps = (1.0 / world.time.fixed_dt).round().clamp(1.0, 240.0) as u32;
+        match Recorder::start(&record_settings(path, fps, false), true) {
+            Ok(r) => recorder = Some(r),
+            Err(e) => reason = EndReason::Error(format!("--record {e}")),
+        }
+    }
     let shots_base = app.args.screenshot.clone().unwrap_or_else(|| PathBuf::from("frame.png"));
     let mut last = Instant::now();
     // RND-TIMETRAVEL: `--snapshot-ring N` keeps the last N frames in memory; `--snapshot-out PATH` saves the newest
@@ -1295,6 +1320,16 @@ fn run_headless<G: Game>(app: App, game: G) -> Result<(), String> {
         let r = renderer.as_ref().expect("renderer");
         let gpu_name = r.info().name.clone();
         draw_debug_overlay(&mut world, &gpu_name, r.last_stats());
+        if let Some(recorder) = &mut recorder
+            && let Some(index) = recorder.wants()
+        {
+            capture_draws += 1;
+            let image = renderer.as_mut().expect("renderer").screenshot(&world);
+            if let Err(e) = image.and_then(|image| recorder.add(index, image)) {
+                reason = EndReason::Error(format!("--record {e}"));
+                break;
+            }
+        }
         if let Some(n) = app.args.screenshot_every
             && world.time.frame.is_multiple_of(n)
         {
@@ -1320,6 +1355,11 @@ fn run_headless<G: Game>(app: App, game: G) -> Result<(), String> {
             break;
         }
     }
+    if let Some(Err(e)) = recorder.map(|mut r| r.finish())
+        && !matches!(reason, EndReason::Error(_))
+    {
+        reason = EndReason::Error(format!("--record {e}"));
+    }
     // The bench report needs the live renderer: build it before the shutdown drops the GPU device.
     let bench_output = app.args.bench.then(|| {
         let r = renderer.as_ref().expect("renderer");
@@ -1328,7 +1368,7 @@ fn run_headless<G: Game>(app: App, game: G) -> Result<(), String> {
         // Leave recording + benchmarking available for debugging, never as isolated measurements.
         if capture_draws > 0 {
             report["capture_draws"] = capture_draws.into();
-            let warning = "Extra screenshot draws are excluded from timings and can complete probes outside the sample. Repeat without --screenshot-every for performance measurements.";
+            let warning = "Extra screenshot draws are excluded from timings and can complete probes outside the sample. Repeat without --screenshot-every and --record for performance measurements.";
             report["measurement_warning"] = warning.into();
             report["probe_refresh"]["incomplete"] = true.into();
             log::warn!("{warning}");
@@ -1371,6 +1411,10 @@ fn run_headless<G: Game>(app: App, game: G) -> Result<(), String> {
     cleanup
 }
 
+fn record_settings(path: &std::path::Path, fps: u32, sound: bool) -> spark_core::record::Settings {
+    spark_core::record::Settings { path: path.to_owned(), fps, quality: 92, sound }
+}
+
 fn run_windowed<G: Game>(app: App, game: G) -> Result<(), String> {
     let _watchdog = Watchdog::start(app.args.timeout);
     if app.args.restore.is_some() || app.args.snapshot_ring.is_some() || app.args.snapshot_out.is_some() {
@@ -1384,6 +1428,8 @@ fn run_windowed<G: Game>(app: App, game: G) -> Result<(), String> {
     let mut world = new_world(&app.args);
     world.window.fullscreen = (app.fullscreen || app.args.fullscreen) && !app.args.windowed;
     world.window.vsync = app.vsync;
+    world.recording.request =
+        app.args.record.as_ref().map(|path| Request::Start(record_settings(path, app.args.record_fps.unwrap_or(60), true)));
     world.window.max_fps = app.max_fps;
     let pending_audio = if wants_audio(&app.args) && !world.audio().has_backend() {
         spark_audio::PendingOutput::watch_default().inspect_err(|e| log::warn!("cannot watch for an audio device: {e}")).ok()
@@ -1410,6 +1456,7 @@ fn run_windowed<G: Game>(app: App, game: G) -> Result<(), String> {
         fps_frames: 0,
         frames: FrameCounters::default(),
         screenshot_requested: false,
+        recorder: None,
         minimized: false,
         next_frame: now,
         focused: true,
@@ -1492,6 +1539,7 @@ struct Runner<G: Game> {
     /// Honest counters: logic frames, drawn frames and splash frames (RT-02).
     frames: FrameCounters,
     screenshot_requested: bool,
+    recorder: Option<Recorder>,
     /// Window minimized / zero-sized: no rendering, the loop sleeps.
     minimized: bool,
     /// Earliest time of the next frame (frame limiter).
@@ -1698,6 +1746,49 @@ impl<G: Game> Runner<G> {
         self.cursor = want;
     }
 
+    /// Starts and stops the video the game (or `--record`) asked for.
+    fn sync_recording(&mut self) {
+        match self.world.recording.request.take() {
+            Some(Request::Start(settings)) => {
+                self.stop_recording();
+                self.world.recording.error = None;
+                match Recorder::start(&settings, false) {
+                    Ok(r) => {
+                        self.world.recording.active = Some(r.path().to_owned());
+                        self.recorder = Some(r);
+                    }
+                    Err(e) => {
+                        log::error!("recording: {e}");
+                        self.world.recording.error = Some(e);
+                    }
+                }
+            }
+            Some(Request::Stop) => self.stop_recording(),
+            None => {}
+        }
+        self.world.recording.seconds = self.recorder.as_ref().map_or(0.0, Recorder::seconds);
+    }
+
+    /// Hands the frames that came from the GPU to the video.
+    fn record_frames(&mut self, all: bool) {
+        let (Some(recorder), Some(renderer)) = (&mut self.recorder, &mut self.renderer) else { return };
+        let added =
+            renderer.recorded(all).and_then(|frames| frames.into_iter().try_for_each(|(number, image)| recorder.add(number, image)));
+        if let Err(e) = added {
+            self.recorder = None;
+            self.world.recording.active = None;
+            self.world.recording.error = Some(e);
+        }
+    }
+
+    fn stop_recording(&mut self) {
+        self.record_frames(true);
+        if let Some(mut recorder) = self.recorder.take() {
+            self.world.recording.error = recorder.finish().err();
+        }
+        self.world.recording.active = None;
+    }
+
     /// Applies fullscreen / frame / title changes requested through `world.window`.
     fn apply_window(&mut self) {
         let Some(window) = &self.window else { return };
@@ -1815,10 +1906,16 @@ impl<G: Game> Runner<G> {
         self.apply_cursor_lock();
         self.apply_cursor(event_loop);
         self.apply_window();
+        self.sync_recording();
         let Some(renderer) = self.renderer.as_mut() else { return };
         let to_file = std::mem::take(&mut self.screenshot_requested);
         let capture = to_file || self.devtools.as_ref().is_some_and(Devtools::wants_screenshot);
-        match renderer.render_and_capture_if(&self.world, capture) {
+        let number = if capture { None } else { self.recorder.as_mut().and_then(Recorder::wants) };
+        let drawn = match number {
+            Some(number) => renderer.render_recorded(&self.world, number).map(|()| None),
+            None => renderer.render_and_capture_if(&self.world, capture),
+        };
+        match drawn {
             // The adapter may need a moment to return after a driver reset.
             Err(e) if renderer.is_device_lost() => {
                 if let Err(last) = recover_gpu(|| renderer.recover(), std::thread::sleep) {
@@ -1861,6 +1958,8 @@ impl<G: Game> Runner<G> {
             }
             Ok(None) => {}
         }
+        self.record_frames(false);
+        let Some(renderer) = self.renderer.as_mut() else { return };
         if !renderer.presented() {
             // Occluded or being reconfigured: nothing was shown. The F12 request waits for a drawn frame; the
             // logic frame still counts for `--frames`, but it is not a drawn frame.
@@ -1915,6 +2014,7 @@ impl<G: Game> Runner<G> {
         if !self.shutdown.claim(reason.clone()) {
             return;
         }
+        self.stop_recording();
         // A minimized or occluded window can meet --frames without drawing. Expose both
         // counters so an automated capture can reject skipped presentations.
         if self.app.args.frames.is_some() {

@@ -1,11 +1,37 @@
 //! Screenshots and frame capture: render into an offscreen target and read the pixels back.
 
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+
 use spark_core::{ImageData, World};
 
 use crate::consts::*;
 use crate::gpu_util::*;
 use crate::renderer::*;
 use crate::resources::*;
+
+/// A copy of a frame on its way from the GPU.
+pub(crate) struct FrameRead {
+    buffer: wgpu::Buffer,
+    size: (u32, u32),
+    /// Bytes from one row to the next.
+    padded: u32,
+    ready: Arc<AtomicBool>,
+    tag: u64,
+}
+
+impl FrameRead {
+    fn pixels(self) -> Result<ImageData, String> {
+        let data = self.buffer.slice(..).get_mapped_range().map_err(|e| format!("cannot read screenshot: {e:?}"))?;
+        let row_bytes = self.size.0 as usize * 4;
+        let mut pixels = Vec::with_capacity(row_bytes * self.size.1 as usize);
+        for row in data.chunks(self.padded as usize).take(self.size.1 as usize) {
+            pixels.extend_from_slice(&row[..row_bytes]);
+        }
+        drop(data);
+        Ok(ImageData::new(self.size.0, self.size.1, pixels))
+    }
+}
 
 impl Renderer {
     pub(crate) fn ensure_capture(&mut self) {
@@ -131,7 +157,14 @@ impl Renderer {
     }
 
     /// Submits `encoder` plus a copy of the capture target and reads the pixels back.
-    pub(crate) fn read_capture(&mut self, mut encoder: wgpu::CommandEncoder) -> Result<ImageData, String> {
+    pub(crate) fn read_capture(&mut self, encoder: wgpu::CommandEncoder) -> Result<ImageData, String> {
+        let read = self.copy_capture(encoder, 0)?;
+        self.device.poll(wgpu::PollType::wait_indefinitely()).map_err(|e| format!("GPU wait failed: {e}"))?;
+        read.pixels()
+    }
+
+    /// Submits `encoder` plus a copy of the capture target that can be read once the GPU is done.
+    pub(crate) fn copy_capture(&mut self, mut encoder: wgpu::CommandEncoder, tag: u64) -> Result<FrameRead, String> {
         // caller restores self.capture = Some(...) before invoking read_capture.
         let capture = self.capture.as_ref().ok_or_else(|| "capture target was not ensured".to_string())?;
         let size = capture.size;
@@ -158,18 +191,24 @@ impl Renderer {
         );
         self.queue.submit([encoder.finish()]);
 
-        let slice = buffer.slice(..);
-        slice.map_async(wgpu::MapMode::Read, |_| {});
-        self.device.poll(wgpu::PollType::wait_indefinitely()).map_err(|e| format!("GPU wait failed: {e}"))?;
-        let data = slice.get_mapped_range().map_err(|e| format!("cannot read screenshot: {e:?}"))?;
-        let mut pixels = Vec::with_capacity((unpadded * size.1) as usize);
-        for row in 0..size.1 as usize {
-            let start = row * padded as usize;
-            pixels.extend_from_slice(&data[start..start + unpadded as usize]);
+        let ready = Arc::new(AtomicBool::new(false));
+        let done = ready.clone();
+        buffer.slice(..).map_async(wgpu::MapMode::Read, move |_| done.store(true, Ordering::Release));
+        Ok(FrameRead { buffer, size, padded, ready, tag })
+    }
+
+    /// Pictures of [`Self::render_recorded`] that arrived, in order, with their numbers. `all` waits for the rest.
+    pub fn recorded(&mut self, all: bool) -> Result<Vec<(u64, ImageData)>, String> {
+        // The GPU may be this many frames behind before the game waits for it.
+        const BEHIND: usize = 4;
+        if self.reads.is_empty() {
+            return Ok(Vec::new());
         }
-        drop(data);
-        buffer.unmap();
-        Ok(ImageData::new(size.0, size.1, pixels))
+        let wait = all || self.reads.len() > BEHIND;
+        let poll = if wait { wgpu::PollType::wait_indefinitely() } else { wgpu::PollType::Poll };
+        self.device.poll(poll).map_err(|e| format!("GPU wait failed: {e}"))?;
+        let ready = self.reads.iter().take_while(|r| r.ready.load(Ordering::Acquire)).count();
+        self.reads.drain(..ready).map(|r| Ok((r.tag, r.pixels()?))).collect()
     }
 
     // ------------------------------------------------------------------------------------------

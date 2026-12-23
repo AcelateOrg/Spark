@@ -79,6 +79,13 @@ pub trait DeviceHost: Send + 'static {
     fn open(&mut self) -> Result<AudioManager<Self::Backend>, NoDevice>;
 }
 
+/// Everything that is heard goes through here.
+fn main_track() -> kira::track::MainTrackBuilder {
+    let mut track = kira::track::MainTrackBuilder::new();
+    track.add_effect(crate::tap::TapBuilder);
+    track
+}
+
 /// The default output device of this machine, through cpal.
 pub struct CpalHost;
 
@@ -86,7 +93,8 @@ impl DeviceHost for CpalHost {
     type Backend = kira::backend::cpal::CpalBackend;
 
     fn open(&mut self) -> Result<AudioManager<Self::Backend>, NoDevice> {
-        AudioManager::<Self::Backend>::new(AudioManagerSettings::default()).map_err(cpal_no_device)
+        let settings = AudioManagerSettings { main_track_builder: main_track(), ..Default::default() };
+        AudioManager::<Self::Backend>::new(settings).map_err(cpal_no_device)
     }
 }
 
@@ -238,6 +246,7 @@ impl DeviceHost for SilentDevice {
         }
         let settings = AudioManagerSettings::<SilentBackend> {
             backend_settings: SilentSettings { state: Arc::clone(&self.state) },
+            main_track_builder: main_track(),
             ..Default::default()
         };
         let manager = AudioManager::<Self::Backend>::new(settings)

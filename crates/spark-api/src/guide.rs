@@ -704,6 +704,7 @@ pub const PAGES: &[Page] = &[
             "table:window",
             "table:storage",
             "table:crashes",
+            "table:recording",
             "table:mods",
             "type:ModInfo",
             "table:debug",

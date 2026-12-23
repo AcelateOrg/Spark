@@ -57,6 +57,7 @@ mod particles;
 mod particles2d;
 mod physics;
 mod physics2d;
+mod recording;
 mod reflect_bind;
 mod reflection_probe;
 mod replicate;

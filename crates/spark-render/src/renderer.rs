@@ -174,6 +174,8 @@ pub struct Renderer {
 
     pub(crate) scene_target: Option<SceneTarget>,
     pub(crate) capture: Option<Capture>,
+    /// Frames of a recording that are not here yet.
+    pub(crate) reads: Vec<crate::capture::FrameRead>,
     /// The previous frame's depth as a Hi-Z grid, with the GPU reduce and the readback that keep it current
     /// (see `occlusion.rs`, culling phase 2).
     pub(crate) occlusion: crate::occlusion::Occlusion,
@@ -295,6 +297,15 @@ fn lost_flag_in(list: &mut SharedDevices, device: &wgpu::Device) -> Arc<AtomicBo
     let flag = crate::init::watch_device(device);
     list.push((device.clone(), Arc::downgrade(&flag)));
     flag
+}
+
+/// Whether a frame of the window is also wanted as an image.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Take {
+    Nothing,
+    Now,
+    /// Under this number, see [`Renderer::recorded`].
+    Later(u64),
 }
 
 impl Renderer {
@@ -570,21 +581,28 @@ impl Renderer {
 
     /// Draws the world to the window.
     pub fn render(&mut self, world: &World) -> Result<FrameStats, String> {
-        self.render_frame(world, false).map(|(stats, _)| stats)
+        self.render_frame(world, Take::Nothing).map(|(stats, _)| stats)
     }
 
     /// Draws the world to the window and also returns that frame as an image (F12): the scene
     /// is drawn once, only the cheap post chain runs a second time into the capture target.
     pub fn render_and_capture(&mut self, world: &World) -> Result<(FrameStats, Option<ImageData>), String> {
-        self.render_frame(world, true)
+        self.render_frame(world, Take::Now)
     }
 
     /// [`Self::render`], plus the frame as an image when `capture` is true.
     pub fn render_and_capture_if(&mut self, world: &World, capture: bool) -> Result<Option<ImageData>, String> {
-        self.render_frame(world, capture).map(|(_, image)| image)
+        self.render_frame(world, if capture { Take::Now } else { Take::Nothing }).map(|(_, image)| image)
     }
 
-    pub(crate) fn render_frame(&mut self, world: &World, capture: bool) -> Result<(FrameStats, Option<ImageData>), String> {
+    /// [`Self::render`] for a recording: the frame comes out of [`Self::recorded`] under `number` a little later, so
+    /// that the game does not wait for the GPU.
+    pub fn render_recorded(&mut self, world: &World, number: u64) -> Result<(), String> {
+        self.render_frame(world, Take::Later(number)).map(drop)
+    }
+
+    pub(crate) fn render_frame(&mut self, world: &World, take: Take) -> Result<(FrameStats, Option<ImageData>), String> {
+        let capture = take != Take::Nothing;
         if self.is_device_lost() {
             return Err("GPU device lost".into());
         }
@@ -667,10 +685,16 @@ impl Renderer {
         self.capture = Some(target);
         drawn?;
         let encoder = self.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("spark screenshot") });
-        let image = self.read_capture(encoder);
+        let image = match take {
+            Take::Later(number) => self.copy_capture(encoder, number).map(|read| {
+                self.reads.push(read);
+                None
+            }),
+            _ => self.read_capture(encoder).map(Some),
+        };
         self.queue.present(frame);
         self.presented = true;
-        Ok((stats, Some(image?)))
+        Ok((stats, image?))
     }
 
     pub(crate) fn reconfigure(&mut self) {

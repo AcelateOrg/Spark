@@ -371,6 +371,24 @@ crashes.note(key: string, value: string?)
 - `clear`: deletes the reports, after they were sent or refused
 - `note`: a line for the next report: the level, the quest, the number of players; nil removes it
 
+### `recording` (table)
+
+A video (.avi) of what the game shows and plays, in the folder of its files on this computer. Not in the browser.
+
+```luau
+recording.start(opts: { name: string?, fps: number?, quality: number?, sound: boolean? }?) -> string
+recording.stop()
+recording.active: boolean
+recording.path: string?
+recording.time: number
+recording.error: string?
+```
+
+- `start`: begins a video and gives its path; `name` without a folder (default clip-<time>), 60 pictures per second, quality 1 to 100 (default 90), sound true. A recording that runs is finished first.
+- `path`: the file being written
+- `time`: seconds in it
+- `error`: why the last one ended early or could not begin
+
 ### `mods` (table)
 
 Mods the player added (mods = true in game.toml).

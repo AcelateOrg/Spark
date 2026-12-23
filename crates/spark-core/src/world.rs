@@ -214,6 +214,8 @@ pub struct World {
     pub video: crate::video::Videos,
     /// Compute shaders: their buffers and what waits for the GPU.
     pub compute: crate::compute::Compute,
+    /// A video of the run being written, and requests for one (ignored in tests and servers).
+    pub recording: crate::record::Recording,
     /// Fullscreen / title requests for the window (ignored in headless runs).
     pub window: WindowSettings,
     /// What the script host's streamed world (`world.stream`) is doing; empty until a game streamed a world.

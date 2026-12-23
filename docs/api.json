@@ -22110,6 +22110,64 @@
       "doc": "Mods the player added (mods = true in game.toml)."
     },
     {
+      "name": "recording",
+      "members": [
+        {
+          "Function": {
+            "name": "start",
+            "generics": "",
+            "params": [
+              {
+                "name": "opts",
+                "ty": "{ name: string?, fps: number?, quality: number?, sound: boolean? }?",
+                "optional": true
+              }
+            ],
+            "ret": "string",
+            "doc": "begins a video and gives its path; `name` without a folder (default clip-<time>), 60 pictures per second, quality 1 to 100\n(default 90), sound true. A recording that runs is finished first."
+          }
+        },
+        {
+          "Function": {
+            "name": "stop",
+            "generics": "",
+            "params": [],
+            "ret": "()",
+            "doc": ""
+          }
+        },
+        {
+          "Field": {
+            "name": "active",
+            "ty": "boolean",
+            "doc": ""
+          }
+        },
+        {
+          "Field": {
+            "name": "path",
+            "ty": "string?",
+            "doc": "the file being written"
+          }
+        },
+        {
+          "Field": {
+            "name": "time",
+            "ty": "number",
+            "doc": "seconds in it"
+          }
+        },
+        {
+          "Field": {
+            "name": "error",
+            "ty": "string?",
+            "doc": "why the last one ended early or could not begin"
+          }
+        }
+      ],
+      "doc": "A video (.avi) of what the game shows and plays, in the folder of its files on this computer. Not in the browser."
+    },
+    {
       "name": "crashes",
       "members": [
         {

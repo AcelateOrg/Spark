@@ -22,6 +22,7 @@ mod device;
 mod effects;
 mod feed;
 mod hrtf;
+pub mod tap;
 
 pub use device::{
     CpalHost, DeviceHost, DeviceProbe, GAVE_UP_PROBE_MS, MAX_BACKOFF_MS, MAX_RECOVERY_ATTEMPTS, NoDevice, RECOVERY_BACKOFF_MS,

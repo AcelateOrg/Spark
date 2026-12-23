@@ -27,6 +27,7 @@ mod crash_window;
 mod debug_host;
 mod devtools;
 pub mod input_script;
+mod recorder;
 
 pub use app::{App, HELP, RunArgs, THIRD_PARTY_LICENSES, with_sim_state};
 pub use crash_window::run_if_asked as show_crash_report;

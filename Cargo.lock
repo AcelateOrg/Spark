@@ -4432,6 +4432,7 @@ dependencies = [
  "spark-reflect",
  "spark-render",
  "spark-script",
+ "spark-video",
  "spark-window",
  "sys-locale",
  "windows-sys 0.61.2",

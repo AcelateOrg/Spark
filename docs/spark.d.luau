@@ -4833,6 +4833,21 @@ declare mods: {
     folder: () -> string?,
 }
 
+-- A video (.avi) of what the game shows and plays, in the folder of its files on this computer. Not in the browser.
+declare recording: {
+    -- begins a video and gives its path; `name` without a folder (default clip-<time>), 60 pictures per second, quality 1 to 100
+    -- (default 90), sound true. A recording that runs is finished first.
+    start: (opts: { name: string?, fps: number?, quality: number?, sound: boolean? }?) -> string,
+    stop: () -> (),
+    active: boolean,
+    -- the file being written
+    path: string?,
+    -- seconds in it
+    time: number,
+    -- why the last one ended early or could not begin
+    error: string?,
+}
+
 -- Reports of crashes of the engine on this computer. Nothing is sent by itself: ask the player, then use http.post.
 declare crashes: {
     -- the newest report (time = unix time, seconds), nil when there is none

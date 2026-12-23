@@ -896,6 +896,7 @@ impl Renderer {
             glyph_version: 0,
             scene_target: None,
             capture: None,
+            reads: Vec::new(),
             occlusion: crate::occlusion::Occlusion::default(),
             exposure: crate::exposure::Exposure::probe(adapter),
             gpu_cull,
