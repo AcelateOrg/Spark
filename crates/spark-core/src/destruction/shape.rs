@@ -75,23 +75,23 @@ pub(super) fn split(sources: &[Source], pieces: u32, seed: u64) -> Option<Vec<Pi
         }
     }
     let sites = place(&tris, bounds, pieces as usize, seed);
-    let mut out = Vec::new();
-    for (i, &site) in sites.iter().enumerate() {
+    let order: Vec<usize> = (0..sites.len()).collect();
+    let cells = crate::tasks::map(&order, 1, |&i| {
+        let site = sites[i];
         // Near cells cut most, so the far ones have little left to look at.
         let mut others: Vec<Vec3> = sites.iter().enumerate().filter(|&(j, _)| j != i).map(|(_, &s)| s).collect();
         others.sort_by(|a, b| a.distance_squared(site).total_cmp(&b.distance_squared(site)));
-        let mut cell = tris.clone();
+        let mut cell = std::borrow::Cow::Borrowed(&tris[..]);
         for other in others {
             let Some(normal) = (other - site).try_normalize() else { continue };
             let plane = Plane::new(normal, normal.dot((site + other) * 0.5));
             if cell.iter().any(|t| t.v.iter().any(|v| plane.signed_distance(at(v)) > eps)) {
-                cell = cut(&cell, plane, bounds, eps);
+                cell = cut(&cell, plane, bounds, eps).into();
             }
         }
-        for part in parts(cell, eps) {
-            out.extend(piece(&part, volume.abs()));
-        }
-    }
+        parts(cell.into_owned(), eps).iter().filter_map(|part| piece(part, volume.abs())).collect::<Vec<Piece>>()
+    });
+    let out: Vec<Piece> = cells.into_iter().flatten().collect();
     (!out.is_empty()).then_some(out)
 }
 
@@ -136,12 +136,13 @@ impl Weld {
     }
 
     fn add(&mut self, p: Vec3) -> usize {
-        let cell = (p / self.size).floor();
-        let key = [cell.x as i64, cell.y as i64, cell.z as i64];
-        for x in -1..=1 {
-            for y in -1..=1 {
-                for z in -1..=1 {
-                    let near = self.cells.get(&[key[0] + x, key[1] + y, key[2] + z]);
+        // Cells are much wider than the distance, so most points are near one cell only.
+        let key = |p: Vec3| (p / (self.size * 8.0)).floor().to_array().map(|v| v as i64);
+        let (low, high) = (key(p - self.size), key(p + self.size));
+        for x in low[0]..=high[0] {
+            for y in low[1]..=high[1] {
+                for z in low[2]..=high[2] {
+                    let near = self.cells.get(&[x, y, z]);
                     let near = near.and_then(|c| c.iter().find(|(q, _)| q.distance_squared(p) <= self.size * self.size));
                     if let Some(&(_, id)) = near {
                         return id;
@@ -149,7 +150,7 @@ impl Weld {
                 }
             }
         }
-        self.cells.entry(key).or_default().push((p, self.count));
+        self.cells.entry(key(p)).or_default().push((p, self.count));
         self.count += 1;
         self.count - 1
     }
