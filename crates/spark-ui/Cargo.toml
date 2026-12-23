@@ -17,6 +17,10 @@ serde.workspace = true
 log.workspace = true
 fontdue = "0.9.4"
 harfrust = "0.12"
+# Emoji: the colors of a glyph and the shapes they fill.
+skrifa = "0.44"
+tiny-skia = { version = "0.11", default-features = false, features = ["std", "simd"] }
+image.workspace = true
 unicode-bidi = "0.3"
 unicode-segmentation = "1"
 unicode-script = "0.5"

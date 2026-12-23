@@ -4,6 +4,7 @@
 pub mod canvas;
 mod distance;
 pub mod drag;
+mod emoji;
 pub mod shape;
 pub mod text;
 pub mod ui;

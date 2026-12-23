@@ -14876,6 +14876,15 @@
             "ret": "Font",
             "doc": ""
           }
+        },
+        {
+          "Function": {
+            "name": "emoji",
+            "generics": "",
+            "params": [],
+            "ret": "Font?",
+            "doc": "the emoji font of the operating system for `fallbacks`; nil where there is none, in checks and in tests"
+          }
         }
       ],
       "doc": ""

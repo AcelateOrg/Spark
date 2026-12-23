@@ -1068,12 +1068,12 @@ impl Canvas {
             let offset = Vec2::splat((p.size / 16.0).max(1.0));
             // The shadow of outlined text is the shadow of its outline too.
             let look = TextLook { outline: p.look.outline.map(|(w, _)| (w, color)), glow: None, ..p.look };
-            self.paint_text(text, pos + offset, &TextParams { color, look, ..*p });
+            self.paint_text(text, pos + offset, &TextParams { color, look, ..*p }, true);
         }
-        self.paint_text(text, pos, p)
+        self.paint_text(text, pos, p, false)
     }
 
-    fn paint_text(&mut self, text: &str, pos: Vec2, p: &TextParams) -> Vec2 {
+    fn paint_text(&mut self, text: &str, pos: Vec2, p: &TextParams, shadow: bool) -> Vec2 {
         let (lines, block, px, k) = self.layout(text, p);
         let m = self.fonts.line_metrics(p.font, px);
         let line_h = m.line_height / k * p.line_height;
@@ -1086,7 +1086,7 @@ impl Canvas {
                 for shaped in self.fonts.shape(line, p.font, px).glyphs {
                     let glyph = if field { self.fonts.field_shaped(shaped) } else { self.fonts.draw_shaped_glyph(shaped, px) };
                     if glyph.size.x > 0.0 {
-                        quads.push((pen + (shaped.origin + glyph.offset) / k, glyph.size / k, glyph.uv_min, glyph.uv_max));
+                        quads.push((pen + (shaped.origin + glyph.offset) / k, glyph.size / k, glyph.uv_min, glyph.uv_max, glyph.colored));
                     }
                 }
                 continue;
@@ -1105,7 +1105,7 @@ impl Canvas {
                 if g.size.x > 0.0 {
                     let tl = pen + g.offset / k;
                     let sz = g.size / k;
-                    quads.push((tl, sz, g.uv_min, g.uv_max));
+                    quads.push((tl, sz, g.uv_min, g.uv_max, g.colored));
                 }
                 pen.x += g.advance / k;
                 prev = Some(ch);
@@ -1124,8 +1124,15 @@ impl Canvas {
             }
         }
         let base = p.color.to_linear();
-        for shape in shapes {
-            for &(tl, sz, a, b) in &quads {
+        let last = shapes.len() - 1;
+        for (pass, shape) in shapes.into_iter().enumerate() {
+            for &(tl, sz, a, b, colored) in &quads {
+                // An emoji keeps its colors and is drawn once: no shadow, no outline.
+                let (shape, base) = match colored {
+                    true if shadow || pass != last => continue,
+                    true => (0, [1.0, 1.0, 1.0, base[3]]),
+                    false => (shape, base),
+                };
                 let br = tl + sz;
                 let corners = [tl, Vec2::new(br.x, tl.y), br, Vec2::new(tl.x, br.y)];
                 let uv = [a, Vec2::new(b.x, a.y), b, Vec2::new(a.x, b.y)];

@@ -831,6 +831,16 @@ pub(crate) fn install(lua: &Lua, g: &Table) -> LuaResult<()> {
             })
         })?,
     )?;
+    font.set(
+        "emoji",
+        lua.create_function(|lua, ()| {
+            // Checks and tests look the same on every computer.
+            if lua.app_data_ref::<crate::application::Settings>().is_none_or(|s| s.offline) {
+                return Ok(None);
+            }
+            with(lua, |w| Ok(crate::untimed(|| w.canvas.fonts.load_system_emoji()).map(LuaFont)))
+        })?,
+    )?;
     g.set("Font", font)?;
     install_screen(lua, g)
 }

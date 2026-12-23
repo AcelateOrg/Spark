@@ -3252,6 +3252,8 @@ declare Font: {
     -- fonts asked for characters that a font does not have, in this order
     fallbacks: (...Font) -> (),
     load: (path: string) -> Font,
+    -- the emoji font of the operating system for `fallbacks`; nil where there is none, in checks and in tests
+    emoji: () -> Font?,
 }
 
 -- ===================================================================== objects and scene

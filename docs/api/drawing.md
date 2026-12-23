@@ -42,6 +42,10 @@ Colors: `Color` or `"#rrggbb"` / `"#rrggbbaa"` strings; default white.
   and select nearest upscaling for the final image.
 - `Font.load(path)` -> font for `{ font = f }` (ttf/otf). Built-in font: Noto Sans (Latin, Cyrillic, Greek).
   `Font.fallbacks(japanese, symbols)`: fonts asked for characters that a font does not have (the built-in one comes last).
+- Emoji come in their own colors from a font that has them (COLR, sbix or CBDT, for example Noto Color Emoji or Twemoji):
+  `Font.fallbacks(Font.load("fonts/NotoColorEmoji.ttf"))`. `Font.emoji()` is the font of the player's system: nothing to
+  ship, but the pictures differ between systems. The color of the text does not change an emoji, its alpha does; it has no
+  outline, glow or shadow.
 - `screen.width`, `screen.height` (read/write), `screen.scale` (real px per virtual px),
   `screen.pixel_width`, `screen.pixel_height`, `screen.mouse()` -> x, y in virtual pixels, `screen.center()` -> x, y
 
