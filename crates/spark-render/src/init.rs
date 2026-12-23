@@ -716,6 +716,16 @@ impl Renderer {
                     },
                     count: None,
                 },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 3,
+                    visibility: wgpu::ShaderStages::VERTEX,
+                    ty: wgpu::BindingType::Buffer {
+                        ty: wgpu::BufferBindingType::Storage { read_only: true },
+                        has_dynamic_offset: false,
+                        min_binding_size: None,
+                    },
+                    count: None,
+                },
             ],
         );
         let canvas_buffer = uniform_buffer(&device, "spark canvas", CANVAS_UNIFORM_SIZE);
@@ -737,7 +747,9 @@ impl Renderer {
         });
         let canvas_shadow_view = canvas_shadow.create_view(&Default::default());
         let canvas_shapes = shape_buffer(&device, 16 * 1024);
-        let canvas_bind_group = canvas_group(&device, &canvas_layout, &canvas_buffer, &canvas_shadow_view, &canvas_shapes);
+        let canvas_particles = shape_buffer(&device, 16 * 1024);
+        let canvas_bind_group =
+            canvas_group(&device, &canvas_layout, &canvas_buffer, &canvas_shadow_view, [&canvas_shapes, &canvas_particles]);
         let canvas_shadow_layout = bind_group_layout(
             &device,
             "spark canvas shadows",
@@ -798,7 +810,9 @@ impl Renderer {
         });
         let mut canvas_pipelines = HashMap::new();
         for f in [COLOR_FORMAT, scene_format] {
-            canvas_pipelines.entry(f).or_insert_with(|| canvas_pipeline(&device, &canvas_pipeline_layout, &canvas_shader, f));
+            canvas_pipelines
+                .entry(f)
+                .or_insert_with(|| crate::canvas::canvas_pipelines(&device, &canvas_pipeline_layout, &canvas_shader, f));
         }
         let canvas_vertices = vertex_buffer(&device, 64 * 1024);
         let backdrop = crate::backdrop::Backdrop::new(&device);
@@ -907,6 +921,8 @@ impl Renderer {
             canvas_layout,
             canvas_shadow_view,
             canvas_shapes,
+            canvas_particles,
+            canvas_draws: Vec::new(),
             backdrop,
             canvas_pipeline_layout,
             canvas_shader,

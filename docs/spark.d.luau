@@ -2013,12 +2013,14 @@ end
 declare particles2d: {
     -- x, y = position. `direction` is an angle in radians (0 = right, pi/2 = down) or a vector; particles are born
     -- in a cone of half-angle `spread` around it and within `radius` pixels. `color` is `{ from, to }` (two colors).
-    -- `layer` defaults to "scene" when that layer already has vertices, else "ui".
+    -- `layer` defaults to "scene" when that layer already has vertices, else "ui". At most 4000 particles, or a million
+    -- with `gpu = true`, where the graphics card moves them; `texture`, `blend`, `angle` and `spin` work only there.
     emit: (spec: {
         x: number?, y: number?, rate: number?, life: (number | { number })?, speed: (number | { number })?,
         direction: (number | vector)?, spread: number?, radius: number?, gravity: (number | vector)?, drag: number?,
         size: (number | { number })?, color: any?, max: number?, duration: number?, seed: number?,
-        layer: ("ui" | "scene")?,
+        layer: ("ui" | "scene")?, gpu: boolean?, texture: (string | Texture)?, blend: ("alpha" | "additive")?,
+        angle: (number | { number })?, spin: (number | { number })?,
     }) -> Emitter2d,
     -- Removes every emitter.
     clear: () -> (),

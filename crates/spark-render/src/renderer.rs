@@ -166,10 +166,14 @@ pub struct Renderer {
     pub(crate) canvas_shadow_view: wgpu::TextureView,
     /// Looks of the shaped boxes of the frame (`spark_core::shape::ShapeRecord`).
     pub(crate) canvas_shapes: wgpu::Buffer,
+    /// Records of the particles the canvas shader moves.
+    pub(crate) canvas_particles: wgpu::Buffer,
+    /// This frame's particle draws and how many each of their runs holds.
+    pub(crate) canvas_draws: Vec<(spark_core::canvas::ParticleDraw, Vec<u32>)>,
     pub(crate) backdrop: crate::backdrop::Backdrop,
     pub(crate) canvas_pipeline_layout: wgpu::PipelineLayout,
     pub(crate) canvas_shader: wgpu::ShaderModule,
-    pub(crate) canvas_pipelines: HashMap<wgpu::TextureFormat, wgpu::RenderPipeline>,
+    pub(crate) canvas_pipelines: HashMap<wgpu::TextureFormat, crate::canvas::CanvasPipelines>,
     /// 512 x 64 `R32Float`: a polar shadow map per 2D light row (see `canvas.wgsl`).
     pub(crate) canvas_shadow_pipeline: wgpu::ComputePipeline,
     pub(crate) canvas_shadow_bind_group: wgpu::BindGroup,

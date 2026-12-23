@@ -42,6 +42,11 @@ pub(crate) struct RateClock {
 }
 
 impl RateClock {
+    /// The part of the next particle that is already earned, 0..1.
+    pub(crate) fn due(&self) -> f32 {
+        self.due
+    }
+
     /// Returns whole requests and the fraction of this movement segment that could emit.
     pub(crate) fn advance(&mut self, dt: f32, rate: f32, duration: Option<f32>, emitting: &mut bool, shown: bool) -> (usize, f32) {
         let start = self.elapsed;

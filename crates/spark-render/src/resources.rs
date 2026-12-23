@@ -33,6 +33,13 @@ pub(crate) struct GpuCube {
     pub(crate) mips: u32,
 }
 
+impl GpuTexture {
+    /// The texture of the next canvas draws.
+    pub(crate) fn bind_canvas(&self, pass: &mut wgpu::RenderPass<'_>, nearest: bool) {
+        pass.set_bind_group(1, if nearest { &self.nearest_clamp } else { &self.linear_clamp }, &[]);
+    }
+}
+
 pub(crate) struct GpuTexture {
     /// True for coverage below one or an imported chain whose mip levels may carry coverage.
     pub(crate) has_alpha: bool,

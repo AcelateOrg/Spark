@@ -136,12 +136,30 @@ impl Renderer {
         }
 
         let shapes: &[u8] = bytemuck::cast_slice(canvas.shapes());
-        if shapes.len() as u64 > self.canvas_shapes.size() {
-            self.canvas_shapes = shape_buffer(&self.device, (shapes.len() as u64).next_power_of_two());
+        let mut runs = canvas.particle_runs().to_vec();
+        for (layer, base) in [(scene, 0), (ui, scene_vertices)] {
+            for b in &layer.batches {
+                if let CanvasTexture::Particles(draw) = b.texture {
+                    let draw = canvas.particle_draws()[draw as usize];
+                    runs[draw.start as usize..(draw.start + draw.count) as usize].iter_mut().for_each(|r| r.vertex = base + b.start);
+                }
+            }
+        }
+        let runs: &[u8] = bytemuck::cast_slice(&runs);
+        let grow = |buffer: &mut wgpu::Buffer, bytes: &[u8]| {
+            let small = bytes.len() as u64 > buffer.size();
+            if small {
+                *buffer = shape_buffer(&self.device, (bytes.len() as u64).next_power_of_two());
+            }
+            small
+        };
+        if grow(&mut self.canvas_shapes, shapes) | grow(&mut self.canvas_particles, runs) {
+            let buffers = [&self.canvas_shapes, &self.canvas_particles];
             self.canvas_bind_group =
-                canvas_group(&self.device, &self.canvas_layout, &self.canvas_buffer, &self.canvas_shadow_view, &self.canvas_shapes);
+                canvas_group(&self.device, &self.canvas_layout, &self.canvas_buffer, &self.canvas_shadow_view, buffers);
         }
         self.queue.write_buffer(&self.canvas_shapes, 0, shapes);
+        self.queue.write_buffer(&self.canvas_particles, 0, runs);
 
         let fonts = &canvas.fonts;
         if fonts.version() != self.glyph_version {
@@ -175,6 +193,11 @@ impl Renderer {
             }
             self.glyph_version = fonts.version();
         }
+        self.canvas_draws.clear();
+        self.canvas_draws.extend(canvas.particle_draws().iter().map(|d| {
+            let runs = &canvas.particle_runs()[d.start as usize..(d.start + d.count) as usize];
+            (*d, runs.iter().map(|r| r.count).collect())
+        }));
         self.draw_canvas_surfaces(encoder, canvas, ui_end / stride);
         self.encode_canvas_shadows(encoder, lights.len() as u32, shadow_lights, uniform.counts[1]);
         stats
@@ -199,7 +222,8 @@ impl Renderer {
         if batches.is_empty() {
             return;
         }
-        pass.set_pipeline(&self.canvas_pipelines[&format]);
+        let pipelines = &self.canvas_pipelines[&format];
+        pass.set_pipeline(&pipelines.plain);
         pass.set_bind_group(0, &self.canvas_bind_group, &[]);
         pass.set_vertex_buffer(0, self.canvas_vertices.slice(..));
         for b in batches {
@@ -211,8 +235,18 @@ impl Renderer {
                     Some(blurred) => blurred,
                     None => continue,
                 },
+                CanvasTexture::Particles(draw) => {
+                    let Some((draw, counts)) = self.canvas_draws.get(draw as usize) else { continue };
+                    draw.texture.and_then(|id| self.textures.get(id.0 as usize)).unwrap_or(&self.white).bind_canvas(pass, b.nearest);
+                    pass.set_pipeline(if draw.additive { &pipelines.glowing } else { &pipelines.particles });
+                    for (run, &count) in (draw.start..).zip(counts) {
+                        pass.draw(run * 6..run * 6 + 6, 0..count);
+                    }
+                    pass.set_pipeline(&pipelines.plain);
+                    continue;
+                }
             };
-            pass.set_bind_group(1, if b.nearest { &tex.nearest_clamp } else { &tex.linear_clamp }, &[]);
+            tex.bind_canvas(pass, b.nearest);
             pass.draw(base + b.start..base + b.start + b.count, 0..1);
         }
     }
@@ -295,7 +329,7 @@ impl Renderer {
 
     pub(crate) fn ensure_canvas_pipeline(&mut self, format: wgpu::TextureFormat) {
         if !self.canvas_pipelines.contains_key(&format) {
-            let p = canvas_pipeline(&self.device, &self.canvas_pipeline_layout, &self.canvas_shader, format);
+            let p = canvas_pipelines(&self.device, &self.canvas_pipeline_layout, &self.canvas_shader, format);
             self.canvas_pipelines.insert(format, p);
         }
     }
@@ -350,7 +384,7 @@ pub(crate) fn canvas_group(
     layout: &wgpu::BindGroupLayout,
     uniform: &wgpu::Buffer,
     shadows: &wgpu::TextureView,
-    shapes: &wgpu::Buffer,
+    [shapes, particles]: [&wgpu::Buffer; 2],
 ) -> wgpu::BindGroup {
     device.create_bind_group(&wgpu::BindGroupDescriptor {
         label: Some("spark canvas"),
@@ -359,28 +393,52 @@ pub(crate) fn canvas_group(
             wgpu::BindGroupEntry { binding: 0, resource: uniform.as_entire_binding() },
             wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(shadows) },
             wgpu::BindGroupEntry { binding: 2, resource: shapes.as_entire_binding() },
+            wgpu::BindGroupEntry { binding: 3, resource: particles.as_entire_binding() },
         ],
     })
 }
 
-pub(crate) fn canvas_pipeline(
+/// The canvas for one kind of picture.
+pub(crate) struct CanvasPipelines {
+    plain: wgpu::RenderPipeline,
+    particles: wgpu::RenderPipeline,
+    /// Particles that add their light to what is behind them.
+    glowing: wgpu::RenderPipeline,
+}
+
+pub(crate) fn canvas_pipelines(
     device: &wgpu::Device,
     layout: &wgpu::PipelineLayout,
     shader: &wgpu::ShaderModule,
     format: wgpu::TextureFormat,
+) -> CanvasPipelines {
+    let blend = wgpu::BlendState::ALPHA_BLENDING;
+    let adds = wgpu::BlendState { color: wgpu::BlendComponent { dst_factor: wgpu::BlendFactor::One, ..blend.color }, ..blend };
+    let make = |entry, blend| canvas_pipeline(device, layout, shader, format, entry, blend);
+    CanvasPipelines { plain: make("vs_main", blend), particles: make("vs_particle", blend), glowing: make("vs_particle", adds) }
+}
+
+fn canvas_pipeline(
+    device: &wgpu::Device,
+    layout: &wgpu::PipelineLayout,
+    shader: &wgpu::ShaderModule,
+    format: wgpu::TextureFormat,
+    entry: &str,
+    blend: wgpu::BlendState,
 ) -> wgpu::RenderPipeline {
+    let vertices = [Some(wgpu::VertexBufferLayout {
+        array_stride: size_of::<Vertex2D>() as u64,
+        step_mode: wgpu::VertexStepMode::Vertex,
+        attributes: &CANVAS_ATTRIBUTES,
+    })];
     device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
         label: Some("spark canvas"),
         layout: Some(layout),
         vertex: wgpu::VertexState {
             module: shader,
-            entry_point: Some("vs_main"),
+            entry_point: Some(entry),
             compilation_options: Default::default(),
-            buffers: &[Some(wgpu::VertexBufferLayout {
-                array_stride: size_of::<Vertex2D>() as u64,
-                step_mode: wgpu::VertexStepMode::Vertex,
-                attributes: &CANVAS_ATTRIBUTES,
-            })],
+            buffers: if entry == "vs_main" { &vertices } else { &[] },
         },
         primitive: wgpu::PrimitiveState::default(),
         depth_stencil: None,
@@ -389,11 +447,7 @@ pub(crate) fn canvas_pipeline(
             module: shader,
             entry_point: Some("fs_main"),
             compilation_options: Default::default(),
-            targets: &[Some(wgpu::ColorTargetState {
-                format,
-                blend: Some(wgpu::BlendState::ALPHA_BLENDING),
-                write_mask: wgpu::ColorWrites::ALL,
-            })],
+            targets: &[Some(wgpu::ColorTargetState { format, blend: Some(blend), write_mask: wgpu::ColorWrites::ALL })],
         }),
         multiview_mask: None,
         cache: None,

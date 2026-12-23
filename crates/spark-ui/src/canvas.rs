@@ -47,6 +47,46 @@ pub enum CanvasTexture {
     Glyphs,
     /// The picture already on the screen, blurred by this many real pixels.
     Backdrop(u8),
+    /// Particles worked out by the graphics card: a number in [`Canvas::particle_draws`]. The three vertices of the
+    /// batch only hold its place among the others.
+    Particles(u32),
+}
+
+/// Particles born one after another under the same settings, as the canvas shader reads them (`struct Run`). The place,
+/// size and color of a particle follow from its number and its age alone.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, bytemuck::Pod, bytemuck::Zeroable)]
+pub struct ParticleRun {
+    /// Where the emitter was at the first birth, and how far it went until the next one.
+    pub place: [f32; 4],
+    /// Age of the first particle, time between two births, shortest and longest life (s).
+    pub time: [f32; 4],
+    /// Lowest and highest speed, direction and half cone (radians).
+    pub speed: [f32; 4],
+    /// Gravity, drag, radius of the emitter.
+    pub force: [f32; 4],
+    /// Size at birth and death; lowest and highest angle at birth.
+    pub size: [f32; 4],
+    /// Colors at birth and death, sRGB.
+    pub color: [[f32; 4]; 2],
+    /// Lowest and highest turning speed.
+    pub spin: [f32; 2],
+    /// Seed, number of the first particle.
+    pub seed: u32,
+    pub first: u32,
+    /// How many there are, and the vertex that stands for their place in the picture (set by the renderer).
+    pub count: u32,
+    pub vertex: u32,
+    pub pad: [u32; 2],
+}
+
+/// Runs drawn together: a range of [`Canvas::particle_runs`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ParticleDraw {
+    pub texture: Option<TextureId>,
+    pub additive: bool,
+    pub start: u32,
+    pub count: u32,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -311,6 +351,8 @@ pub struct Canvas {
     surface: Option<SurfaceScope>,
     /// Looks of the boxes and text of this frame; the first is the plain one.
     shapes: Vec<ShapeRecord>,
+    particle_runs: Vec<ParticleRun>,
+    particle_draws: Vec<ParticleDraw>,
     /// 2D lights added this frame, in draw order (see [`Canvas::add_light`]).
     lights: Vec<Light2d>,
     /// Occluder line segments of this frame in screen space (see [`Canvas::add_occluders`]).
@@ -341,6 +383,8 @@ impl Default for Canvas {
             surfaces: Vec::new(),
             surface: None,
             shapes: vec![ShapeRecord::default()],
+            particle_runs: Vec::new(),
+            particle_draws: Vec::new(),
             lights: Vec::new(),
             occluders: Vec::new(),
             ambient: Color::WHITE,
@@ -379,6 +423,8 @@ impl Canvas {
         self.surfaces.clear();
         self.surface = None;
         self.shapes.truncate(1);
+        self.particle_runs.clear();
+        self.particle_draws.clear();
         self.stack.clear();
         self.clip = None;
         self.layer = Layer::Ui;
@@ -460,6 +506,29 @@ impl Canvas {
     /// Looks of this frame's boxes, by [`Vertex2D::shape`].
     pub fn shapes(&self) -> &[ShapeRecord] {
         &self.shapes
+    }
+
+    pub fn particle_runs(&self) -> &[ParticleRun] {
+        &self.particle_runs
+    }
+
+    pub fn particle_draws(&self) -> &[ParticleDraw] {
+        &self.particle_draws
+    }
+
+    /// Particles that the graphics card moves by itself, on the current layer. Their places are virtual pixels; the
+    /// transform does not reach them.
+    pub fn particles(&mut self, texture: Option<TextureId>, additive: bool, runs: impl IntoIterator<Item = ParticleRun>) {
+        let start = self.particle_runs.len() as u32;
+        self.particle_runs.extend(runs);
+        let count = self.particle_runs.len() as u32 - start;
+        if count > 0 {
+            self.particle_draws.push(ParticleDraw { texture, additive, start, count });
+            let place = self.raw_vertex_linear(Vec2::ZERO, Vec2::ZERO, [0.0; 4]);
+            let clip = self.clip.take();
+            self.emit(CanvasTexture::Particles(self.particle_draws.len() as u32 - 1), self.nearest, &[place; 3]);
+            self.clip = clip;
+        }
     }
 
     /// Pictures drawn into textures this frame.

@@ -74,6 +74,17 @@ end
   seed, layer })` -> emitter. It lives in canvas pixels (Y down), is simulated deterministically from `seed`, and is
   drawn after `render()` on the `scene` layer when that layer has vertices, else `ui`. `direction` is an angle in radians
   (0 = right, `math.pi / 2` = down) or a vector; `color = { from, to }`; `size = { birth, death }`.
+- `gpu = true` lets the graphics card move the particles: up to a million per emitter (`max`) instead of 4000. Only
+  these take `texture`, `blend = "additive"` (fire, sparks, magic), `angle` and `spin` (radians, a number or
+  `{ from, to }`). `emitter.count` then also counts those that ended before the longest `life`.
+
+  ```luau
+  local rain = particles2d.emit({
+      x = 640, y = -10, radius = 700, rate = 60000, max = 200000, gpu = true,
+      direction = math.pi / 2, spread = 0.05, speed = { 500, 700 }, life = 1.5, size = { 2, 2 },
+      color = { "#9fd0ff", "#9fd0ff" },
+  })
+  ```
 - `emitter.count`, `emitter.emitting` (false lets live particles finish), `emitter.x` / `emitter.y` / `emitter.rate`,
   `emitter:burst(n)`, `emitter:stop()`, `emitter:remove()`, `particles2d.clear()`.
 - `Skeleton2d.load("hero.skeleton.json")` -> skeleton; `hero:attach_skeleton2d(skeleton)` and
@@ -343,11 +354,11 @@ A 2D emitter in canvas coordinates: virtual pixels, Y down. Distances are pixels
 makes one; it is simulated every frame and drawn after `render()`.
 
 ```luau
-particles2d.emit(spec: { x: number?, y: number?, rate: number?, life: (number | { number })?, speed: (number | { number })?, direction: (number | vector)?, spread: number?, radius: number?, gravity: (number | vector)?, drag: number?, size: (number | { number })?, color: any?, max: number?, duration: number?, seed: number?, layer: ("ui" | "scene")?, }) -> Emitter2d
+particles2d.emit(spec: { x: number?, y: number?, rate: number?, life: (number | { number })?, speed: (number | { number })?, direction: (number | vector)?, spread: number?, radius: number?, gravity: (number | vector)?, drag: number?, size: (number | { number })?, color: any?, max: number?, duration: number?, seed: number?, layer: ("ui" | "scene")?, gpu: boolean?, texture: (string | Texture)?, blend: ("alpha" | "additive")?, angle: (number | { number })?, spin: (number | { number })?, }) -> Emitter2d
 particles2d.clear()
 ```
 
-- `emit`: x, y = position. `direction` is an angle in radians (0 = right, pi/2 = down) or a vector; particles are born in a cone of half-angle `spread` around it and within `radius` pixels. `color` is `{ from, to }` (two colors). `layer` defaults to "scene" when that layer already has vertices, else "ui".
+- `emit`: x, y = position. `direction` is an angle in radians (0 = right, pi/2 = down) or a vector; particles are born in a cone of half-angle `spread` around it and within `radius` pixels. `color` is `{ from, to }` (two colors). `layer` defaults to "scene" when that layer already has vertices, else "ui". At most 4000 particles, or a million with `gpu = true`, where the graphics card moves them; `texture`, `blend`, `angle` and `spin` work only there.
 - `clear`: Removes every emitter.
 
 ### `Skeleton2d` (table)

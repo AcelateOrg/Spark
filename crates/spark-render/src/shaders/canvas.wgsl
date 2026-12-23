@@ -98,6 +98,84 @@ fn vs_main(v: VsIn, @builtin(vertex_index) index: u32) -> VsOut {
     return out;
 }
 
+// Particles born one after another (spark_core::canvas::ParticleRun). Nothing is stored about a single one: its number
+// gives its random values, its age the rest.
+struct Run {
+    place: vec4<f32>,      // the emitter at the first birth, its way until the next one
+    time: vec4<f32>,       // age of the first, time between births, life from / to
+    speed: vec4<f32>,      // from, to, direction, half cone
+    force: vec4<f32>,      // gravity, drag, radius of the emitter
+    size: vec4<f32>,       // birth, death, angle from / to
+    color0: vec4<f32>,
+    color1: vec4<f32>,
+    spin: vec2<f32>,
+    seed: u32,
+    first: u32,
+    count: u32,
+    vertex: u32,
+    pad0: u32,
+    pad1: u32,
+};
+
+@group(0) @binding(3) var<storage, read> runs: array<Run>;
+
+fn pcg(v: u32) -> u32 {
+    let state = v * 747796405u + 2891336453u;
+    let word = ((state >> ((state >> 28u) + 4u)) ^ state) * 277803737u;
+    return (word >> 22u) ^ word;
+}
+
+fn linear(c: vec3<f32>) -> vec3<f32> {
+    return select(pow((c + 0.055) / 1.055, vec3<f32>(2.4)), c / 12.92, c <= vec3<f32>(0.04045));
+}
+
+@vertex
+fn vs_particle(@builtin(vertex_index) vertex: u32, @builtin(instance_index) number: u32) -> VsOut {
+    let run = runs[vertex / 6u];
+    // Six numbers from 0 to 1 that belong to this particle.
+    var state = pcg(run.first + number + pcg(run.seed));
+    var r: array<f32, 7>;
+    for (var i = 0; i < 7; i++) {
+        state = pcg(state);
+        r[i] = f32(state >> 8u) / 16777216.0;
+    }
+    let age = run.time.x - f32(number) * run.time.y;
+    let life = mix(run.time.z, run.time.w, r[0]);
+    let k = age / life;
+    var out: VsOut;
+    out.index = run.vertex;
+    out.shape = 0u;
+    let size = max(mix(run.size.x, run.size.y, k), 0.0);
+    let color = mix(run.color0, run.color1, clamp(k, 0.0, 1.0));
+    if (age < 0.0 || k >= 1.0 || size <= 0.0 || color.a <= 0.0) {
+        out.clip = vec4<f32>(2.0, 2.0, 2.0, 1.0);
+        return out;
+    }
+    let born = run.place.xy + run.place.zw * f32(number) + run.force.w * sqrt(r[1]) * vec2<f32>(cos(r[2] * TAU), sin(r[2] * TAU));
+    let direction = run.speed.z + (r[3] * 2.0 - 1.0) * run.speed.w;
+    let velocity = mix(run.speed.x, run.speed.y, r[4]) * vec2<f32>(cos(direction), sin(direction));
+    // Air that takes a share of the speed, and a steady pull: both add up to a closed form.
+    let gravity = run.force.xy;
+    let drag = run.force.z;
+    var at = born;
+    if (drag * age > 1e-3) {
+        let slowed = (1.0 - exp(-drag * age)) / drag;
+        at += velocity * slowed + gravity * (age - slowed) / drag;
+    } else {
+        at += velocity * age + gravity * (0.5 * age * age);
+    }
+    let corner = vertex % 6u;
+    let uv = vec2<f32>(select(0.0, 1.0, corner == 1u || corner == 2u || corner == 4u), select(0.0, 1.0, corner == 2u || corner >= 4u));
+    let angle = mix(run.size.z, run.size.w, r[5]) + mix(run.spin.x, run.spin.y, r[6]) * age;
+    let p = (uv - 0.5) * size;
+    let pos = at + vec2<f32>(p.x * cos(angle) - p.y * sin(angle), p.x * sin(angle) + p.y * cos(angle));
+    out.clip = vec4<f32>(pos * canvas.scale_offset.xy + canvas.scale_offset.zw, 0.0, 1.0);
+    out.uv = uv;
+    out.color = vec4<f32>(linear(color.rgb), color.a);
+    out.pixel = pos;
+    return out;
+}
+
 /// One texel of a light's row: the distance to the nearest occluder along that angle, or the light's radius.
 fn shadow_distance(light_index: u32, texel: i32) -> f32 {
     let wrapped = ((texel % i32(ANGULAR)) + i32(ANGULAR)) % i32(ANGULAR);

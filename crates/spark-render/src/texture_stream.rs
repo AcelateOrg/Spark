@@ -299,6 +299,7 @@ impl Renderer {
                 _ => None,
             }));
         }
+        ids.extend(world.canvas.particle_draws().iter().filter_map(|d| d.texture));
         for i in 0..world.assets.shader_count() {
             ids.extend(world.assets.shader(spark_core::ShaderId(i as u32)).into_iter().flat_map(|s| s.textures).flatten());
         }
