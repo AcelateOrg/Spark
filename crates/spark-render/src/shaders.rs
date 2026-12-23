@@ -69,13 +69,12 @@ impl Renderer {
                 continue; // nothing was drawn yet: the next frame knows the format
             }
             let plain = if kind == ShaderKind::Surface { &self.mesh_pipeline_layout } else { &self.post_pipeline_layout };
-            let layered = self.layers.as_ref().map_or(plain, |l| &l.mesh_layout);
+            let (layers, tracer) = (&self.layers, &self.tracer);
             let device = &self.device;
             let warm = |_, shaders: &mut [GpuShader]| {
                 for shader in shaders.iter_mut().filter(|s| s.kind == kind && s.module.is_some() && s.pipelines.is_empty()) {
                     for key in &keys {
-                        let layout = if key.1 & VARIANT_LAYERED != 0 { layered } else { plain };
-                        ensure_pipeline(device, layout, shader, *key);
+                        ensure_pipeline(device, surface_layout(plain, layers, tracer, key.1), shader, *key);
                     }
                 }
             };
@@ -125,10 +124,7 @@ impl Renderer {
             ShaderRef::Fx(k) => &mut self.built_in_post[k as usize],
         };
         let layout = match s.kind {
-            ShaderKind::Surface => match &self.layers {
-                Some(layers) if key.1 & VARIANT_LAYERED != 0 => &layers.mesh_layout,
-                _ => &self.mesh_pipeline_layout,
-            },
+            ShaderKind::Surface => surface_layout(&self.mesh_pipeline_layout, &self.layers, &self.tracer, key.1),
             ShaderKind::Post => &self.post_pipeline_layout,
             ShaderKind::Compute => return false,
         };
@@ -160,6 +156,20 @@ impl Renderer {
     }
 }
 
+/// The frame group of some variants has more in it.
+fn surface_layout<'a>(
+    plain: &'a wgpu::PipelineLayout,
+    layers: &'a Option<crate::layers::Layers>,
+    tracer: &'a Option<crate::raytrace::Tracer>,
+    variant: u16,
+) -> &'a wgpu::PipelineLayout {
+    match (layers, tracer) {
+        (Some(layers), _) if variant & VARIANT_LAYERED != 0 => &layers.mesh_layout,
+        (_, Some(tracer)) if variant & VARIANT_TRACED != 0 => &tracer.mesh_layout,
+        _ => plain,
+    }
+}
+
 /// Uploads a shader to the GPU (its module is validated by the GPU here; a rejected shader logs an error).
 pub(crate) fn gpu_shader(
     device: &wgpu::Device,
@@ -175,6 +185,10 @@ pub(crate) fn gpu_shader(
     if data.kind == ShaderKind::Surface && crate::layers::supported(&device.limits()) {
         source.to_mut().push_str(crate::layers::SURFACE);
     }
+    if data.kind == ShaderKind::Surface && crate::raytrace::supported(device.features(), &device.limits()) {
+        source.to_mut().push_str(crate::raytrace::SURFACE);
+    }
+    let own_depth = data.source.contains("fn spark_fs_raster(");
     let module = crate::gpu_util::wgsl(device, &data.name, source);
     let mut errors = Vec::new();
     let module = match crate::gpu_util::scope_error(scope) {
@@ -191,6 +205,7 @@ pub(crate) fn gpu_shader(
         name: data.name.clone(),
         kind: data.kind,
         version: data.version,
+        own_depth,
         module,
         pipelines: HashMap::new(),
         errors,
@@ -362,6 +377,10 @@ pub(crate) fn ensure_pipeline(device: &wgpu::Device, layout: &wgpu::PipelineLayo
                 "spark_overdraw_fs"
             } else if layered {
                 "spark_layered_fs"
+            } else if variant & VARIANT_TRACE_SURFACE != 0 {
+                "spark_trace_surface_fs"
+            } else if variant & VARIANT_TRACED != 0 {
+                if s.own_depth { "spark_traced_fs_stable" } else { "spark_traced_fs" }
             } else {
                 "spark_fs"
             }),

@@ -286,6 +286,26 @@ pub struct RenderSettings {
     pub contact_shadows: f32,
     /// How far, in metres, a contact shadow ray looks for an occluder towards the sun.
     pub contact_shadow_length: f32,
+    /// Ray traced reflections, 0..1 (0 = off): what a glossy surface shows is found in the scene itself, off screen too.
+    /// Like every `rt_*` setting it does nothing on a device without ray queries ([`crate::World::ray_tracing`]), where
+    /// [`Self::ssr`] and the other settings stay in force.
+    pub rt_reflections: f32,
+    /// Ray traced shadows of the sun and of the nearest lamps, soft by the size of the light.
+    pub rt_shadows: bool,
+    /// Ray traced ambient occlusion, 0..1 (0 = off).
+    pub rt_ao: f32,
+    /// How far, in metres, a surface still darkens another.
+    pub rt_ao_distance: f32,
+    /// Ray traced diffuse light bounced once off the scene, 0..1 (0 = off).
+    pub rt_gi: f32,
+    /// How far from the camera, in metres, the scene is in reach of rays.
+    pub rt_distance: f32,
+    /// Width of the sun in the sky, in degrees: how soft its traced shadows get.
+    pub rt_sun_size: f32,
+    /// Radius of point and spot lights for traced shadows, in metres.
+    pub rt_light_size: f32,
+    /// One ray for every four pixels instead of one per pixel.
+    pub rt_half_resolution: bool,
     /// Height fog: how fast the fog thins out above [`Self::fog_height`], per metre (0 = the same fog at every height;
     /// 0.1 thins it to a third 10 m up). Low valleys stay misty, hilltops clear.
     pub fog_falloff: f32,
@@ -415,6 +435,15 @@ impl Default for RenderSettings {
             gi_stream: None,
             contact_shadows: 0.0,
             contact_shadow_length: 0.4,
+            rt_reflections: 0.0,
+            rt_shadows: false,
+            rt_ao: 0.0,
+            rt_ao_distance: 1.5,
+            rt_gi: 0.0,
+            rt_distance: 100.0,
+            rt_sun_size: 1.0,
+            rt_light_size: 0.05,
+            rt_half_resolution: true,
             fog_falloff: 0.0,
             fog_height: 0.0,
             wind: crate::Vec2::new(0.16, 0.07),

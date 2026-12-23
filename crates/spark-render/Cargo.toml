@@ -11,6 +11,7 @@ repository.workspace = true
 
 [dependencies]
 spark-core.workspace = true
+spark-rayquery.workspace = true
 wgpu.workspace = true
 bytemuck.workspace = true
 pollster.workspace = true

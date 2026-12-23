@@ -277,6 +277,16 @@ const RENDER_KEYS: &[&str] = &[
     "ssr",
     "ssgi",
     "ssgi_distance",
+    "ray_tracing",
+    "rt_reflections",
+    "rt_shadows",
+    "rt_ao",
+    "rt_ao_distance",
+    "rt_gi",
+    "rt_distance",
+    "rt_sun_size",
+    "rt_light_size",
+    "rt_half_resolution",
     "gi_probes",
     "clouds",
     "hdr",
@@ -335,6 +345,9 @@ impl UserData for LuaRender {
             };
             if name == "gi_stream_status" {
                 return Err(rt("graphics.gi_stream_status is read-only"));
+            }
+            if name == "ray_tracing" {
+                return Err(rt("graphics.ray_tracing is read-only: it tells whether the device can trace rays (turn on graphics.rt_reflections, rt_shadows, rt_ao or rt_gi)"));
             }
             Err(rt(format!("graphics: unknown field '{name}' (allowed: {})", RENDER_KEYS.join(", "))))
         });
@@ -468,6 +481,70 @@ impl UserData for LuaRender {
         f.add_field_method_set("ssgi_distance", |lua, _, Num(v): Num| {
             with(lua, |w| {
                 w.render.ssgi_distance = v.clamp(0.1, 100.0);
+                Ok(())
+            })
+        });
+        f.add_field_method_get("ray_tracing", |lua, _| with(lua, |w| Ok(w.ray_tracing)));
+        f.add_field_method_get("rt_reflections", |lua, _| with(lua, |w| Ok(w.render.rt_reflections)));
+        f.add_field_method_set("rt_reflections", |lua, _, Num(v): Num| {
+            with(lua, |w| {
+                w.render.rt_reflections = v.clamp(0.0, 1.0);
+                Ok(())
+            })
+        });
+        f.add_field_method_get("rt_shadows", |lua, _| with(lua, |w| Ok(w.render.rt_shadows)));
+        f.add_field_method_set("rt_shadows", |lua, _, v: bool| {
+            with(lua, |w| {
+                w.render.rt_shadows = v;
+                Ok(())
+            })
+        });
+        f.add_field_method_get("rt_ao", |lua, _| with(lua, |w| Ok(w.render.rt_ao)));
+        f.add_field_method_set("rt_ao", |lua, _, Num(v): Num| {
+            with(lua, |w| {
+                w.render.rt_ao = v.clamp(0.0, 1.0);
+                Ok(())
+            })
+        });
+        f.add_field_method_get("rt_ao_distance", |lua, _| with(lua, |w| Ok(w.render.rt_ao_distance)));
+        f.add_field_method_set("rt_ao_distance", |lua, _, Num(v): Num| {
+            with(lua, |w| {
+                w.render.rt_ao_distance = v.clamp(0.05, 20.0);
+                Ok(())
+            })
+        });
+        f.add_field_method_get("rt_gi", |lua, _| with(lua, |w| Ok(w.render.rt_gi)));
+        f.add_field_method_set("rt_gi", |lua, _, Num(v): Num| {
+            with(lua, |w| {
+                w.render.rt_gi = v.clamp(0.0, 1.0);
+                Ok(())
+            })
+        });
+        f.add_field_method_get("rt_distance", |lua, _| with(lua, |w| Ok(w.render.rt_distance)));
+        f.add_field_method_set("rt_distance", |lua, _, Num(v): Num| {
+            with(lua, |w| {
+                w.render.rt_distance = v.clamp(1.0, 2000.0);
+                Ok(())
+            })
+        });
+        f.add_field_method_get("rt_sun_size", |lua, _| with(lua, |w| Ok(w.render.rt_sun_size)));
+        f.add_field_method_set("rt_sun_size", |lua, _, Num(v): Num| {
+            with(lua, |w| {
+                w.render.rt_sun_size = v.clamp(0.0, 45.0);
+                Ok(())
+            })
+        });
+        f.add_field_method_get("rt_light_size", |lua, _| with(lua, |w| Ok(w.render.rt_light_size)));
+        f.add_field_method_set("rt_light_size", |lua, _, Num(v): Num| {
+            with(lua, |w| {
+                w.render.rt_light_size = v.clamp(0.0, 5.0);
+                Ok(())
+            })
+        });
+        f.add_field_method_get("rt_half_resolution", |lua, _| with(lua, |w| Ok(w.render.rt_half_resolution)));
+        f.add_field_method_set("rt_half_resolution", |lua, _, v: bool| {
+            with(lua, |w| {
+                w.render.rt_half_resolution = v;
                 Ok(())
             })
         });

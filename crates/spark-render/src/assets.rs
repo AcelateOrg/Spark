@@ -603,12 +603,12 @@ fn upload_mesh(
         vertices: device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
             label: Some("spark vertices"),
             contents: bytemuck::cast_slice(&data.vertices),
-            usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::STORAGE,
+            usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::COPY_SRC | wgpu::BufferUsages::STORAGE,
         }),
         indices: device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
             label: Some("spark indices"),
             contents: bytemuck::cast_slice(&data.indices),
-            usage: wgpu::BufferUsages::INDEX | wgpu::BufferUsages::COPY_DST,
+            usage: wgpu::BufferUsages::INDEX | wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::COPY_SRC,
         }),
         index_count: data.indices.len() as u32,
         uv_density: crate::texture_stream::uv_density(data, |i| data.vertices[i].uv),

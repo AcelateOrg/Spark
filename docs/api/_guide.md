@@ -1508,6 +1508,31 @@ graphics.post = { vhs }                            -- chain of full-screen passe
   floor next to it, creases the sky cannot reach get darker. `graphics.ssgi_distance` (meters, default 3) is how far a
   bounce ray looks. Gathered at half resolution and blurred along depth edges, one frame behind the image (like
   `graphics.ssr`). Only what is on screen bounces; pair it with `graphics.taa` for a steady image.
+- Ray tracing: `graphics.ray_tracing` (read-only) tells whether the graphics card and its driver offer ray queries (NVIDIA RTX,
+  AMD RX 6000, Intel Arc and newer, through Vulkan; on DirectX 12 also `dxcompiler.dll` has to be found; not in the browser).
+  The settings below may be set anywhere: a device without ray queries ignores them with one line in the log and
+  keeps `ssr`, `ssgi`, `ssao` and the shadow maps, so set those too as the fallback.
+  - `graphics.rt_reflections` (0..1, default 0 = off): reflections of the scene itself, also of what is behind the camera or
+    off screen, blurred by roughness (up to 0.75). What a ray hits is lit by the sun, the lamps and the sky with its color,
+    texture, emissive and metallic-roughness maps. Where it hits nothing the reflection probes and the sky are seen, as without rays.
+  - `graphics.rt_shadows` (default false): shadows of the sun (needs `graphics.shadows`) and of the 7 nearest lamps with
+    `shadows = true`, sharp at the contact and soft far from it. `graphics.rt_sun_size` (degrees, 0..45, default 1; the real
+    sun is 0.5) and `graphics.rt_light_size` (meters, 0..5, default 0.05) are the sizes of the lights; a `rect` light
+    has its own. More lamps, lamps limited to some render layers and what is farther than `rt_distance` keep their shadow maps.
+  - `graphics.rt_ao` (0..1, default 0 = off) and `graphics.rt_ao_distance` (meters, default 1.5): creases and contacts get
+    darker. `graphics.rt_gi` (0..1, default 0 = off): light that bounced once off the scene, so a red wall tints the
+    floor and a room without windows is dark. Both share their rays and stand in for `ssao`, `ssgi` and `gi_probes`; with probes on, rays read them
+    for the further bounces. Baked surfaces keep their lightmap.
+  - `graphics.rt_distance` (meters around the camera, default 100) is how far rays find anything.
+    `graphics.rt_half_resolution` (default true) shoots one ray for four pixels; false is sharper and about four times the work.
+  - The result is averaged over up to 48 pictures: a cut or a fast change starts grainy. Pair it with `graphics.taa`.
+  - Rays see solid objects at the level of detail the camera would, copies of instance sets, skinned models in their
+    current pose, and cutouts through their texture. They do not see transparent objects, crowds (`skin`) and what
+    a shader or the wind does to vertices or colors. Crowds still cast their shadow-map shadows. Terrain has the average color of its layers.
+  - Limits: 32,768 objects and copies (the nearest), 768 MB of vertices and indices, 512 different textures (more are seen as plain colors),
+    64 lamps lighting what a ray hits. New meshes are taken in at 1.5 million triangles per frame, moving skinned models at 300,000:
+    past that, the ones that waited longest come first and the others keep their pose for some frames.
+  - Mirrors (`mat:with_mirror()`), other cameras, reflection probes, see-through surfaces and fog are drawn without rays.
 - `graphics.gi_probes` (`nil` / `false` = off, `true` = defaults, or a table): diffuse irradiance probes, the bounce light
   of the whole scene rather than only the screen. The engine voxelizes nearby opaque geometry and traces up to 64 probes
   per frame. Once the grid reflects the current scene and sunlight, tracing and uploads stop until something changes.
@@ -4099,7 +4124,7 @@ extra command.
 | `SPK-1105` | an action name bound with `input.bind` is passed to `input.pressed`, `input.down`, `input.released` or `input.repeated`, which take a raw key | use `input.action_pressed`, `input.action`, `input.action_released` or `input.strength` |
 | `SPK-1106` | a handle is used after `destroy()` without an `exists()` guard | guard with `obj:exists()`, or clear the handle |
 | `SPK-1107` | `game.toml` has no `spark = "..."` line | add the engine version the game was written for |
-| `SPK-1108` | `graphics.ssgi` or `graphics.volumetric_light` is on while `graphics.taa` is off | set `graphics.taa = true` |
+| `SPK-1108` | `graphics.ssgi`, `graphics.rt_gi` or `graphics.volumetric_light` is on while `graphics.taa` is off | set `graphics.taa = true` |
 | `SPK-1109` | a `decals.add` box has depth 0, so it contains no surface | give `size` a depth above 0 |
 | `SPK-1110` | an orbit rig (`mode = "orbit"`) sets `damping`, `look_damping` or `look_ahead` | smooth the target yourself, or use `mode = "follow"` |
 | `SPK-1111` | a joint or vehicle is attached to an object spawned without a `body` | pass `body = "static"` or a dynamic BodySpec to `spawn`, or call `obj:add_body` first |
@@ -4688,7 +4713,7 @@ discord.set({ details = "Main menu", large_image = "logo", start = true })
 - **Mouse lock** (`input.lock_mouse`) uses the OS "locked" mode and falls back to "confined" where the platform has no
   locked mode; `input.mouse_delta` works either way. Test it on the OS you ship to.
 - **No GPU needed** for `spark check` and `spark test`. `--headless --screenshot` needs an adapter (DirectX 12 / Vulkan /
-  Metal); on Linux CI install software Vulkan (`mesa-vulkan-drivers`) or force one with `WGPU_BACKEND=vulkan|dx12|metal|gl`.
+  Metal); on Linux CI install software Vulkan (`mesa-vulkan-drivers`) or force one with `WGPU_BACKEND=vulkan|dx12|metal|gl`; `WGPU_ADAPTER_NAME` (a part of the name) picks one of several.
 - **API versions.** The 1.x Luau compatibility guarantee starts with the first published stable 1.x release,
   not the 1.0 previews. After that, a breaking change requires a new major version. `spark check` reports a version
   mismatch or missing `spark` key under `notes`. Even if versions match, back up the game and compare its old

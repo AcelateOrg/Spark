@@ -147,6 +147,46 @@ fn surface_color(uv: vec2<f32>) -> vec4<f32> {
     return object.color * textureSample(base_texture, base_sampler, uv);
 }
 
+// ─── Ray tracing (crates/spark-render/src/raytrace) ───
+
+// What rays found for this pixel. The entry point of traced surfaces fills it in (surface_raytrace.wgsl); left empty,
+// everything below works as without rays.
+struct SparkTraced {
+    sun: vec3<f32>,         // known (0 / 1), light that arrives, some caster is only in the shadow map (0 / 1)
+    reflection: vec4<f32>,  // rgb = the scene along the reflected ray, a = share of it that is no sky
+    light: vec4<f32>,       // rgb = bounced light, a = share of the sky that is hidden
+    known: vec3<f32>,       // reflection (0 / 1), light (0 / 1), strength of the bounced light
+    roughness: f32,         // the reflection was traced for this one
+};
+var<private> spark_traced: SparkTraced;
+// Light index + 1 and the light that arrives, per traced lamp.
+var<private> spark_traced_lamps: array<vec2<f32>, 7>;
+// The pass before the rays only asks for the normal and the roughness of a surface.
+var<private> spark_wants_surface: bool = false;
+var<private> spark_told_surface: vec4<f32>;
+
+fn spark_tell_surface(n: vec3<f32>, roughness: f32) {
+    let coated = object.coat.x > 0.05;
+    spark_told_surface = vec4<f32>(normalize(n), clamp(select(roughness, min(roughness, object.coat.y), coated), 0.0, 1.0));
+}
+
+// Light of lamp `i` that arrives, or -1 when no ray was traced to it.
+fn spark_traced_lamp(i: u32) -> f32 {
+    for (var k = 0u; k < 7u; k = k + 1u) {
+        if (u32(spark_traced_lamps[k].x + 0.5) == i + 1u) {
+            return spark_traced_lamps[k].y;
+        }
+    }
+    return -1.0;
+}
+
+fn spark_sun_contact(world_pos: vec3<f32>, n: vec3<f32>, to_sun: vec3<f32>) -> f32 {
+    if (spark_traced.sun.x > 0.5) {
+        return 1.0;
+    }
+    return contact_shadow(world_pos, n, to_sun, frame.gi.w, false);
+}
+
 // How much sun reaches a point: 1 = lit, 0 = in shadow (contact-hardening PCSS, fades out at the shadow distance).
 fn sun_shadow(world_pos: vec3<f32>, normal: vec3<f32>) -> f32 {
     return spark_mesh_shadow(world_pos, normal) * cloud_shadow(world_pos);
@@ -154,6 +194,16 @@ fn sun_shadow(world_pos: vec3<f32>, normal: vec3<f32>) -> f32 {
 
 // The shadow of the scene's own geometry.
 fn spark_mesh_shadow(world_pos: vec3<f32>, normal: vec3<f32>) -> f32 {
+    if (spark_traced.sun.x > 0.5) {
+        if (spark_traced.sun.z < 0.5 || spark_traced.sun.y <= 0.0) {
+            return spark_traced.sun.y;
+        }
+        return min(spark_traced.sun.y, spark_mapped_shadow(world_pos, normal));
+    }
+    return spark_mapped_shadow(world_pos, normal);
+}
+
+fn spark_mapped_shadow(world_pos: vec3<f32>, normal: vec3<f32>) -> f32 {
     if (frame.shadow.x < 0.5) {
         return 1.0;
     }
@@ -236,6 +286,17 @@ const SPARK_PCSS_SCALE: f32 = 600.0;
 // Lights without a shadow map (light.shadows = false, or beyond graphics.light_shadows) always return 1.
 // Safe in non-uniform control flow (inside the light loop).
 fn light_shadow(i: u32, world_pos: vec3<f32>, normal: vec3<f32>) -> f32 {
+    let traced = spark_traced_lamp(i);
+    if (traced >= 0.0) {
+        if (spark_traced.sun.z < 0.5 || traced <= 0.0) {
+            return traced;
+        }
+        return min(traced, spark_mapped_light_shadow(i, world_pos, normal));
+    }
+    return spark_mapped_light_shadow(i, world_pos, normal);
+}
+
+fn spark_mapped_light_shadow(i: u32, world_pos: vec3<f32>, normal: vec3<f32>) -> f32 {
     let li = lights[i];
     if (frame.light_shadow.x < 0.5 || li.params.y < 0.5) {
         return 1.0;
@@ -416,7 +477,7 @@ fn cluster_light_range(world_pos: vec3<f32>) -> vec2<u32> {
 fn local_visibility(i: u32, p: vec3<f32>, n: vec3<f32>, l: vec3<f32>, dist: f32, rays: ptr<function, u32>) -> f32 {
     let visibility = light_shadow(i, p, n);
     let reach = min(frame.gi.w, dist);
-    if (frame.gi.z <= 0.0 || reach <= 0.0 || dot(n, l) <= 0.0 || visibility <= 0.0 || *rays >= 2u) {
+    if (frame.gi.z <= 0.0 || reach <= 0.0 || dot(n, l) <= 0.0 || visibility <= 0.0 || *rays >= 2u || spark_traced_lamp(i) >= 0.0) {
         return visibility;
     }
     *rays = *rays + 1u;
@@ -455,8 +516,15 @@ fn spark_indirect(n: vec3<f32>, sky: vec3<f32>) -> vec3<f32> {
 // Light arriving at a point: ambient + sun (with shadows) + lamps (linear rgb).
 fn lighting(world_pos: vec3<f32>, normal: vec3<f32>) -> vec3<f32> {
     let n = normalize(normal);
+    if (spark_wants_surface) {
+        spark_tell_surface(n, 1.0);
+        return vec3<f32>(0.0);
+    }
     let sun = max(dot(n, normalize(-frame.sun_dir.xyz)), 0.0);
     var light = spark_indirect(n, ambient_light(n));
+    if (spark_traced.known.y > 0.5 && !spark_is_baked()) {
+        light = light + (spark_traced.light.rgb - light) * spark_traced.light.a;
+    }
     if (sun > 0.0 && spark_shares_layer(u32(frame.sun_dir.w))) {
         light = light + frame.sun_color.rgb * sun * sun_shadow(world_pos, n) * spark_sun_in_water(world_pos);
     }
@@ -704,7 +772,14 @@ fn spark_seen_reflection(world_pos: vec3<f32>, n: vec3<f32>, r: vec3<f32>, rough
     if (mirror.a >= 1.0) {
         return mirror;
     }
-    let ssr = ssr_trace(world_pos, n, r, roughness);
+    var ssr: vec4<f32>;
+    if (spark_traced.known.x > 0.5) {
+        // One ray per pixel serves the sharpest layer of the surface. A much rougher one keeps the blurred surroundings.
+        ssr = spark_traced.reflection;
+        ssr.a = ssr.a * (1.0 - smoothstep(0.1, 0.3, abs(roughness - spark_traced.roughness)));
+    } else {
+        ssr = ssr_trace(world_pos, n, r, roughness);
+    }
     return vec4<f32>(mix(ssr.rgb, mirror.rgb, mirror.a), mix(ssr.a, 1.0, mirror.a));
 }
 
@@ -895,6 +970,10 @@ fn spark_fabric_scale(fabric: SparkFabric, albedo: f32) -> f32 {
 
 fn spark_pbr_lighting(world_pos: vec3<f32>, normal: vec3<f32>, base: vec3<f32>, metallic: f32, roughness: f32, maps: vec4<f32>) -> vec3<f32> {
     let n = normalize(normal);
+    if (spark_wants_surface) {
+        spark_tell_surface(n, roughness);
+        return vec3<f32>(0.0);
+    }
     let v = normalize(frame.camera_pos.xyz - world_pos);
     let r = clamp(roughness, 0.045, 1.0); // a perfect mirror has no highlight for point lights
     let m = clamp(metallic, 0.0, 1.0);
@@ -907,7 +986,12 @@ fn spark_pbr_lighting(world_pos: vec3<f32>, normal: vec3<f32>, base: vec3<f32>, 
     var gi = vec4<f32>(0.0);
     if (!spark_is_baked()) {
         probe = probe_irradiance(world_pos, n);
-        gi = ssgi_gather(world_pos, n);
+        if (spark_traced.known.y > 0.5) {
+            gi = spark_traced.light;
+            probe.a = probe.a * (1.0 - spark_traced.known.z);
+        } else {
+            gi = ssgi_gather(world_pos, n);
+        }
     }
     if (probe.a > 0.0) {
         let f0 = spark_base_reflectance(base, m);
@@ -939,7 +1023,7 @@ fn spark_pbr_lighting(world_pos: vec3<f32>, normal: vec3<f32>, base: vec3<f32>, 
     // A scattering surface also needs the light coming from behind it, so past the terminator it still pays for the
     // shadow lookup; every other back-facing surface skips it.
     if ((dot(n, sun_l) > 0.0 || object.subsurface.x > 0.0) && spark_shares_layer(u32(frame.sun_dir.w))) {
-        let shade = sun_shadow(world_pos, n) * contact_shadow(world_pos, n, sun_l, frame.gi.w, false);
+        let shade = sun_shadow(world_pos, n) * spark_sun_contact(world_pos, n, sun_l);
         let radiance = frame.sun_color.rgb * shade * spark_sun_in_water(world_pos);
         let sheen = sheen_direct(n, v, sun_l, radiance, fabric);
         rgb = rgb + pbr_direct(n, v, sun_l, radiance, base, m, r) * sheen.a;
@@ -1499,6 +1583,10 @@ fn spark_finish(f: Fragment, s: SparkSurface, sheen_maps: vec4<f32>, pbr: bool) 
     // The cutoff is per object (Material.alpha_cutoff; blended materials use 0.004).
     if (base.a < object.emissive.a) {
         discard;
+    }
+    if (spark_wants_surface) {
+        spark_tell_surface(n, select(rough, 1.0, !pbr || object.info.z > 0.5));
+        return vec4<f32>(0.0, 0.0, 0.0, 1.0);
     }
     let debug = u32(frame.ibl.w + 0.5);
     let lighting_only = debug == 5u;

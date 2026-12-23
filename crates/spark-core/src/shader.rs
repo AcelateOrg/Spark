@@ -226,6 +226,11 @@ pub fn skybox_source() -> String {
     format!("{COMMON}{SKY}{SKYBOX}")
 }
 
+/// The frame block and the sky of every shader, for passes that light the scene themselves.
+pub fn sky_prelude() -> String {
+    format!("{COMMON}{SKY}")
+}
+
 /// Full WGSL of the passes that draw the clouds (`cloud_fs`, `cloud_over_fs`).
 pub fn clouds_source() -> String {
     format!("{COMMON}{SKY}{CLOUDS_DENSITY}{CLOUDS}")

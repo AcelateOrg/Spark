@@ -133,6 +133,10 @@ pub struct Renderer {
     pub(crate) mesh_pipeline_layout: wgpu::PipelineLayout,
     /// `None` where the GPU has no room for them.
     pub(crate) layers: Option<crate::layers::Layers>,
+    /// `None` on a device without ray queries.
+    pub(crate) tracer: Option<crate::raytrace::Tracer>,
+    /// Said once that a game asked for rays in vain.
+    pub(crate) rays_missed: bool,
     pub(crate) mirrors: crate::mirrors::Mirrors,
     pub(crate) lightmaps: crate::lightmap::Lightmaps,
     /// Made when a game first turns the clouds on.
@@ -280,7 +284,7 @@ pub struct Renderer {
 }
 
 /// See [`Renderer::frame_group_key`]; the last number is [`Renderer::frame_group_epoch`].
-pub(crate) type FrameGroupKey = (Option<u32>, Option<usize>, u64, u64, u64, u64, u64, bool);
+pub(crate) type FrameGroupKey = (Option<u32>, Option<usize>, u64, u64, u64, u64, u64, (bool, u64));
 
 /// The device-lost flag of a device that is shared with someone else: made, and the callbacks installed, once per
 /// device. Devices that are dropped leave the list when nothing else holds their flag.

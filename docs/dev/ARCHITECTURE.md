@@ -34,6 +34,7 @@ spark-ui, spark-nav → spark-types → spark-reflect → spark-reflect-derive
 | `spark` | application runner and the single windowed/headless frame path |
 | `spark-script` | Luau VM, bindings, scheduler, modules, object scripts and scenario-test runtime |
 | `spark-luau-debug` | the only access to the debugger hooks of the Luau VM: a small safe API over `mlua::ffi`, used by `spark-script/src/debugger.rs` |
+| `spark-rayquery` | one function: the unsafe promise wgpu wants for experimental ray queries, so `spark-render` can keep forbidding unsafe code |
 | `spark-native` | the only place that loads native libraries of a game: the C interface of `sdk/spark_native.h` behind a safe API, used by `spark-script/src/native.rs` |
 | `spark-render`, `spark-window`, `spark-audio`, `spark-physics` | device and platform backends |
 | `spark-video` | `.spv` container, pure-Rust decoder/encoder and the playback clock used by `spark-core` |

@@ -66,6 +66,12 @@ costs!(
     ssr: f32,
     ssgi: f32,
     contact_shadows: f32,
+    rt_reflections: f32,
+    rt_shadows: bool,
+    rt_ao: f32,
+    rt_gi: f32,
+    rt_distance: f32,
+    rt_half_resolution: bool,
     texture_budget: u32,
 );
 
@@ -88,6 +94,10 @@ impl Costs {
                 self.ssr = 0.0;
                 self.ssgi = 0.0;
                 self.contact_shadows = 0.0;
+                self.rt_reflections = 0.0;
+                self.rt_shadows = false;
+                self.rt_ao = 0.0;
+                self.rt_gi = 0.0;
                 self.texture_budget = budget(self.texture_budget, 512);
             }
             Quality::Medium => {
@@ -99,6 +109,9 @@ impl Costs {
                 self.light_shadow_size = self.light_shadow_size.min(512);
                 self.light_shadow_updates = budget(self.light_shadow_updates, 6);
                 self.ssgi = 0.0;
+                self.rt_gi = 0.0;
+                self.rt_distance *= 0.6;
+                self.rt_half_resolution = true;
                 self.texture_budget = budget(self.texture_budget, 1024);
             }
             Quality::High => {}

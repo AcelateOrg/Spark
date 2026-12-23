@@ -3689,6 +3689,27 @@ declare graphics: {
     ssgi: number,
     -- how far (meters) a bounce ray looks for a surface (default 3)
     ssgi_distance: number,
+    -- read-only: whether this device can trace rays. Where it cannot, the rt_* settings do nothing and ssr, ssgi, ssao and
+    -- the shadow maps stay in force
+    read ray_tracing: boolean,
+    -- ray traced reflections of the scene, off screen too (0 = off, 1 = full); instead of ssr
+    rt_reflections: number,
+    -- ray traced shadows of the sun and of the 7 nearest lamps with shadows, softer the farther the caster (default false)
+    rt_shadows: boolean,
+    -- ray traced ambient occlusion (0 = off, 1 = full); instead of ssao
+    rt_ao: number,
+    -- how far (meters) one surface darkens another (default 1.5)
+    rt_ao_distance: number,
+    -- ray traced light that bounced once off the scene (0 = off, 1 = full); instead of ssgi and gi_probes
+    rt_gi: number,
+    -- how far from the camera (meters) rays find the scene (default 100)
+    rt_distance: number,
+    -- width of the sun in degrees: softness of its traced shadows (default 1; the real one is 0.5)
+    rt_sun_size: number,
+    -- radius of point and spot lights in meters for traced shadows (default 0.05); a rect light has its own size
+    rt_light_size: number,
+    -- one ray for four pixels (default true); false is sharper and about four times the work
+    rt_half_resolution: boolean,
     -- light bounced by nearby geometry, including off screen: nil / false = off, true = defaults, table = settings
     gi_probes: GiProbesSettings?,
     -- highlights brighter than white on a monitor in HDR mode; nil = off

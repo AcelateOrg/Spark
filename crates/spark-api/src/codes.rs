@@ -226,7 +226,7 @@ define_codes! {
 
     NoisyWithoutTaa => "SPK-1108", Check,
         "SSGI or volumetric light without TAA",
-        "`graphics.ssgi` or `graphics.volumetric_light` is on while `graphics.taa` is off, so the rays are visible as noise.",
+        "`graphics.ssgi`, `graphics.rt_gi` or `graphics.volumetric_light` is on while `graphics.taa` is off, so the rays are visible as noise.",
         "Set `graphics.taa = true`; it smooths the rays, and the effect is subtle at low values.";
 
     DecalNoDepth => "SPK-1109", Check,

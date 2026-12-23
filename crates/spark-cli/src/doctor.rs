@@ -51,7 +51,17 @@ pub fn run(mut args: Vec<String>) -> i32 {
             gpu["backend"] = json!(info.backend);
             gpu["adapter"] = json!(info.name);
             gpu["device_type"] = json!(info.device_type);
+            gpu["ray_tracing"] = json!(r.ray_tracing());
             checks.push(gpu);
+            checks.push(check(
+                "ray tracing",
+                "ok",
+                if r.ray_tracing() {
+                    "yes: graphics.rt_* work"
+                } else {
+                    "no ray queries on this device: graphics.rt_* do nothing, the screen-space effects are used"
+                },
+            ));
         }
         Err(e) => checks.push(check(
             "gpu",

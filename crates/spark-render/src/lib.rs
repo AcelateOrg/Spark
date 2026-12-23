@@ -66,6 +66,7 @@ mod particle_compute;
 mod pass_graph;
 mod post;
 mod probes;
+mod raytrace;
 mod renderer;
 mod residency;
 mod resolution;
@@ -84,7 +85,7 @@ mod views;
 mod windows;
 
 pub use gi_probes::{bake_gi, bake_gi_room};
-pub use limits::GpuProfile;
+pub use limits::{GpuProfile, shared_device_features};
 pub use pass_graph::{ViewGpuSample, ViewProfiler};
 pub use renderer::Renderer;
 pub use stats::{DiffuseGi, FrameStats, GpuInfo, MeshletStats, ProbeRefresh, SceneResidency};

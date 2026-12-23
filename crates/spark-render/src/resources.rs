@@ -59,6 +59,8 @@ pub(crate) struct GpuShader {
     pub(crate) name: String,
     pub(crate) kind: ShaderKind,
     pub(crate) version: u64,
+    /// Writes its depth itself (`spark_fs_stable` in surface.wgsl).
+    pub(crate) own_depth: bool,
     /// `None` when the GPU rejected it (logged once; the default shader is used instead).
     pub(crate) module: Option<wgpu::ShaderModule>,
     pub(crate) pipelines: HashMap<PipelineKey, Option<wgpu::RenderPipeline>>,
