@@ -28,15 +28,15 @@ use crate::shaders::shader_resources;
 use crate::uniforms::*;
 
 /// Pipeline key variant of a named entry point (the public `spark_fs` path keeps variant 0).
-const VARIANT_VELOCITY: u8 = 0x81;
-const VARIANT_BLOOM_PREFILTER: u8 = 0x82;
-const VARIANT_BLOOM_BLUR: u8 = 0x83;
-const VARIANT_SSAO_AO: u8 = 0x84;
-const VARIANT_TAA_SHARPEN: u8 = 0x85;
-const VARIANT_MOTION: u8 = 0x86;
-const VARIANT_TAA_REACTIVE: u8 = 0x87;
-const VARIANT_FLARE_BRIGHT: u8 = 0x88;
-const VARIANT_FLARE_GHOSTS: u8 = 0x89;
+const VARIANT_VELOCITY: u16 = 0x8001;
+const VARIANT_BLOOM_PREFILTER: u16 = 0x8002;
+const VARIANT_BLOOM_BLUR: u16 = 0x8003;
+const VARIANT_SSAO_AO: u16 = 0x8004;
+const VARIANT_TAA_SHARPEN: u16 = 0x8005;
+const VARIANT_MOTION: u16 = 0x8006;
+const VARIANT_TAA_REACTIVE: u16 = 0x8007;
+const VARIANT_FLARE_BRIGHT: u16 = 0x8008;
+const VARIANT_FLARE_GHOSTS: u16 = 0x8009;
 const REACTIVE_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::R8Unorm;
 
 /// A source or destination image of a post stage.
@@ -98,7 +98,7 @@ impl StageEntry {
     }
 
     /// Pipeline key variant; `0` means the regular `ensure_shader_pipeline` path.
-    fn variant(self) -> u8 {
+    fn variant(self) -> u16 {
         match self {
             Self::Spark => 0,
             Self::Velocity => VARIANT_VELOCITY,

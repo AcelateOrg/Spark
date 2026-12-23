@@ -69,13 +69,16 @@ impl OnScreen {
 
 /// Smallest share of a texture that covers a metre of the mesh, leaving out a tenth of the area with the most stretched
 /// coordinates. 0 when a part of the surface shows a single texel: such a texture is a palette and must stay whole.
-pub(crate) fn uv_density(data: &spark_core::mesh::MeshData) -> f32 {
+pub(crate) fn uv_density(data: &spark_core::mesh::MeshData, uv: impl Fn(usize) -> [f32; 2]) -> f32 {
     let step = (data.indices.len() / 3 / 2048).max(1);
     let mut parts: Vec<(f32, f32)> = Vec::new();
     for t in data.indices.as_chunks::<3>().0.iter().step_by(step) {
-        let [Some(a), Some(b), Some(c)] = t.map(|i| data.vertices.get(i as usize)) else { return 0.0 };
-        let at = |v: &spark_core::Vertex| spark_core::Vec3::from(v.position);
-        let uv = |v: &spark_core::Vertex| spark_core::Vec2::from(v.uv);
+        let [a, b, c] = t.map(|i| i as usize);
+        if a.max(b).max(c) >= data.vertices.len() {
+            return 0.0;
+        }
+        let at = |i: usize| spark_core::Vec3::from(data.vertices[i].position);
+        let uv = |i: usize| spark_core::Vec2::from(uv(i));
         let area = (at(b) - at(a)).cross(at(c) - at(a)).length() * 0.5;
         if area <= 0.0 || !area.is_finite() {
             continue;

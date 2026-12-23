@@ -262,30 +262,44 @@ pub(crate) fn ensure_pipeline(device: &wgpu::Device, layout: &wgpu::PipelineLayo
     };
     let scope = crate::gpu_util::validation_scope(device);
     let fabric = variant & VARIANT_SHEEN_UVS != 0;
+    let uv2 = variant & VARIANT_UV2 != 0;
     let vertex_buffers = [
         Some(wgpu::VertexBufferLayout {
             array_stride: size_of::<Vertex>() as u64,
             step_mode: wgpu::VertexStepMode::Vertex,
             attributes: &VERTEX_ATTRIBUTES,
         }),
-        Some(wgpu::VertexBufferLayout {
+        fabric.then(|| wgpu::VertexBufferLayout {
             array_stride: size_of::<[f32; 4]>() as u64,
             step_mode: wgpu::VertexStepMode::Vertex,
-            attributes: &wgpu::vertex_attr_array![5 => Float32x4],
+            attributes: const { &wgpu::vertex_attr_array![5 => Float32x4] },
+        }),
+        Some(wgpu::VertexBufferLayout {
+            array_stride: size_of::<[f32; 2]>() as u64,
+            step_mode: wgpu::VertexStepMode::Vertex,
+            attributes: &wgpu::vertex_attr_array![6 => Float32x2],
         }),
     ];
+    let maps = [("SPARK_UV_MAPS", 1.0)];
     let surface = s.kind == ShaderKind::Surface;
     let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
         label: Some(&s.name),
         layout: Some(layout),
         vertex: wgpu::VertexState {
             module,
-            entry_point: Some(if fabric { "spark_sheen_vs" } else { "spark_vs" }),
+            entry_point: Some(match (fabric, uv2) {
+                (false, false) => "spark_vs",
+                (true, false) => "spark_sheen_vs",
+                (false, true) => "spark_uv2_vs",
+                (true, true) => "spark_sheen_uv2_vs",
+            }),
             compilation_options: Default::default(),
             buffers: if !surface {
                 &[]
-            } else if fabric {
+            } else if uv2 {
                 &vertex_buffers
+            } else if fabric {
+                &vertex_buffers[..2]
             } else {
                 &vertex_buffers[..1]
             },
@@ -293,7 +307,7 @@ pub(crate) fn ensure_pipeline(device: &wgpu::Device, layout: &wgpu::PipelineLayo
         primitive: if surface {
             wgpu::PrimitiveState {
                 topology: if wire { wgpu::PrimitiveTopology::LineList } else { wgpu::PrimitiveTopology::TriangleList },
-                front_face: wgpu::FrontFace::Ccw,
+                front_face: if variant & VARIANT_MIRRORED != 0 { wgpu::FrontFace::Cw } else { wgpu::FrontFace::Ccw },
                 cull_mode: if wire || variant & VARIANT_DOUBLE_SIDED != 0 { None } else { Some(wgpu::Face::Back) },
                 ..Default::default()
             }
@@ -317,7 +331,10 @@ pub(crate) fn ensure_pipeline(device: &wgpu::Device, layout: &wgpu::PipelineLayo
             } else {
                 "spark_fs"
             }),
-            compilation_options: Default::default(),
+            compilation_options: wgpu::PipelineCompilationOptions {
+                constants: if surface && variant & VARIANT_UV_MAPS != 0 { &maps } else { &[] },
+                ..Default::default()
+            },
             targets: &[Some(wgpu::ColorTargetState { format, blend, write_mask: wgpu::ColorWrites::ALL })],
         }),
         multiview_mask: None,

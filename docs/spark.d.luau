@@ -2871,6 +2871,7 @@ declare Color: {
 }
 
 declare Model: {
+    -- a .glb, .gltf, .fbx or .blend file (the last needs an installed Blender the first time)
     load: (path: string) -> Model,
     -- reads the file on a worker thread and builds the model on the frame thread, one model per frame
     load_async: (path: string) -> Loading,

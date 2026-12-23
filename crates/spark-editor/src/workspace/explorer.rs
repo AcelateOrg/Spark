@@ -688,7 +688,7 @@ pub fn path_icon(path: &Path) -> (&'static str, Color32) {
             (icon::IMAGE, Color32::from_rgb(0x5f, 0xc8, 0x7a))
         }
         "wav" | "ogg" | "mp3" | "flac" => (icon::SOUND, Color32::from_rgb(0xe8, 0x8a, 0x4a)),
-        "gltf" | "glb" | "obj" => (icon::MODEL, Color32::from_rgb(0x4a, 0xc0, 0xc0)),
+        "gltf" | "glb" | "blend" | "obj" => (icon::MODEL, Color32::from_rgb(0x4a, 0xc0, 0xc0)),
         "toml" | "json" => (icon::SETTINGS, theme::TEXT_DIM),
         "md" | "txt" => (icon::FILE_TEXT, theme::TEXT_DIM),
         _ => (icon::FILE, theme::TEXT_DIM),

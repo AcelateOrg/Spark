@@ -138,7 +138,7 @@ const ASSET_DETAIL_MAX: usize = 10;
 
 /// Never copied into a build.
 const SKIP_DIRS: &[&str] = &["tools", "dist", "screenshots", "target", ".git", ".vscode", ".idea"];
-const SKIP_EXT: &[&str] = &["log", "tmp", "bak", "blend", "blend1", "psd", "kra", "xcf"];
+const SKIP_EXT: &[&str] = &["log", "tmp", "bak", "blend1", "spblend", "psd", "kra", "xcf"];
 
 /// A finished file or folder of a build.
 #[derive(Debug, PartialEq)]
@@ -552,6 +552,7 @@ impl<'a> ExportPackages<'a> {
         let mut links = Vec::new();
         // The output folder may lie inside the game (`--out builds`): an earlier build is never packed into the next one.
         collect(dir, dir, m, out_real, &mut files, &mut links)?;
+        crate::blends::keep_used(dir, &mut files);
         prepare_game_files(&mut files)?;
         if !self.required.is_empty() {
             let selected: std::collections::BTreeSet<_> = files.iter().collect();
@@ -718,7 +719,7 @@ fn build(args: &[String], log: &mut Log) -> Result<Vec<Artifact>, String> {
             if let Some(parent) = dest.parent() {
                 std::fs::create_dir_all(parent).map_err(|e| format!("cannot create '{}': {e}", parent.display()))?;
             }
-            bytes += std::fs::copy(dir.join(rel), &dest).map_err(|e| format!("cannot copy '{}': {e}", rel.display()))?;
+            bytes += crate::blends::copy(&dir.join(rel), &dest).map_err(|e| format!("cannot copy '{}': {e}", rel.display()))?;
             if let Some(scripts) = &checked_scripts {
                 scripts.verify_copy(rel, &dest)?;
             }
@@ -739,7 +740,11 @@ fn build(args: &[String], log: &mut Log) -> Result<Vec<Artifact>, String> {
                     engine::vfs::MAX_FILE_BYTES >> 20
                 ));
             }
-            let bytes = std::fs::read(&full).map_err(|e| format!("cannot read '{}': {e}", rel.display()))?;
+            let bytes = if crate::blends::is_blend(rel) {
+                engine::blend::read(&full)?
+            } else {
+                std::fs::read(&full).map_err(|e| format!("cannot read '{}': {e}", rel.display()))?
+            };
             if let Some(scripts) = &checked_scripts {
                 scripts.verify_bytes(rel, &bytes)?;
             }

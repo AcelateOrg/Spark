@@ -229,7 +229,7 @@ pub mod module;
 /// shaders, fonts, texts. A tool that shows the game (the editor's preview) rebuilds it when one of these changes.
 pub const GAME_FILE_EXTENSIONS: &[&str] = &[
     "luau", "lua", "toml", "json", "csv", "scene", "prefab", "png", "jpg", "jpeg", "webp", "bmp", "ktx2", "ies", "cube", "hdr", "exr",
-    "glb", "gltf", "fbx", "obj", "wav", "ogg", "mp3", "flac", "wgsl", "ttf", "otf", "bin", "spmdl", "sptex", "tmj", "tsj", "spv",
+    "glb", "gltf", "fbx", "blend", "obj", "wav", "ogg", "mp3", "flac", "wgsl", "ttf", "otf", "bin", "spmdl", "sptex", "tmj", "tsj", "spv",
     "sparkgi",
 ];
 

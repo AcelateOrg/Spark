@@ -4,7 +4,7 @@
 //! would consume part of the next component. Freeze the original record here; only files with
 //! independent fabric parameters add a sparse table. Ordinary serde and scene files keep all fields.
 
-use super::{ALL_LAYERS, Billboard, BlendMode, Color, Material, ShaderId, TextureId, TextureTransform, Vec2};
+use super::{ALL_LAYERS, Billboard, BlendMode, Color, MapUvs, Material, ShaderId, TextureId, TextureTransform, Vec2};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
 #[derive(Serialize, Deserialize)]
@@ -51,6 +51,8 @@ struct Base {
     sheen_color_uv: TextureTransform,
     #[serde(skip)]
     sheen_roughness_uv: TextureTransform,
+    #[serde(skip)]
+    map_uvs: MapUvs,
     // Newer than the frozen record: see [`Extra`].
     #[serde(skip, default = "super::all_layers")]
     layers: u32,
@@ -97,6 +99,7 @@ pub struct Extra {
     billboard: Billboard,
     outline: (f32, Color, bool),
     wind: f32,
+    map_uvs: MapUvs,
 }
 
 impl Extra {
@@ -111,6 +114,7 @@ impl Extra {
             billboard: m.billboard,
             outline: (m.outline_width, m.outline_color, m.outline_through),
             wind: m.wind,
+            map_uvs: m.map_uvs,
         };
         let extra = of(m);
         (extra != of(&Material::default())).then_some(extra)
@@ -126,6 +130,7 @@ impl Extra {
         m.billboard = self.billboard;
         (m.outline_width, m.outline_color, m.outline_through) = self.outline;
         m.wind = self.wind;
+        m.map_uvs = self.map_uvs;
     }
 }
 

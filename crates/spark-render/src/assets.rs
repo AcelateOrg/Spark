@@ -40,7 +40,10 @@ impl Renderer {
             .meshes
             .iter()
             .flatten()
-            .map(|mesh| mesh.vertices.size() + mesh.indices.size() + mesh.sheen_uvs.as_ref().map_or(0, wgpu::Buffer::size))
+            .map(|mesh| {
+                let more = mesh.sheen_uvs.iter().chain(mesh.uv2.iter().map(|(uvs, _)| uvs)).map(wgpu::Buffer::size).sum::<u64>();
+                mesh.vertices.size() + mesh.indices.size() + more
+            })
             .sum();
         let textures = self
             .textures
@@ -99,7 +102,7 @@ impl Renderer {
                 continue;
             }
             self.uploads += 1;
-            let gpu = upload_mesh(&self.device, data, assets.mesh_version(id), assets.mesh_sheen_uvs(id));
+            let gpu = upload_mesh(&self.device, data, assets.mesh_version(id), assets.mesh_sheen_uvs(id), assets.mesh_uv2(id));
             self.meshes.push(gpu);
         }
         // Meshes edited in place (skinned models, procedural edits): rewrite their buffers, or make new ones when the
@@ -136,11 +139,15 @@ impl Renderer {
                         if !same_mesh || gpu.sheen_uvs.is_some() != uvs.is_some() {
                             gpu.sheen_uvs = upload_sheen_uvs(&self.device, uvs);
                         }
+                        let uv2 = assets.mesh_uv2(id);
+                        if !same_mesh || gpu.uv2.is_some() != uv2.is_some() {
+                            gpu.uv2 = upload_uv2(&self.device, data, uv2);
+                        }
                         gpu.has_alpha = data.vertices.iter().any(|v| v.color[3] < 1.0);
                         self.queue.write_buffer(&gpu.vertices, 0, bytemuck::cast_slice(&data.vertices));
                         self.queue.write_buffer(&gpu.indices, 0, bytemuck::cast_slice(&data.indices));
                     }
-                    _ => *slot = upload_mesh(&self.device, data, version, assets.mesh_sheen_uvs(id)),
+                    _ => *slot = upload_mesh(&self.device, data, version, assets.mesh_sheen_uvs(id), assets.mesh_uv2(id)),
                 }
             }
         }
@@ -522,6 +529,7 @@ pub(crate) fn bind_texture(
                 wgpu::BindGroupEntry { binding: 5, resource: wgpu::BindingResource::TextureView(&flat.white) },
                 wgpu::BindGroupEntry { binding: 6, resource: wgpu::BindingResource::TextureView(&flat.white) },
                 wgpu::BindGroupEntry { binding: 7, resource: wgpu::BindingResource::TextureView(&flat.normal) },
+                wgpu::BindGroupEntry { binding: 8, resource: flat.uv_maps.as_entire_binding() },
             ],
         })
     };
@@ -548,10 +556,36 @@ fn upload_sheen_uvs(device: &wgpu::Device, uvs: Option<&[[f32; 4]]>) -> Option<w
     }))
 }
 
+fn upload_uv2(device: &wgpu::Device, data: &spark_core::mesh::MeshData, uvs: Option<&[[f32; 2]]>) -> Option<(wgpu::Buffer, f32)> {
+    let uvs = uvs?;
+    let buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+        label: Some("spark second UVs"),
+        contents: bytemuck::cast_slice(uvs),
+        usage: wgpu::BufferUsages::VERTEX,
+    });
+    Some((buffer, crate::texture_stream::uv_density(data, |i| uvs[i])))
+}
+
+/// A material's mapping as the surface shader reads it (`SparkUvMaps`).
+pub(crate) fn uv_maps_buffer(device: &wgpu::Device, maps: spark_core::material::MapUvs) -> wgpu::Buffer {
+    device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+        label: Some("spark map coordinates"),
+        contents: bytemuck::cast_slice(&maps.table().rows()),
+        usage: wgpu::BufferUsages::UNIFORM,
+    })
+}
+
 /// GPU buffers of a mesh; `None` for an empty one.
-fn upload_mesh(device: &wgpu::Device, data: &spark_core::mesh::MeshData, version: u64, uvs: Option<&[[f32; 4]]>) -> Option<GpuMesh> {
+fn upload_mesh(
+    device: &wgpu::Device,
+    data: &spark_core::mesh::MeshData,
+    version: u64,
+    uvs: Option<&[[f32; 4]]>,
+    uv2: Option<&[[f32; 2]]>,
+) -> Option<GpuMesh> {
     (!data.vertices.is_empty() && !data.indices.is_empty()).then(|| GpuMesh {
         sheen_uvs: upload_sheen_uvs(device, uvs),
+        uv2: upload_uv2(device, data, uv2),
         vertices: device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
             label: Some("spark vertices"),
             contents: bytemuck::cast_slice(&data.vertices),
@@ -563,7 +597,7 @@ fn upload_mesh(device: &wgpu::Device, data: &spark_core::mesh::MeshData, version
             usage: wgpu::BufferUsages::INDEX | wgpu::BufferUsages::COPY_DST,
         }),
         index_count: data.indices.len() as u32,
-        uv_density: crate::texture_stream::uv_density(data),
+        uv_density: crate::texture_stream::uv_density(data, |i| data.vertices[i].uv),
         grid: None,
         vertex_count: data.vertices.len(),
         has_alpha: data.vertices.iter().any(|v| v.color[3] < 1.0),

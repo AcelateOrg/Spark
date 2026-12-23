@@ -2,6 +2,7 @@
 
 use std::collections::HashMap;
 
+use spark_core::material::MapUvs;
 use spark_core::{ShaderKind, TextureId, Vec3};
 
 use crate::consts::*;
@@ -11,6 +12,8 @@ pub(crate) struct GpuMesh {
     pub(crate) vertices: wgpu::Buffer,
     /// Only rigid meshes with a non-default fabric UV accessor allocate this stream.
     pub(crate) sheen_uvs: Option<wgpu::Buffer>,
+    /// Second UV set, for the meshes that have one, and its own `texture_stream::uv_density`.
+    pub(crate) uv2: Option<(wgpu::Buffer, f32)>,
     pub(crate) indices: wgpu::Buffer,
     pub(crate) index_count: u32,
     /// Built only for compatible terrain; invalidated on in-place mesh edits.
@@ -116,7 +119,7 @@ pub(crate) struct Candidate {
     /// The batch ([`BatchKey`]) this object belongs to, assigned once per frame: the opaque order sorts on it.
     pub(crate) batch: u32,
     pub(crate) shader: ShaderRef,
-    pub(crate) variant: u8,
+    pub(crate) variant: u16,
     pub(crate) mesh: usize,
     /// The instance whose own deformed vertices are drawn, when it is skinned.
     pub(crate) skin: Option<spark_core::ObjectId>,
@@ -126,6 +129,7 @@ pub(crate) struct Candidate {
     pub(crate) emissive_map: Option<usize>,
     pub(crate) fine_maps: FineMaps,
     pub(crate) sheen_maps: SheenMaps,
+    pub(crate) map_uvs: MapUvs,
     /// View-space distance (transparent sorting).
     pub(crate) depth: f32,
     pub(crate) in_view: bool,
@@ -149,7 +153,7 @@ pub(crate) struct Candidate {
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub(crate) struct BatchKey {
     pub(crate) shader: ShaderRef,
-    pub(crate) variant: u8,
+    pub(crate) variant: u16,
     pub(crate) mesh: usize,
     /// The skinned instance whose own deformed vertices the batch draws (each skinned draw is its own batch).
     pub(crate) skin: Option<spark_core::ObjectId>,
@@ -159,10 +163,11 @@ pub(crate) struct BatchKey {
     pub(crate) emissive_map: Option<usize>,
     pub(crate) fine_maps: FineMaps,
     pub(crate) sheen_maps: SheenMaps,
+    pub(crate) map_uvs: MapUvs,
 }
 
 /// Only depth batches use this bit. Surface variants have their own namespace.
-pub(crate) const SHADOW_MASK: u8 = 1;
+pub(crate) const SHADOW_MASK: u16 = 1;
 
 impl Candidate {
     /// Keep solid casters together even if their surface textures differ. Cutouts sample
@@ -184,6 +189,7 @@ impl Candidate {
             emissive_map: None,
             fine_maps: [None; 3],
             sheen_maps: [None; 2],
+            map_uvs: MapUvs::NONE,
         }
     }
 }
@@ -191,7 +197,7 @@ impl Candidate {
 /// Consecutive objects drawn with one instanced draw call.
 pub(crate) struct Batch3 {
     pub(crate) shader: ShaderRef,
-    pub(crate) variant: u8,
+    pub(crate) variant: u16,
     pub(crate) mesh: usize,
     /// The skinned instance whose deformed vertices this batch draws (each skinned draw is its own batch).
     pub(crate) skin: Option<spark_core::ObjectId>,
@@ -201,6 +207,7 @@ pub(crate) struct Batch3 {
     pub(crate) emissive_map: Option<usize>,
     pub(crate) fine_maps: FineMaps,
     pub(crate) sheen_maps: SheenMaps,
+    pub(crate) map_uvs: MapUvs,
     /// Visible-list index of the batch's first draw (`first_instance`); not an object slot.
     pub(crate) first: u32,
     pub(crate) count: u32,
@@ -322,6 +329,7 @@ impl Candidate {
             emissive_map: self.emissive_map,
             fine_maps: self.fine_maps,
             sheen_maps: self.sheen_maps,
+            map_uvs: self.map_uvs,
         }
     }
 }
@@ -360,6 +368,7 @@ impl Batch3 {
             emissive_map: key.emissive_map,
             fine_maps: key.fine_maps,
             sheen_maps: key.sheen_maps,
+            map_uvs: key.map_uvs,
             first,
             count: 1,
             arg: 0,
@@ -381,6 +390,7 @@ impl Batch3 {
             emissive_map: self.emissive_map,
             fine_maps: self.fine_maps,
             sheen_maps: self.sheen_maps,
+            map_uvs: self.map_uvs,
         }
     }
 
@@ -392,7 +402,15 @@ impl Batch3 {
     /// Key of the bind group for this batch's maps; `None` = the plain texture group is enough.
     pub(crate) fn maps(&self, nearest: bool) -> Option<crate::renderer::MaterialMapsKey> {
         let any = self.normal_map.is_some() || self.orm_map.is_some() || self.emissive_map.is_some() || self.fine_maps != [None; 3];
-        any.then_some((self.texture, self.normal_map, self.orm_map, self.emissive_map, self.fine_maps, nearest))
+        (any || !self.map_uvs.is_none()).then_some((
+            self.texture,
+            self.normal_map,
+            self.orm_map,
+            self.emissive_map,
+            self.fine_maps,
+            self.map_uvs,
+            nearest,
+        ))
     }
 }
 
@@ -445,6 +463,8 @@ pub(crate) struct FlatMaps {
     pub(crate) normal: wgpu::TextureView,
     pub(crate) orm: wgpu::TextureView,
     pub(crate) white: wgpu::TextureView,
+    /// Every map at the mesh's own coordinates.
+    pub(crate) uv_maps: wgpu::Buffer,
 }
 
 /// What a texture means to a material: decides its format and how its mips are made.

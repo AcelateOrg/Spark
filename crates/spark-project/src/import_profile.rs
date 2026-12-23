@@ -232,7 +232,7 @@ impl ImportProfile {
                 return Err(format!("asset paths are case-sensitive; use --asset {name:?} instead of {key:?}"));
             }
             return Err(format!(
-                "no importable asset {key:?}; pass a game-relative PNG, JPEG, BMP, WebP, glTF or GLB path from spark assets"
+                "no importable asset {key:?}; pass a game-relative PNG, JPEG, BMP, WebP, glTF, GLB or .blend path from spark assets"
             ));
         }
         Ok(entries)
@@ -417,7 +417,7 @@ fn relative_path(path: &str) -> bool {
 
 fn check_model_path(path: &str) -> Result<(), String> {
     if !relative_path(path) || !model_import::supported(Path::new(path)) {
-        return Err("use a quoted project-relative glTF or GLB path with '/' separators (no wildcards)".into());
+        return Err("use a quoted project-relative glTF, GLB or .blend path with '/' separators (no wildcards)".into());
     }
     Ok(())
 }

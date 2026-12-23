@@ -132,9 +132,8 @@ impl Assets {
                 }
                 self.meshes[first.0 as usize] = mesh;
                 for &slot in &slots {
-                    self.mesh_versions[slot.0 as usize] += 1;
+                    self.renew_mesh(slot.0 as usize);
                 }
-                self.mesh_edits += 1;
                 updated.extend(slots);
                 mesh_ids.push(first);
             } else {

@@ -644,12 +644,14 @@ fn check_references(dir: &Path, report: &mut Report) {
 }
 
 /// Static checks of the game's assets: every `.wgsl` compiles and validates (the same check `Shader.load` runs),
-/// every game texture decodes, every `.gltf` / `.glb` parses.
+/// every game texture decodes, every `.gltf` / `.glb` parses, and so does what Blender exports from every `.blend` the
+/// game uses.
 fn check_assets(dir: &Path, report: &mut Report) {
     let mut files = Vec::new();
     let mut extensions = engine::ImageData::SOURCE_EXTENSIONS.to_vec();
     extensions.extend(["wgsl", "gltf", "glb", "fbx"]);
     files_with_ext(dir, dir, &extensions, &mut files);
+    files.extend(crate::blends::used_in(dir));
     for rel in files {
         let name = rel.to_string_lossy().replace('\\', "/");
         let full = dir.join(&rel);

@@ -334,7 +334,7 @@ impl Import<'_> {
     /// Bake and check the same effective option, regardless of how it was selected.
     fn model(&self, entry: &Entry, source: &Path, lod: bool) -> Result<Report, String> {
         let cache = model_import::cache_path(self.root, source).ok_or("invalid cache path")?;
-        let contents = engine::vfs::read(source)?;
+        let contents = engine::blend::read(source)?;
         if !self.force
             && let Ok(cached) = engine::vfs::read(&cache)
             && model_import::is_current(source, &contents, &cached, lod)
@@ -391,7 +391,15 @@ fn cached_details(artifact: &[u8], contents: &[u8]) -> serde_json::Value {
 
 fn plan(root: &Path, selected: Option<&str>, no_bc5: bool) -> Result<(ImportProfile, Vec<Entry>), String> {
     let profile = ImportProfile::load(root)?;
-    let entries = profile.import_entries(root, selected)?;
+    let mut entries = profile.import_entries(root, selected)?;
+    // A Blender file that only an artist opens is not an asset of the game.
+    if selected.is_none() && entries.iter().any(|e| engine::blend::is_blend(Path::new(&e.path))) {
+        let used = crate::blends::used_in(root);
+        entries.retain(|e| {
+            let path = Path::new(&e.path);
+            !engine::blend::is_blend(path) || profile.model(&e.path).is_some() || used.iter().any(|used| used == path)
+        });
+    }
     if no_bc5 && let Some((path, _)) = profile.textures().find(|(_, rule)| rule.codec == Some(Format::Bc5)) {
         return Err(import_profile::invalid(format_args!("{path:?} pins bc5; remove --no-bc5 or change its codec to none")));
     }

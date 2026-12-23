@@ -937,8 +937,9 @@ impl SceneDocument {
     /// Import static geometry as authored nodes. Construct the complete subtree before
     /// spawning so a failed load cannot leave a partial model in the document.
     pub(crate) fn place_asset(&mut self, path: &str, position: Vec3, model: bool) -> Result<NodeId, String> {
-        let file = super::inspector::checked_file(self.root(), path, &["glb", "gltf", "fbx", "png", "jpg", "jpeg", "webp", "hdr", "exr"])
-            .ok_or_else(|| crate::i18n::t("studio.drop_file").to_owned())?;
+        let file =
+            super::inspector::checked_file(self.root(), path, &["glb", "gltf", "fbx", "blend", "png", "jpg", "jpeg", "webp", "hdr", "exr"])
+                .ok_or_else(|| crate::i18n::t("studio.drop_file").to_owned())?;
         let stem = Path::new(&file).file_stem().and_then(|n| n.to_str()).unwrap_or("Asset");
         let name = self.unique_name(stem);
         let mut root = NodeDoc::named(&name);

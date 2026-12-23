@@ -1,11 +1,14 @@
+mod uvs;
 pub mod wire;
 
-use glam::Vec2;
+use glam::{Mat3, Vec2, Vec3};
 use spark_reflect::{Reflect, ReflectEnum};
 
 use crate::color::Color;
 use crate::handles::ShaderId;
 use crate::handles::TextureId;
+
+pub use uvs::{MapTable, MapUv, MapUvs};
 
 /// How a material is combined with what is behind it.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, ReflectEnum, serde::Serialize, serde::Deserialize)]
@@ -94,6 +97,16 @@ impl TextureTransform {
 
     pub fn is_finite(self) -> bool {
         self.offset.is_finite() && self.scale.is_finite() && self.rotation.is_finite()
+    }
+
+    /// Turns `(x, y, 1)` into the transformed coordinates.
+    pub fn matrix(self) -> Mat3 {
+        let (sin, cos) = self.rotation.sin_cos();
+        Mat3::from_cols(
+            Vec3::new(cos * self.scale.x, -sin * self.scale.x, 0.0),
+            Vec3::new(sin * self.scale.y, cos * self.scale.y, 0.0),
+            self.offset.extend(1.0),
+        )
     }
 }
 
@@ -197,6 +210,11 @@ pub struct Material {
     #[serde(default)]
     #[reflect(hidden, no_lua)]
     pub sheen_roughness_uv: TextureTransform,
+    /// Imported coordinates of the normal, ORM and emissive maps where they differ from the base texture's: another UV
+    /// set or a transform of their own. Applied after material tiling, like the fabric ones.
+    #[serde(default)]
+    #[reflect(hidden, no_lua)]
+    pub map_uvs: MapUvs,
     /// How much of the opaque scene behind the surface shows through (glass, water, ice): 0 = solid, 1 = fully
     /// transmissive. Turns the material transparent and PBR on (see [`Material::with_transmission`]).
     #[serde(default)]
@@ -424,6 +442,7 @@ impl Default for Material {
             sheen_roughness_map: None,
             sheen_color_uv: TextureTransform::IDENTITY,
             sheen_roughness_uv: TextureTransform::IDENTITY,
+            map_uvs: MapUvs::NONE,
             transmission: 0.0,
             ior: default_ior(),
             thickness: default_transmission_thickness(),

@@ -2839,7 +2839,7 @@ impl InspectorPanel {
                 commit = true;
             }
         });
-        if let Some(file) = favorites::file_slot(ui, &slot, doc, t("inspector.mesh_kind"), &["glb", "gltf", "fbx"]) {
+        if let Some(file) = favorites::file_slot(ui, &slot, doc, t("inspector.mesh_kind"), &["glb", "gltf", "fbx", "blend"]) {
             match doc.model_mesh(&file) {
                 Ok((source, parts)) => {
                     if parts > 1 {

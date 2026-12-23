@@ -264,7 +264,7 @@ fn build(args: &[String]) -> Result<Report, String> {
         if let Some(parent) = dest.parent() {
             std::fs::create_dir_all(parent).map_err(|e| format!("cannot create '{}': {e}", parent.display()))?;
         }
-        std::fs::copy(dir.join(rel), &dest).map_err(|e| format!("cannot copy '{}': {e}", rel.display()))?;
+        crate::blends::copy(&dir.join(rel), &dest).map_err(|e| format!("cannot copy '{}': {e}", rel.display()))?;
         if let Some(scripts) = &checked_scripts {
             scripts.verify_copy(rel, &dest)?;
         }

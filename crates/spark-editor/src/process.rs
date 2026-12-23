@@ -99,6 +99,10 @@ impl Job {
         let mut cmd = Command::new(exe);
         cmd.args(args).current_dir(cwd).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
         cmd.envs(envs.iter().copied());
+        // The game and `spark check` read `.blend` files with the same Blender as the editor.
+        if let Some(blender) = engine::blend::chosen().filter(|_| std::env::var_os(engine::blend::PROGRAM_VARIABLE).is_none()) {
+            cmd.env(engine::blend::PROGRAM_VARIABLE, blender);
+        }
         // Colors / timestamps off: the console parses the plain env_logger format.
         cmd.env("RUST_LOG_STYLE", "never");
         #[cfg(windows)]

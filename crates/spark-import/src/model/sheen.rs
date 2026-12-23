@@ -1,6 +1,4 @@
 //! The optional glTF sheen layer, shared by direct and cached imports.
-//! KHR_texture_transform is supported only on the two built-in sheen slots.
-use gltf::json::{self, Value};
 use spark_types::{Color, material::TextureTransform, mesh::Vertex};
 
 use super::to_srgb;
@@ -8,48 +6,12 @@ use super::to_srgb;
 pub(crate) const SHEEN: &str = "KHR_materials_sheen";
 pub(crate) const TEXTURE_TRANSFORM: &str = "KHR_texture_transform";
 
-/// Do not just remove a required extension from the reader's validation list: one
-/// file can transform both the sheen maps and an unrelated, unsupported texture.
-/// Only material metadata is examined, never images, buffers or per-vertex data.
-pub(crate) fn check_transform_scope(materials: &[json::Material]) -> Result<(), String> {
-    fn has_transform(v: &Value) -> bool {
-        match v {
-            Value::Object(o) => o.contains_key(TEXTURE_TRANSFORM) || o.iter().any(|(k, v)| k != "extras" && has_transform(v)),
-            Value::Array(a) => a.iter().any(has_transform),
-            _ => false,
-        }
-    }
-    let mut supported = false;
-    for material in materials {
-        let mut v = json::serialize::to_value(material).map_err(|e| format!("invalid glTF material: {e}"))?;
-        if let Some(sheen) = v.get_mut("extensions").and_then(|e| e.get_mut(SHEEN)) {
-            for field in ["sheenColorTexture", "sheenRoughnessTexture"] {
-                if let Some(extensions) = sheen.get_mut(field).and_then(|t| t.get_mut("extensions")).and_then(Value::as_object_mut)
-                    && let Some(transform) = extensions.remove(TEXTURE_TRANSFORM)
-                {
-                    if !transform.is_object() {
-                        return Err(format!("invalid {TEXTURE_TRANSFORM} on {field}"));
-                    }
-                    supported = true;
-                }
-            }
-        }
-        if has_transform(&v) {
-            return Err(format!("required {TEXTURE_TRANSFORM} is only supported on {SHEEN} maps"));
-        }
-    }
-    if !supported {
-        return Err(format!("required {TEXTURE_TRANSFORM} without a supported {SHEEN} map"));
-    }
-    Ok(())
-}
-
 #[derive(serde::Deserialize)]
-struct Mapping {
+pub(crate) struct Mapping {
     #[serde(rename = "texCoord")]
-    tex_coord: Option<u32>,
+    pub tex_coord: Option<u32>,
     #[serde(flatten)]
-    uv: TextureTransform,
+    pub uv: TextureTransform,
 }
 
 #[derive(Default, serde::Deserialize)]
@@ -70,6 +32,14 @@ pub(crate) struct SheenTexture {
 }
 
 impl SheenTexture {
+    /// Reads another UV set than the first.
+    pub fn alternate(&self) -> bool {
+        self.extensions.transform.as_ref().and_then(|t| t.tex_coord).unwrap_or(self.tex_coord) != 0
+    }
+
+    /// `has_uv0`: the mesh's own coordinates are the file's first set. Where the base texture changed them, that set
+    /// comes from `alternate` like any other.
+    ///
     /// A supported transform overrides the outer UV index. Only an unsupported
     /// optional transform falls back to the original textureInfo.texCoord.
     pub fn mapping(
@@ -85,17 +55,17 @@ impl SheenTexture {
                 return Err(format!("{SHEEN}: non-finite {TEXTURE_TRANSFORM}"));
             }
             let set = t.tex_coord.unwrap_or(self.tex_coord);
-            if (set == 0 && has_uv0) || (set != 0 && alternate(set)?) {
+            if (set == 0 && has_uv0) || alternate(set)? {
                 return Ok((t.uv, None));
             }
             if transform_required {
                 return Err(format!("{SHEEN}: required {TEXTURE_TRANSFORM} needs unavailable TEXCOORD_{set}"));
             }
             let outer = self.tex_coord;
-            if (outer == 0 && has_uv0) || (outer != 0 && outer != set && alternate(outer)?) {
+            if (outer == 0 && has_uv0) || (outer != set && alternate(outer)?) {
                 return Ok((identity, Some(format!("{TEXTURE_TRANSFORM} using TEXCOORD_{set} on {SHEEN} (using TEXCOORD_{outer})"))));
             }
-        } else if self.tex_coord != 0 && alternate(self.tex_coord)? {
+        } else if (self.tex_coord != 0 || !has_uv0) && alternate(self.tex_coord)? {
             return Ok((identity, None));
         }
         if self.tex_coord != 0 || !has_uv0 {
@@ -110,14 +80,11 @@ impl SheenTexture {
     }
 }
 
-/// Skinning moves each vertex without changing its ordinal, so the bind-pose
-/// coordinates remain valid on the GPU and CPU. Require both influence arrays
-/// to have survived decoding. Morph targets still follow the UV0 contract.
+/// Skinning and morph targets move each vertex without changing its ordinal, so the
+/// bind-pose coordinates remain valid on the GPU and CPU. Require both influence arrays
+/// to have survived decoding.
 pub(crate) fn alternate_accessor<'a>(p: &gltf::Primitive<'a>, set: u32, skinned: bool) -> Option<gltf::Accessor<'a>> {
-    if p.get(&gltf::Semantic::Joints(0)).is_some() != skinned
-        || p.get(&gltf::Semantic::Weights(0)).is_some() != skinned
-        || p.morph_targets().next().is_some()
-    {
+    if p.get(&gltf::Semantic::Joints(0)).is_some() != skinned || p.get(&gltf::Semantic::Weights(0)).is_some() != skinned {
         return None;
     }
     p.get(&gltf::Semantic::TexCoords(set))
@@ -191,23 +158,19 @@ pub(crate) fn alternate_uv<'a, 'b>(
     vertices: &[Vertex],
     slot: usize,
     set: u32,
-    p: &'a gltf::Primitive<'a>,
     a: &gltf::Accessor<'a>,
+    quantized: bool,
     get: impl Fn(gltf::Buffer<'a>) -> Option<&'b [u8]> + Clone,
 ) -> Result<bool, String> {
     use gltf::accessor::{DataType, Dimensions};
-    let types = matches!((a.data_type(), a.normalized()), (DataType::U8 | DataType::U16, true) | (DataType::F32, false));
+    let types = quantized || matches!((a.data_type(), a.normalized()), (DataType::U8 | DataType::U16, true) | (DataType::F32, false));
     if !types || a.dimensions() != Dimensions::Vec2 || a.count() != vertices.len() {
         return Err(format!("{SHEEN}: invalid TEXCOORD_{set} type or count"));
     }
     if valid_layout(a, &get).is_none() {
         return Err(format!("{SHEEN}: invalid TEXCOORD_{set} view or sparse layout"));
     }
-    let reader = p.reader(get);
-    let coords = reader.read_tex_coords(set).ok_or_else(|| format!("{SHEEN}: cannot read TEXCOORD_{set}"))?.into_f32();
-    if coords.len() != vertices.len() {
-        return Err(format!("{SHEEN}: incomplete TEXCOORD_{set}"));
-    }
+    let coords = super::read::floats::<2>(a.clone(), vertices.len(), get).ok_or_else(|| format!("{SHEEN}: cannot read TEXCOORD_{set}"))?;
     if out.is_empty() {
         out.extend(vertices.iter().map(|v| [v.uv[0], v.uv[1], v.uv[0], v.uv[1]]));
     }

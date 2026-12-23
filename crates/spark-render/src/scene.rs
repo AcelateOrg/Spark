@@ -3,7 +3,7 @@
 use std::collections::HashMap;
 use std::hash::{Hash, Hasher};
 
-use spark_core::material::BlendMode;
+use spark_core::material::{BlendMode, MapUvs};
 use spark_core::{Mat4, ObjectId, ShaderKind, TextureFilter, Vec3, World};
 
 use crate::clusters::build_clusters;
@@ -67,7 +67,7 @@ impl Renderer {
         gpu: bool,
         capturing: bool,
         samples: u32,
-        diagnostic: u8,
+        diagnostic: u16,
     ) -> Result<(), String> {
         use std::collections::hash_map::Entry;
         let mut selected = HashMap::new();
@@ -625,13 +625,19 @@ impl Renderer {
                 };
                 let tiling = m.tiling.abs();
                 let fine = tiling * m.detail_tiling;
+                let table = m.map_uvs.table();
+                let mapped = |map: spark_core::material::MapUv| {
+                    let own = mesh.uv2.as_ref().filter(|_| map.second).map_or(1.0, |(_, density)| density / mesh.uv_density.max(1e-6));
+                    tiling * map.density() * own
+                };
+                let orm = mapped(table.metallic_roughness).max(mapped(table.occlusion));
                 for (texture, role, tiling) in [
                     (m.texture, None, tiling),
-                    (m.emissive_map, None, tiling),
+                    (m.emissive_map, None, mapped(table.emissive)),
                     (m.detail_map, None, fine),
-                    (m.normal_map, Some(MapRole::Normal), tiling),
+                    (m.normal_map, Some(MapRole::Normal), mapped(table.normal)),
                     (m.detail_normal_map, Some(MapRole::Normal), fine),
-                    (m.orm_map, Some(MapRole::Data), tiling),
+                    (m.orm_map, Some(MapRole::Data), orm),
                     (m.height_map, Some(MapRole::Data), tiling),
                 ] {
                     if let Some(t) = texture.map(|t| t.0 as usize).filter(|&t| t < self.textures.len()) {
@@ -696,7 +702,15 @@ impl Renderer {
                     BlendMode::Additive => VARIANT_ADDITIVE,
                     _ => 0,
                     // Cloth is seen from both sides whatever its material says: a flag has no inside.
-                } | if m.double_sided || obj.cloth.is_some() { VARIANT_DOUBLE_SIDED } else { 0 };
+                } | if m.double_sided || obj.cloth.is_some() { VARIANT_DOUBLE_SIDED } else { 0 }
+                    | if model.determinant() < 0.0 { VARIANT_MIRRORED } else { 0 };
+                let map_uvs = if impostor.is_some() || obj.terrain().is_some() { MapUvs::NONE } else { m.map_uvs };
+                let shader = self.asset_shader(m.shader, ShaderKind::Surface).unwrap_or(fallback);
+                // A game's shader may read the second set whatever the material says.
+                let wants_uv2 = shader != ShaderRef::Default || (!map_uvs.is_none() && map_uvs.table().uses_second());
+                let variant = variant
+                    | if map_uvs.is_none() { 0 } else { VARIANT_UV_MAPS }
+                    | if wants_uv2 && gpu_mesh.uv2.is_some() { VARIANT_UV2 } else { 0 };
                 let normal_map =
                     impostor.map_or(m.normal_map, |i| Some(i.normal)).map(|t| t.0 as usize).filter(|&t| t < self.textures.len());
                 let normal_two_channel = self.normal_map_is_two_channel(&world.assets, normal_map);
@@ -823,7 +837,7 @@ impl Renderer {
                         ],
                         extra: [rs.wind.x * m.wind, rs.wind.y * m.wind, (t_wind % 6000.0) as f32, impostor.map_or(0.0, |i| i.views as f32)],
                     },
-                    shader: self.asset_shader(m.shader, ShaderKind::Surface).unwrap_or(fallback),
+                    shader,
                     variant,
                     mesh,
                     skin,
@@ -833,6 +847,7 @@ impl Renderer {
                     emissive_map,
                     fine_maps,
                     sheen_maps,
+                    map_uvs,
                     depth: -view.transform_point3(center).z,
                     in_view,
                     caster,
@@ -1408,7 +1423,7 @@ impl Renderer {
                 let Some(mesh) = self.meshes.get(b.mesh).and_then(|m| m.as_ref()) else {
                     continue;
                 };
-                let textures = (b.texture, b.normal_map, b.orm_map, b.emissive_map, b.fine_maps, nearest);
+                let textures = (b.texture, b.normal_map, b.orm_map, b.emissive_map, b.fine_maps, b.map_uvs, nearest);
                 if last_texture != Some(textures) {
                     let group = match b.maps(nearest) {
                         Some(key) => &self.normal_mapped_groups[&key], // created above
@@ -1440,6 +1455,11 @@ impl Renderer {
                     && let Some(uvs) = &mesh.sheen_uvs
                 {
                     pass.set_vertex_buffer(1, uvs.slice(..));
+                }
+                if b.variant & VARIANT_UV2 != 0
+                    && let Some((uvs, _)) = &mesh.uv2
+                {
+                    pass.set_vertex_buffer(2, uvs.slice(..));
                 }
                 if last_mesh != b.mesh || last_skin != b.skin {
                     pass.set_vertex_buffer(0, self.batch_vertices(b));
@@ -1492,6 +1512,9 @@ impl Renderer {
             if self.normal_mapped_groups.contains_key(&key) {
                 continue;
             }
+            if !b.map_uvs.is_none() && !self.uv_map_buffers.contains_key(&b.map_uvs) {
+                self.uv_map_buffers.insert(b.map_uvs, crate::assets::uv_maps_buffer(&self.device, b.map_uvs));
+            }
             self.ensure_data_texture(&world.assets, b.normal_map, MapRole::Normal);
             self.ensure_data_texture(&world.assets, b.orm_map, MapRole::Data);
             self.ensure_data_texture(&world.assets, b.fine_maps[0], MapRole::Data);
@@ -1528,6 +1551,10 @@ impl Renderer {
                     wgpu::BindGroupEntry {
                         binding: 7,
                         resource: view(data(b.fine_maps[2], MapRole::Normal).unwrap_or(&self.flat_normal.normal)),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 8,
+                        resource: self.uv_map_buffers.get(&b.map_uvs).unwrap_or(&self.flat_normal.uv_maps).as_entire_binding(),
                     },
                 ],
             });
@@ -1695,7 +1722,7 @@ impl Renderer {
             let Some(mesh) = self.meshes.get(b.mesh).and_then(|m| m.as_ref()) else {
                 continue;
             };
-            let textures = (b.texture, b.normal_map, b.orm_map, b.emissive_map, b.fine_maps, nearest);
+            let textures = (b.texture, b.normal_map, b.orm_map, b.emissive_map, b.fine_maps, b.map_uvs, nearest);
             if last_texture != Some(textures) {
                 let group = match b.maps(nearest) {
                     Some(key) => &self.normal_mapped_groups[&key], // created above
@@ -1711,6 +1738,11 @@ impl Renderer {
                 && let Some(uvs) = &mesh.sheen_uvs
             {
                 pass.set_vertex_buffer(1, uvs.slice(..));
+            }
+            if b.variant & VARIANT_UV2 != 0
+                && let Some((uvs, _)) = &mesh.uv2
+            {
+                pass.set_vertex_buffer(2, uvs.slice(..));
             }
             if last_mesh != b.mesh || last_skin != b.skin {
                 pass.set_vertex_buffer(0, self.batch_vertices(b));

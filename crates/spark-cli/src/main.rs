@@ -27,6 +27,7 @@ mod api_cmd;
 mod archive;
 mod assets_cmd;
 mod bake_gi;
+mod blends;
 mod check;
 mod dist;
 mod doctor;

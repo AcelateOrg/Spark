@@ -2620,6 +2620,10 @@ f_align = "Across the line"
 f_justify = "Along the line"
 f_wrap = "New lines"
 
+[blender]
+path = "Blender"
+hint = "Opens .blend files as models. Found by itself when it is installed; set it here for a portable copy."
+
 [data]
 new_file = "New data table"
 show = "Show the table"
