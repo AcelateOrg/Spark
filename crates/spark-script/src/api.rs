@@ -1200,6 +1200,7 @@ pub(crate) fn install(lua: &Lua) -> LuaResult<()> {
     crate::tilemap::install(lua, &g)?;
     crate::terrain::install(lua, &g)?;
     crate::foliage::install(lua, &g)?;
+    crate::crowd::install(lua, &g)?;
     crate::particles2d::install(lua, &g)?;
     crate::skeleton2d::install(lua, &g)?;
     crate::scene_api::install(lua, &g)?;

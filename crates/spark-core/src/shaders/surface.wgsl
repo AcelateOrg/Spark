@@ -1645,13 +1645,18 @@ fn spark_begin(f: Fragment) {
 }
 
 @vertex
-fn spark_vs(v: VertexInput, @builtin(instance_index) spark_ii: u32) -> Fragment {
-    return spark_vs_body(v, spark_ii);
+fn spark_vs(v: VertexInput, @builtin(vertex_index) spark_vertex: u32, @builtin(instance_index) spark_ii: u32) -> Fragment {
+    return spark_vs_body(v, spark_ii, spark_vertex);
 }
 
-fn spark_vs_body(v: VertexInput, spark_ii: u32) -> Fragment {
+fn spark_vs_body(v: VertexInput, spark_ii: u32, vertex: u32) -> Fragment {
     let word = spark_load_object(spark_ii, frame.camera_pos.xyz, true);
-    var f = SPARK_VERTEX(spark_turned(v));
+    let bent = spark_bend(v.position, v.normal, v.tangent.xyz, vertex);
+    var posed = v;
+    posed.position = bent.position;
+    posed.normal = bent.normal;
+    posed.tangent = vec4<f32>(bent.tangent, v.tangent.w);
+    var f = SPARK_VERTEX(spark_turned(posed));
     // Also cover older vertex shaders that build a Fragment without calling default_vertex.
     f.vertex_color = vec4<f32>(v.color.rgb * spark_tint, v.color.a);
     f.uv2 = f.uv;
@@ -1662,16 +1667,16 @@ fn spark_vs_body(v: VertexInput, spark_ii: u32) -> Fragment {
 
 // Meshes with a second UV set, where something reads it.
 @vertex
-fn spark_uv2_vs(v: VertexInput, @location(6) spark_uv2: vec2<f32>, @builtin(instance_index) spark_ii: u32) -> Fragment {
-    var f = spark_vs_body(v, spark_ii);
+fn spark_uv2_vs(v: VertexInput, @builtin(vertex_index) spark_vertex: u32, @location(6) spark_uv2: vec2<f32>, @builtin(instance_index) spark_ii: u32) -> Fragment {
+    var f = spark_vs_body(v, spark_ii, spark_vertex);
     f.uv2 = spark_uv2 * object.info.xy + spark_texture_offset();
     return f;
 }
 
 // Meshes with baked light: the second UV set (or the first again) and the place on the picture.
 @vertex
-fn spark_light_vs(v: VertexInput, @location(6) spark_uv2: vec4<f32>, @builtin(instance_index) spark_ii: u32) -> Fragment {
-    var f = spark_vs_body(v, spark_ii);
+fn spark_light_vs(v: VertexInput, @builtin(vertex_index) spark_vertex: u32, @location(6) spark_uv2: vec4<f32>, @builtin(instance_index) spark_ii: u32) -> Fragment {
+    var f = spark_vs_body(v, spark_ii, spark_vertex);
     f.uv2 = spark_uv2.xy * object.info.xy + spark_texture_offset();
     f.light_uv = spark_uv2.zw;
     return f;

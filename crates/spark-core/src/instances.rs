@@ -96,6 +96,17 @@ pub struct Cell {
     pub items: Arc<Vec<PackedInstance>>,
 }
 
+/// How the copies of a set bend (see [`crate::crowd`]). The numbers name the lists on the graphics card.
+#[derive(Clone, Debug)]
+pub struct Skin {
+    /// Bones and weights of two vertices a record: (`rotation`), (`tint`, `header`), four 8-bit parts each.
+    pub influences: (u64, Arc<Vec<PackedInstance>>),
+    /// First a record with the number of bones in `header`, then the place of every bone, pose after pose.
+    pub poses: (u64, Arc<Vec<PackedInstance>>),
+    /// No pose goes farther from the origin of a copy.
+    pub reach: f32,
+}
+
 /// What a set looks like from afar and how it collides.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct InstanceOptions {
@@ -218,6 +229,7 @@ pub struct InstanceSet {
     /// The cells changed since the object got its bounds.
     resized: bool,
     count: usize,
+    skin: Option<Skin>,
     /// Bodies of the solid cells near the camera: the cell's `uid`, the object and its mesh.
     bodies: HashMap<Key, (u64, ObjectId, MeshId)>,
 }
@@ -225,6 +237,10 @@ pub struct InstanceSet {
 impl InstanceSet {
     pub fn options(&self) -> &InstanceOptions {
         &self.options
+    }
+
+    pub fn skin(&self) -> Option<&Skin> {
+        self.skin.as_ref()
     }
 
     pub fn growth(&self) -> Option<&Growth> {
@@ -321,6 +337,7 @@ impl Instances {
             settled: None,
             resized: true,
             count: 0,
+            skin: None,
             bodies: self.sets.remove(&id).map_or_else(HashMap::new, |old| old.bodies),
         };
         self.sets.insert(id, set);
@@ -357,6 +374,13 @@ impl Instances {
         let Some(set) = self.sets.get_mut(&id) else { return Aabb::EMPTY };
         set.put((0, 0), items, uid);
         set.bounds()
+    }
+
+    /// Copies of an animated model: `rotation` holds the turn around Y and the pose of each.
+    pub(crate) fn set_skin(&mut self, id: ObjectId, skin: Skin) {
+        if let Some(set) = self.sets.get_mut(&id) {
+            set.skin = Some(skin);
+        }
     }
 
     /// Puts other copies into one cell of a set that somebody else sorts into cells.

@@ -3,9 +3,9 @@
 @group(0) @binding(0) var<uniform> light_view_proj: mat4x4<f32>;
 
 // The place of a caster's vertex in the world. Its level of detail was chosen for the whole cell of copies.
-fn placed(position: vec3<f32>, uv: vec2<f32>, i: u32) -> SparkImpostor {
+fn placed(position: vec3<f32>, uv: vec2<f32>, i: u32, vertex: u32) -> SparkImpostor {
     let word = spark_load_object(i, vec3<f32>(0.0), false);
-    var at = SparkImpostor(position, vec3<f32>(0.0), vec3<f32>(0.0), uv);
+    var at = SparkImpostor(spark_bend(position, vec3<f32>(0.0), vec3<f32>(0.0), vertex).position, vec3<f32>(0.0), vec3<f32>(0.0), uv);
     if (object.extra.w > 0.0) {
         // The third row of an orthographic view-projection points along the light.
         let along = vec3<f32>(light_view_proj[0].z, light_view_proj[1].z, light_view_proj[2].z);
@@ -16,8 +16,8 @@ fn placed(position: vec3<f32>, uv: vec2<f32>, i: u32) -> SparkImpostor {
 }
 
 @vertex
-fn vs_main(@location(0) position: vec3<f32>, @builtin(instance_index) i: u32) -> @builtin(position) vec4<f32> {
-    return light_view_proj * vec4<f32>(placed(position, vec2<f32>(0.0), i).position, 1.0);
+fn vs_main(@location(0) position: vec3<f32>, @builtin(vertex_index) vertex: u32, @builtin(instance_index) i: u32) -> @builtin(position) vec4<f32> {
+    return light_view_proj * vec4<f32>(placed(position, vec2<f32>(0.0), i, vertex).position, 1.0);
 }
 
 // One triangle over the viewport at the far plane.
@@ -41,9 +41,9 @@ struct ShadowVertex {
 @vertex
 fn vs_mask(
     @location(0) position: vec3<f32>, @location(2) uv: vec2<f32>, @location(4) tint: vec4<f32>,
-    @builtin(instance_index) i: u32,
+    @builtin(vertex_index) vertex: u32, @builtin(instance_index) i: u32,
 ) -> ShadowVertex {
-    let at = placed(position, uv, i);
+    let at = placed(position, uv, i, vertex);
     let o = object;
     var v: ShadowVertex;
     v.clip = light_view_proj * vec4<f32>(at.position, 1.0);

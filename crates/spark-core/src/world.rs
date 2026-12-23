@@ -197,6 +197,8 @@ pub struct World {
     pub labels: crate::label::Labels,
     /// Objects drawn as thousands of copies (see [`crate::instances`]).
     pub instances: crate::instances::Instances,
+    /// People that walk by the thousand (see [`crate::crowd`]).
+    pub crowds: crate::crowd::Crowds,
     /// The drawn surfaces of water volumes (see [`crate::water`]).
     pub waters: crate::water::Surfaces,
     /// What `water` and `foliage` components made (see [`crate::scenery`]).
@@ -681,6 +683,7 @@ impl World {
         self.views.clear();
         self.labels.clear();
         self.instances.clear();
+        self.crowds.clear();
         self.waters.clear();
         self.scenery.clear();
         self.blocks.clear();

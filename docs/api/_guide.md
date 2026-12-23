@@ -2231,6 +2231,30 @@ graphics.wind = vec3(0.4, 0, 0.1)
   mask = "terrain/pines.png"
   ```
 
+## Crowds
+
+```lua
+local people = crowd.create("man.glb", { idle = "idle", walk = "walk", walk_speed = 1.4 })
+local square = {}
+for i = 1, 5000 do
+    square[i] = vec3(math.random(-60, 60), 0, math.random(-60, 60))
+end
+local ids = people:add(square)
+people:walk(ids, { vec3(80, 0, 0), vec3(80, 0, 90) })
+people:play(1, "wave", { loop = false })
+people:avoid(player, 1.5)
+```
+
+- A crowd is for people in the background: streets, stands, armies. A person is a number in the crowd, without a script, a
+  body or bones of its own. Whom the player talks to or fights should be an ordinary object with the same model.
+- The clips are stored as poses, up to 30 a second and 4096 in all, and the graphics card bends the model. Long clips
+  lower the rate; name the ones you need in `clips` to keep it. The model may move up to 256 bones. Shape keys, inverse
+  kinematics and uneven scaling of bones are left out.
+- Levels of detail are made from the model by itself, also for a model that has none.
+- `walk` leads straight from point to point and keeps people from stepping on each other. It knows nothing about walls: take the
+  points from `nav:path` for a way around them. Those who arrive last stop at the edge of the group.
+- `crowd:get(id)` tells the place, the clip and whether the person still walks; `crowd:near(at, radius)` finds people.
+
 ## Vehicles
 
 A vehicle is a component on an object with a dynamic body. The most common one is a raycast-wheel car: describe the wheels, say which ones steer,

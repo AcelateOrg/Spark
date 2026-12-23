@@ -188,6 +188,30 @@ graphics.wind = vec3(0.4, 0, 0.1)
   mask = "terrain/pines.png"
   ```
 
+## Crowds
+
+```lua
+local people = crowd.create("man.glb", { idle = "idle", walk = "walk", walk_speed = 1.4 })
+local square = {}
+for i = 1, 5000 do
+    square[i] = vec3(math.random(-60, 60), 0, math.random(-60, 60))
+end
+local ids = people:add(square)
+people:walk(ids, { vec3(80, 0, 0), vec3(80, 0, 90) })
+people:play(1, "wave", { loop = false })
+people:avoid(player, 1.5)
+```
+
+- A crowd is for people in the background: streets, stands, armies. A person is a number in the crowd, without a script, a
+  body or bones of its own. Whom the player talks to or fights should be an ordinary object with the same model.
+- The clips are stored as poses, up to 30 a second and 4096 in all, and the graphics card bends the model. Long clips
+  lower the rate; name the ones you need in `clips` to keep it. The model may move up to 256 bones. Shape keys, inverse
+  kinematics and uneven scaling of bones are left out.
+- Levels of detail are made from the model by itself, also for a model that has none.
+- `walk` leads straight from point to point and keeps people from stepping on each other. It knows nothing about walls: take the
+  points from `nav:path` for a way around them. Those who arrive last stop at the edge of the group.
+- `crowd:get(id)` tells the place, the clip and whether the person still walks; `crowd:near(at, radius)` finds people.
+
 ## API reference
 
 Signatures, field names, defaults and units for the items on this page. The full declarations are in
@@ -418,6 +442,80 @@ instances:destroy()
 - `remove`: Takes the copies around a point away and returns their number. In foliage nothing grows there again.
 - `near`: The copies around a point, nearest first.
 - `regrow`: Gives foliage new rules; it changes around the camera cell by cell.
+
+### `crowd` (table)
+
+Crowds of one animated model: the graphics card bends every person, so thousands cost little.
+
+```luau
+crowd.create(model: Model | string, opts: CrowdOptions?) -> Crowd
+```
+
+### `Crowd` (class)
+
+Thousands of people of one model. A person is a number, not an object. Where a call takes `who`, that is a number, a
+list of numbers, or nil for everybody.
+
+```luau
+crowd.count: number
+crowd.object: Object
+crowd.clips: { string }
+crowd:add(at: vector | { vector }, opts: { rotation: number?, scale: number?, color: ColorLike? }?) -> any
+crowd:remove(who: (number | { number })?)
+crowd:clear()
+crowd:walk(who: (number | { number })?, way: vector | { vector }, opts: { speed: number?, loop: boolean? }?)
+crowd:stop(who: (number | { number })?)
+crowd:play(who: (number | { number })?, clip: string?, opts: { fade: number?, speed: number?, loop: boolean? }?)
+crowd:place(who: (number | { number })?, at: vector, rotation: number?)
+crowd:get(who: number) -> CrowdPerson
+crowd:near(at: vector, radius: number) -> { number }
+crowd:avoid(object: Object, radius: number)
+crowd:destroy()
+```
+
+- `count`: People there are now. Read-only.
+- `object`: The object that carries the crowd: hide or move it. Read-only.
+- `clips`: Names of the clips. Read-only.
+- `add`: Adds a person at a point and returns its number, or people at a list of points and returns the list of numbers. The numbers of removed people are given out again.
+- `walk`: Sends people to a point or along a list of points, past each other. `loop` goes on from the last point to the first.
+- `play`: Plays a clip until the next `walk`; without a clip the crowd chooses between `idle` and `walk` again.
+- `place`: Puts people somewhere at once.
+- `near`: Numbers of the people around a point, nearest first.
+- `avoid`: People keep this many metres away from an object, a player or a car; 0 ends it.
+
+### `CrowdOptions` (type)
+
+```luau
+type CrowdOptions = { clips: { string }?, idle: string?, walk: string?, walk_speed: number?, radius: number?, terrain: Terrain?, front: number?, distance: number?, thin_from: number?, shadow_distance: number?, cell: number?, }
+```
+
+- `clips`: `{ string }?` - Clips to keep ready. Default: all clips of the model.
+- `idle`: `string?` - Clip of those who stand. Default: the first one.
+- `walk`: `string?` - Clip of those who walk. Default: the `idle` one.
+- `walk_speed`: `number?` - Metres per second at which the feet of the `walk` clip do not slide; also how fast people go by default. Default 1.4.
+- `radius`: `number?` - Room a person takes, in metres. Default 0.35.
+- `terrain`: `Terrain?` - The ground to stand on. Without it people keep the height of their way.
+- `front`: `number?` - Turn in radians for a model whose front is not +Z.
+- `distance`: `number?` - Metres at which the last people vanish. Default 500.
+- `thin_from`: `number?` - People thin out from this share of the distance on, 0..1 (1 = never).
+- `shadow_distance`: `number?` - Metres up to which people cast shadows. Default 60.
+- `cell`: `number?` - Size of the squares people are culled in, in metres, 4..64. Default 16.
+
+### `CrowdPerson` (type)
+
+```luau
+type CrowdPerson = { position: vector, velocity: vector, rotation: number, scale: number, color: Color, walking: boolean, clip: string, }
+```
+
+One person, as `crowd:get` tells it.
+
+- `position`: `vector`
+- `velocity`: `vector`
+- `rotation`: `number` - Turn around the vertical axis in radians.
+- `scale`: `number`
+- `color`: `Color`
+- `walking`: `boolean`
+- `clip`: `string`
 
 ### `InstanceOptions` (type)
 

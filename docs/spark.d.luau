@@ -3838,6 +3838,77 @@ declare foliage: {
     create: (what: PlantKind | Mesh | Model | Object | string, opts: FoliageOptions) -> Instances,
 }
 
+export type CrowdOptions = {
+    -- Clips to keep ready. Default: all clips of the model.
+    clips: { string }?,
+    -- Clip of those who stand. Default: the first one.
+    idle: string?,
+    -- Clip of those who walk. Default: the `idle` one.
+    walk: string?,
+    -- Metres per second at which the feet of the `walk` clip do not slide; also how fast people go by default. Default 1.4.
+    walk_speed: number?,
+    -- Room a person takes, in metres. Default 0.35.
+    radius: number?,
+    -- The ground to stand on. Without it people keep the height of their way.
+    terrain: Terrain?,
+    -- Turn in radians for a model whose front is not +Z.
+    front: number?,
+    -- Metres at which the last people vanish. Default 500.
+    distance: number?,
+    -- People thin out from this share of the distance on, 0..1 (1 = never).
+    thin_from: number?,
+    -- Metres up to which people cast shadows. Default 60.
+    shadow_distance: number?,
+    -- Size of the squares people are culled in, in metres, 4..64. Default 16.
+    cell: number?,
+}
+
+-- One person, as `crowd:get` tells it.
+export type CrowdPerson = {
+    position: vector,
+    velocity: vector,
+    -- Turn around the vertical axis in radians.
+    rotation: number,
+    scale: number,
+    color: Color,
+    walking: boolean,
+    clip: string,
+}
+
+-- Thousands of people of one model. A person is a number, not an object. Where a call takes `who`, that is a number, a
+-- list of numbers, or nil for everybody.
+declare extern type Crowd with
+    -- People there are now. Read-only.
+    count: number
+    -- The object that carries the crowd: hide or move it. Read-only.
+    object: Object
+    -- Names of the clips. Read-only.
+    clips: { string }
+    -- Adds a person at a point and returns its number, or people at a list of points and returns the list of numbers.
+    -- The numbers of removed people are given out again.
+    function add(self, at: vector | { vector }, opts: { rotation: number?, scale: number?, color: ColorLike? }?): any
+    function remove(self, who: (number | { number })?): ()
+    function clear(self): ()
+    -- Sends people to a point or along a list of points, past each other. `loop` goes on from the last point to the first.
+    function walk(self, who: (number | { number })?, way: vector | { vector }, opts: { speed: number?, loop: boolean? }?): ()
+    function stop(self, who: (number | { number })?): ()
+    -- Plays a clip until the next `walk`; without a clip the crowd chooses between `idle` and `walk` again.
+    function play(self, who: (number | { number })?, clip: string?, opts: { fade: number?, speed: number?, loop: boolean? }?): ()
+    -- Puts people somewhere at once.
+    function place(self, who: (number | { number })?, at: vector, rotation: number?): ()
+    function get(self, who: number): CrowdPerson
+    -- Numbers of the people around a point, nearest first.
+    function near(self, at: vector, radius: number): { number }
+    -- People keep this many metres away from an object, a player or a car; 0 ends it.
+    function avoid(self, object: Object, radius: number): ()
+    function destroy(self): ()
+end
+
+-- Crowds of one animated model: the graphics card bends every person, so thousands cost little.
+declare crowd: {
+    create: (model: Model | string, opts: CrowdOptions?) -> Crowd,
+}
+
 -- ===================================================================== sound
 
 declare sound: {

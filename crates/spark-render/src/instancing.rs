@@ -7,7 +7,7 @@
 use std::collections::HashMap;
 use std::hash::{Hash, Hasher};
 
-use spark_core::instances::{Cell, InstanceSet, PackedInstance};
+use spark_core::instances::{Cell, InstanceSet, PackedInstance, Skin};
 use spark_core::{Aabb, Mat4, ObjectId, Vec3};
 
 use crate::culling::outside_frustum;
@@ -23,14 +23,20 @@ const MAX_COPIES: u64 = 1 << LEVEL_SHIFT;
 const RECORD: u64 = size_of::<PackedInstance>() as u64;
 /// Copies the buffer starts with.
 const START: u32 = 2048;
-/// Frames a cell keeps its place after it was last needed.
+/// Frames a cell keeps its place after it was last needed, and one of a crowd, which is another list the next frame.
 const KEEP: u64 = 240;
+const KEEP_MOVING: u64 = 8;
+/// Marks the numbers of lists that belong to a crowd's model.
+const SHARED: u64 = 1 << 63;
+/// Marks the slot in the header of a crowd.
+const BENDS: u32 = 1 << 31;
 
 struct Resident {
     first: u32,
     count: u32,
     used: u64,
     uploaded: bool,
+    moving: bool,
 }
 
 /// The buffer with the copies and who holds which part of it.
@@ -106,7 +112,7 @@ impl InstanceStore {
     fn evict(&mut self, before: u64) {
         let free = &mut self.free;
         for map in [&mut self.headers as &mut dyn Evict, &mut self.cells] {
-            map.evict(before, free);
+            map.evict(before, self.tick, free);
         }
     }
 
@@ -123,8 +129,7 @@ impl InstanceStore {
             // Too small: drop everything that is not needed now, then grow. A grown buffer starts empty.
             self.evict(self.tick);
             if !self.place(sets) {
-                let needed: u64 =
-                    sets.iter().map(|s| MAX_LEVELS as u64 + s.cells.iter().map(|c| c.cell.items.len() as u64).sum::<u64>()).sum();
+                let needed: u64 = sets.iter().map(|s| MAX_LEVELS as u64 + s.lists().map(|(_, l, _)| l.len() as u64).sum::<u64>()).sum();
                 let wanted = (needed + needed / 2).next_power_of_two().clamp(u64::from(self.capacity), u64::from(self.max)) as u32;
                 if wanted > self.capacity {
                     self.capacity = wanted;
@@ -147,21 +152,23 @@ impl InstanceStore {
         for set in sets {
             let Some(header) = self.headers.get(&set.id).map(|h| h.first) else { continue };
             let mut levels = [PackedInstance::default(); MAX_LEVELS];
+            let first = |list: &(u64, _)| self.cells.get(&(list.0 | SHARED)).map(|r| r.first);
+            let bends = set.skin.and_then(|s| Some((first(&s.influences)?, first(&s.poses)?)));
             for (i, level) in set.levels.iter().enumerate() {
                 levels[i] = PackedInstance {
                     position: [level.near, level.far, set.band],
-                    scale: 0.0,
-                    rotation: [slot(level.candidate), set.fade.0.to_bits()],
+                    scale: bends.map_or(0.0, |b| b.1 as f32),
+                    rotation: [slot(level.candidate) | if set.skin.is_some() { BENDS } else { 0 }, set.fade.0.to_bits()],
                     tint: set.fade.1.to_bits(),
-                    header: 0,
+                    header: bends.map_or(0, |b| b.0 + 1),
                 };
             }
             queue.write_buffer(&self.buffer, u64::from(header) * RECORD, bytemuck::cast_slice(&levels));
             bytes += RECORD * MAX_LEVELS as u64;
-            for c in &set.cells {
-                let Some(r) = self.cells.get_mut(&c.cell.uid).filter(|r| !r.uploaded) else { continue };
+            for (uid, list, copies) in set.lists() {
+                let Some(r) = self.cells.get_mut(&uid).filter(|r| !r.uploaded) else { continue };
                 records.clear();
-                records.extend(c.cell.items.iter().map(|i| PackedInstance { header, ..*i }));
+                records.extend(list.iter().map(|i| if copies { PackedInstance { header, ..*i } } else { *i }));
                 queue.write_buffer(&self.buffer, u64::from(r.first) * RECORD, bytemuck::cast_slice(&records));
                 bytes += records.len() as u64 * RECORD;
                 r.uploaded = true;
@@ -178,19 +185,21 @@ impl InstanceStore {
                 Some(h) => h.used = self.tick,
                 None => match take(&mut self.free, MAX_LEVELS as u32) {
                     Some(first) => {
-                        self.headers.insert(set.id, Resident { first, count: MAX_LEVELS as u32, used: self.tick, uploaded: true });
+                        self.headers
+                            .insert(set.id, Resident { first, count: MAX_LEVELS as u32, used: self.tick, uploaded: true, moving: false });
                     }
                     None => all = false,
                 },
             }
-            for c in &set.cells {
-                let count = c.cell.items.len() as u32;
-                if let Some(r) = self.cells.get_mut(&c.cell.uid) {
+            for (uid, list, copies) in set.lists() {
+                let count = list.len() as u32;
+                if let Some(r) = self.cells.get_mut(&uid) {
                     r.used = self.tick;
                 } else {
                     match take(&mut self.free, count) {
                         Some(first) => {
-                            self.cells.insert(c.cell.uid, Resident { first, count, used: self.tick, uploaded: false });
+                            let moving = copies && set.skin.is_some();
+                            self.cells.insert(uid, Resident { first, count, used: self.tick, uploaded: false, moving });
                         }
                         None => all = false,
                     }
@@ -207,13 +216,13 @@ impl InstanceStore {
 }
 
 trait Evict {
-    fn evict(&mut self, before: u64, free: &mut Vec<(u32, u32)>);
+    fn evict(&mut self, before: u64, tick: u64, free: &mut Vec<(u32, u32)>);
 }
 
 impl<K: Eq + Hash> Evict for HashMap<K, Resident> {
-    fn evict(&mut self, before: u64, free: &mut Vec<(u32, u32)>) {
+    fn evict(&mut self, before: u64, tick: u64, free: &mut Vec<(u32, u32)>) {
         self.retain(|_, r| {
-            let keep = r.used >= before;
+            let keep = r.used >= if r.moving { before.max(tick.saturating_sub(KEEP_MOVING)) } else { before };
             if !keep {
                 give(free, r.first, r.count);
             }
@@ -255,6 +264,16 @@ pub(crate) struct SetDraw<'w> {
     pub(crate) fade: (f32, f32),
     pub(crate) layers: u32,
     pub(crate) cells: Vec<CellDraw<'w>>,
+    pub(crate) skin: Option<&'w Skin>,
+}
+
+impl SetDraw<'_> {
+    /// What the set needs in the buffer: a number, the records, and whether they are copies.
+    fn lists(&self) -> impl Iterator<Item = (u64, &[PackedInstance], bool)> {
+        // The numbers of crowds and of cells are counted apart.
+        let skin = self.skin.into_iter().flat_map(|s| [&s.influences, &s.poses]).map(|(uid, list)| (uid | SHARED, list.as_slice(), false));
+        skin.chain(self.cells.iter().map(|c| (c.cell.uid, c.cell.items.as_slice(), true)))
+    }
 }
 
 /// What decides which cells of a set are drawn.
@@ -279,7 +298,7 @@ pub(crate) fn visible_cells<'w>(
 ) -> Vec<CellDraw<'w>> {
     let options = set.options();
     // Whatever way a copy is turned, its mesh stays within this distance of its origin.
-    let reach = view.mesh.min.abs().max(view.mesh.max.abs()).length();
+    let reach = set.skin().map_or(view.mesh.min.abs().max(view.mesh.max.abs()).length(), |s| s.reach);
     let mut cells = Vec::new();
     for cell in set.cells().filter(|c| !c.items.is_empty()) {
         let pad = Vec3::splat(reach * cell.max_scale);

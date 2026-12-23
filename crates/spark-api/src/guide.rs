@@ -423,6 +423,7 @@ pub const PAGES: &[Page] = &[
                 "Instances and foliage",
                 "Thousands of copies in a few draw calls: placed by hand, or grass and forests grown by a rule.",
             ),
+            section("Crowds", "Thousands of animated people that walk past each other, bent by the graphics card."),
         ],
         items: &[
             "table:terrain",
@@ -439,6 +440,10 @@ pub const PAGES: &[Page] = &[
             "table:instances",
             "table:foliage",
             "class:Instances",
+            "table:crowd",
+            "class:Crowd",
+            "type:CrowdOptions",
+            "type:CrowdPerson",
             "type:InstanceOptions",
             "type:InstanceItem",
             "type:FoliageRule",

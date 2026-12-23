@@ -952,6 +952,7 @@ impl Renderer {
                 fade: (options.distance * options.thin_from.clamp(0.0, 0.92), options.distance),
                 layers: m.layers,
                 cells,
+                skin: set.and_then(|s| s.skin()),
             };
             for cell in draw.cells.iter().filter(|c| c.lamps) {
                 let look = (made[0].masked_shadow, made[0].texture.map(|t| self.texture_uids[t]), m.alpha_cutoff.to_bits());

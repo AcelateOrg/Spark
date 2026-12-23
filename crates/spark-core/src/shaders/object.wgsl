@@ -29,7 +29,9 @@ struct Object {
 var<private> object: Object;
 // Copies of one object (crates/spark-core/src/instances.rs). Copies of a cell lie side by side; `header` leads to one
 // record per level of detail: position = (near, far, band), rotation = (object slot, where thinning begins), tint = where it
-// ends. An instance_index with the top bit set addresses this list directly: bits 29-30 = level, the rest = place.
+// ends. A crowd (crates/spark-core/src/crowd.rs) has the top bit of the slot set, `scale` = where its poses begin and
+// `header` = where the bones of the vertices begin + 1; its copies keep a turn around Y and two poses in `rotation`.
+// An instance_index with the top bit set addresses this list directly: bits 29-30 = level, the rest = place.
 struct SparkInstance {
     position: vec3<f32>,
     scale: f32,
@@ -41,6 +43,8 @@ struct SparkInstance {
 var<private> spark_tint: vec3<f32> = vec3<f32>(1.0);
 
 const SPARK_SLOT: u32 = 0xffffffu;
+// The two poses of a copy and the way between them, first pose, bones of the vertices + 1 (0 = nothing bends).
+var<private> spark_pose: vec3<u32> = vec3<u32>(0u);
 
 // Loads `object` for a drawn instance. The result is the object slot with the cross-fade of its level of detail in the
 // top byte: 0 = none, else the share 0..127, plus 128 when it fades out. `eye` is only used with `by_distance`.
@@ -52,7 +56,7 @@ fn spark_load_object(index: u32, eye: vec3<f32>, by_distance: bool) -> u32 {
     }
     let i = spark_instances[index & 0x1fffffffu];
     let h = spark_instances[i.header + ((index >> 29u) & 3u)];
-    var word = h.rotation.x;
+    var word = h.rotation.x & 0x7fffffffu;
     object = spark_objects[word];
     let c = unpack4x8unorm(i.tint);
     spark_tint = c.rgb * c.rgb;
@@ -73,7 +77,11 @@ fn spark_load_object(index: u32, eye: vec3<f32>, by_distance: bool) -> u32 {
             word = word | u32(1.0 + 126.0 * (d - near) / (near * band)) << 24u;
         }
     }
-    let q = vec4<f32>(unpack2x16snorm(i.rotation.x), unpack2x16snorm(i.rotation.y));
+    var q = vec4<f32>(unpack2x16snorm(i.rotation.x), unpack2x16snorm(i.rotation.y));
+    if ((h.rotation.x & 0x80000000u) != 0u) {
+        q = vec4<f32>(0.0, q.x, 0.0, q.y);
+        spark_pose = vec3<u32>(i.rotation.y, u32(h.scale), h.header);
+    }
     let q2 = q.xyz * 2.0;
     let r = mat3x3<f32>(
         vec3<f32>(1.0 - q.y * q2.y - q.z * q2.z, q.x * q2.y + q.w * q2.z, q.x * q2.z - q.w * q2.y),
@@ -87,6 +95,51 @@ fn spark_load_object(index: u32, eye: vec3<f32>, by_distance: bool) -> u32 {
     );
     object.normal_matrix = mat4x4<f32>(vec4<f32>(turned[0], n[0].w), vec4<f32>(turned[1], n[1].w), vec4<f32>(turned[2], n[2].w), n[3]);
     return word;
+}
+
+struct SparkBent {
+    position: vec3<f32>,
+    normal: vec3<f32>,
+    tangent: vec3<f32>,
+};
+
+fn spark_rotate(q: vec4<f32>, v: vec3<f32>) -> vec3<f32> {
+    let t = 2.0 * cross(q.xyz, v);
+    return v + q.w * t + cross(q.xyz, t);
+}
+
+// A vertex of a crowd in the pose of its copy. Call after `spark_load_object`.
+fn spark_bend(position: vec3<f32>, normal: vec3<f32>, tangent: vec3<f32>, vertex: u32) -> SparkBent {
+    var out = SparkBent(position, normal, tangent);
+    if (spark_pose.z == 0u) {
+        return out;
+    }
+    let pair = spark_instances[spark_pose.z - 1u + vertex / 2u];
+    let two = select(pair.rotation, vec2<u32>(pair.tint, pair.header), (vertex & 1u) == 1u);
+    let bones = spark_instances[spark_pose.y].header;
+    let first = spark_pose.y + 1u + (spark_pose.x & 0xfffu) * bones;
+    let second = spark_pose.y + 1u + ((spark_pose.x >> 12u) & 0xfffu) * bones;
+    let k = f32(spark_pose.x >> 24u) / 255.0;
+    var total = 0.0;
+    out = SparkBent(vec3<f32>(0.0), vec3<f32>(0.0), vec3<f32>(0.0));
+    for (var i = 0u; i < 4u; i++) {
+        let weight = f32((two.y >> (i * 8u)) & 0xffu);
+        if (weight == 0.0) {
+            continue;
+        }
+        let bone = (two.x >> (i * 8u)) & 0xffu;
+        let a = spark_instances[first + bone];
+        let b = spark_instances[second + bone];
+        let qa = vec4<f32>(unpack2x16snorm(a.rotation.x), unpack2x16snorm(a.rotation.y));
+        let qb = vec4<f32>(unpack2x16snorm(b.rotation.x), unpack2x16snorm(b.rotation.y));
+        let q = normalize(mix(qa, select(-qb, qb, dot(qa, qb) >= 0.0), k));
+        out.position += weight * (spark_rotate(q, position * mix(a.scale, b.scale, k)) + mix(a.position, b.position, k));
+        out.normal += weight * spark_rotate(q, normal);
+        out.tangent += weight * spark_rotate(q, tangent);
+        total += weight;
+    }
+    out.position /= max(total, 1.0);
+    return out;
 }
 
 // Where the wind pushes a point: plants bend from their root, a wave of gusts running over the field.

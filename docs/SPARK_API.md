@@ -270,6 +270,12 @@ Thousands of copies in a few draw calls: placed by hand, or grass and forests gr
 
 [Read Terrain](api/terrain.md#instances-and-foliage).
 
+## Crowds
+
+Thousands of animated people that walk past each other, bent by the graphics card.
+
+[Read Terrain](api/terrain.md#crowds).
+
 ## Vehicles
 
 `vehicle.attach` puts a raycast-wheel car on a dynamic body and reads its wheel state.

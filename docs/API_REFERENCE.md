@@ -304,6 +304,10 @@ Generated from `docs/spark.d.luau` for Spark 1.0.2; edit it and run `SPARK_BLESS
 - `instances` (table) - Copies placed by hand: fences, stones, lamps, crowds of props.
 - `foliage` (table) - Plants that grow by a rule around the camera, in any number, always the same in the same place.
 - `Instances` (class) - Many copies of one object in a few draw calls. They are not objects: no scripts, no names, no single handles.
+- `crowd` (table) - Crowds of one animated model: the graphics card bends every person, so thousands cost little.
+- `Crowd` (class) - Thousands of people of one model. A person is a number, not an object. Where a call takes `who`, that is a number, a
+- `CrowdOptions` (type)
+- `CrowdPerson` (type) - One person, as `crowd:get` tells it.
 - `InstanceOptions` (type)
 - `InstanceItem` (type) - One copy for `instances:add`.
 - `FoliageRule` (type)

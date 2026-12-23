@@ -29,6 +29,7 @@ mod compute;
 mod console;
 mod convert;
 mod crashes;
+mod crowd;
 mod data;
 mod debug_api;
 #[cfg_attr(target_arch = "wasm32", path = "debugger_web.rs")]
