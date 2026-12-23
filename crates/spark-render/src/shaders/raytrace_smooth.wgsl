@@ -147,9 +147,8 @@ fn fs_average(@builtin(position) clip: vec4<f32>) -> @location(0) vec4<f32> {
     var mean = vec4<f32>(0.0);
     var square = vec4<f32>(0.0);
     var count = 0.0;
-    let around = 2;
-    for (var y = -around; y <= around; y = y + 1) {
-        for (var x = -around; x <= around; x = x + 1) {
+    for (var y = -2; y <= 2; y = y + 2) {
+        for (var x = -2; x <= 2; x = x + 2) {
             let q = clamp(p + vec2<i32>(x, y), vec2<i32>(0), last);
             if (abs(textureLoad(guide, q, 0).x - here.x) > 0.05 * here.x + 0.05) {
                 continue;
@@ -182,8 +181,8 @@ fn fs_average(@builtin(position) clip: vec4<f32>) -> @location(0) vec4<f32> {
         return now;
     }
     old = old / total;
-    // Few rays rarely hit something small: with 25 of them a thirtieth more than the spread is still plausible.
-    let slack = spread * 1.5 + 0.03 * mean + 0.02;
+    // Few rays rarely hit something small: a little more than their spread is still plausible.
+    let slack = spread * 1.75 + 0.03 * mean + 0.02;
     old = clamp(old, mean - slack, mean + slack);
     var most = job.info.x;
     if (job.info.y > 0.5) {

@@ -187,14 +187,15 @@ impl Smooth {
         }
     }
 
-    /// Smooths every picture of `targets` into the layers the surfaces read. `fresh` = lamps that are new in their place.
+    /// Smooths every picture of `targets` into the layers the surfaces read. `lamps` = the traced ones (0 = free place) and
+    /// which of them are new in their place.
     pub(super) fn run(
         &self,
         (device, queue): (&wgpu::Device, &wgpu::Queue),
         encoder: &mut wgpu::CommandEncoder,
         targets: &mut Targets,
         view: &ViewUniform,
-        fresh: &[bool; LAMPS],
+        (lamps, fresh): &([u32; LAMPS], [bool; LAMPS]),
     ) {
         queue.write_buffer(&self.view, 0, bytemuck::bytes_of(view));
         let mut jobs = vec![0u8; JOBS * STRIDE];
@@ -250,6 +251,10 @@ impl Smooth {
         fill(encoder, label, &self.keep, &[(&group(&self.nothing, age, guide, &self.nothing), &[0])], &[&t.layers[0]]);
         for (at, signal) in t.signals.iter().enumerate() {
             let Some(signal) = signal else { continue };
+            // Nobody reads the second picture of lamps while the first has room for all.
+            if at == SHADOWS + 1 && lamps[3..].iter().all(|&lamp| lamp == 0) {
+                continue;
+            }
             let offset = |step: usize| [((at * 5 + step) * STRIDE) as u32];
             let average = group(guide, age, &signal.raw, &signal.past[then]);
             fill(encoder, label, &self.average, &[(&average, &offset(0))], &[&signal.past[now]]);

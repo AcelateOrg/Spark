@@ -586,6 +586,6 @@ impl Renderer {
             size: [targets.size.0 as f32, targets.size.1 as f32, targets.scale as f32, f32::from(u8::from(self.plain_ortho))],
             planes: [tracer.planes.0, tracer.planes.1, f32::from(u8::from(targets.has_past())), 0.0],
         };
-        tracer.smooth.run((&self.device, &self.queue), encoder, targets, &view, &tracer.lamps.1);
+        tracer.smooth.run((&self.device, &self.queue), encoder, targets, &view, &tracer.lamps);
     }
 }
