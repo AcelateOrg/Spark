@@ -2795,6 +2795,59 @@ declare extern type Cloth with
     function detach(self): ()
 end
 
+-- Options of `cloth.wear`.
+export type GarmentOptions = {
+    -- Metres a completely loose point may leave its animated place by. Default 0.4.
+    loose: number?,
+    -- How loose each point is, 0..1. `place` is in the box of the part, 0..1 on each axis, y = 1 at the top.
+    -- Default: the red of painted vertex colours, else 0 at the top of the part to 1 at its lowest edge.
+    mask: ((place: vector, color: Color) -> number)?,
+    -- Metres a point may go against its normal, into the body. Default: as far as `loose`.
+    inward: number?,
+    -- 0 = silk, 1 = leather. Default 0.3.
+    stiffness: number?,
+    -- Share of the speed lost per second, 0..1. Default 0.6.
+    damping: number?,
+    -- World-space wind velocity in m/s. Default none.
+    wind: vector?,
+    -- Strength of the gusts added to the wind. Default 0.
+    gust: number?,
+    -- Multiplier of scene gravity. Default 1.
+    gravity_scale: number?,
+    -- How much of the character's own movement the cloth feels, 0..1. Default 1.
+    inertia: number?,
+    -- Metres kept from the body. Default 0.01.
+    thickness: number?,
+    -- How much the body holds cloth that slides on it, 0..1. Default 0.3.
+    friction: number?,
+    -- Fit capsules to the bones and keep out of them. Default true.
+    body: boolean?,
+    -- More spheres to keep out of: objects (radius from their mesh bounds) or { center, radius }.
+    colliders: { (Object | { center: vector, radius: number }) }?,
+    -- Metres from the camera beyond which the part only follows the skeleton. Default 40.
+    distance: number?,
+}
+
+-- Clothes on a character, from `cloth.wear`.
+declare extern type Garment with
+    wind: vector
+    gust: number
+    loose: number
+    stiffness: number
+    damping: number
+    inertia: number
+    gravity_scale: number
+    distance: number
+    -- False while it is hidden or far from the camera. Read-only.
+    awake: boolean
+    -- World positions of its points, a copy. Read-only.
+    points: { vector }
+    -- Back to the animated pose.
+    function reset(self): ()
+    -- The part follows the skeleton alone again. False when it was off already.
+    function take_off(self): boolean
+end
+
 -- One material layer of a terrain.
 export type TerrainLayer = {
     -- Base colour texture: a Texture or an image path. Required.
@@ -3812,6 +3865,8 @@ declare vehicle: {
 declare cloth: {
     -- Replaces `obj`'s mesh with a simulated cloth and returns its handle. Unknown keys are errors.
     attach: (obj: Object, spec: ClothSpec) -> Cloth,
+    -- A part of a skinned character becomes clothes with weight. The same part again replaces its garment.
+    wear: (part: Object, options: GarmentOptions?) -> Garment,
     -- The handle of the cloth an object already has: authored as [node.cloth] or attached earlier. Errors if it has none.
     of: (obj: Object) -> Cloth,
 }

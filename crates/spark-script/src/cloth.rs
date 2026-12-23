@@ -6,6 +6,7 @@
 
 use mlua::{Lua, MetaMethod, Table, UserData, UserDataFields, UserDataMethods, Value};
 use spark_core::cloth::{Cloth, ClothCollider, DEFAULT_COLLIDER_RADIUS, MAX_GRID, MIN_GRID};
+use spark_core::garment::{Garment, GarmentOptions};
 use spark_core::{ObjectId, Vec3, World};
 
 use crate::convert::*;
@@ -192,6 +193,22 @@ fn of(lua: &Lua, obj: Value) -> LuaResult<LuaCloth> {
     })
 }
 
+fn resolve(w: &World, colliders: &[ColliderSpec], what: &str) -> LuaResult<Vec<ClothCollider>> {
+    let one = |(i, collider): (usize, &ColliderSpec)| {
+        let at = format!("{what}.colliders[{}]", i + 1);
+        Ok(match *collider {
+            ColliderSpec::Object(object) => {
+                if !w.scene.contains(object) {
+                    return Err(rt(format!("{at}: the object was destroyed")));
+                }
+                ClothCollider::Object { object, radius: object_radius(w, object, &at)? }
+            }
+            ColliderSpec::Sphere(center, radius) => ClothCollider::Sphere { center, radius },
+        })
+    };
+    colliders.iter().enumerate().map(one).collect()
+}
+
 fn attach(lua: &Lua, (obj, opts): (Value, Table)) -> LuaResult<LuaCloth> {
     let id = object(&obj, "cloth.attach")?;
     let spec = parse(&opts, "cloth.attach")?;
@@ -199,19 +216,7 @@ fn attach(lua: &Lua, (obj, opts): (Value, Table)) -> LuaResult<LuaCloth> {
         if !w.scene.contains(id) {
             return Err(dead());
         }
-        let mut colliders = Vec::with_capacity(spec.colliders.len());
-        for (i, collider) in spec.colliders.iter().enumerate() {
-            let at = format!("cloth.attach.colliders[{}]", i + 1);
-            colliders.push(match *collider {
-                ColliderSpec::Object(object) => {
-                    if !w.scene.contains(object) {
-                        return Err(rt(format!("{at}: the object was destroyed")));
-                    }
-                    ClothCollider::Object { object, radius: object_radius(w, object, &at)? }
-                }
-                ColliderSpec::Sphere(center, radius) => ClothCollider::Sphere { center, radius },
-            });
-        }
+        let colliders = resolve(w, &spec.colliders, "cloth.attach")?;
         let mut cloth = Cloth::new(spec.width, spec.height, spec.columns, spec.rows);
         cloth.stiffness = spec.stiffness;
         cloth.damping = spec.damping;
@@ -346,10 +351,144 @@ impl UserData for LuaCloth {
     }
 }
 
+/// Every key `cloth.wear` accepts.
+const WEAR_KEYS: &[&str] = &[
+    "loose",
+    "mask",
+    "inward",
+    "stiffness",
+    "damping",
+    "wind",
+    "gust",
+    "gravity_scale",
+    "inertia",
+    "thickness",
+    "friction",
+    "body",
+    "colliders",
+    "distance",
+];
+
+/// `cloth.wear(part, { ... })`: a part of a character becomes clothes with weight.
+fn wear(lua: &Lua, (obj, opts): (Value, Option<Table>)) -> LuaResult<LuaGarment> {
+    const WHAT: &str = "cloth.wear";
+    let id = object(&obj, WHAT)?;
+    let mut o = GarmentOptions::default();
+    let mut mask = Value::Nil;
+    let mut balls = Vec::new();
+    if let Some(t) = opts {
+        for pair in t.pairs::<String, Value>() {
+            let (key, value) = pair?;
+            let at = format!("{WHAT}.{key}");
+            let number = || to_num(&value, &at);
+            let share = || in_range(to_num(&value, &at)?, 0.0, 1.0, &at, "");
+            match key.as_str() {
+                "loose" => o.loose = positive(number()?, &at)?,
+                "mask" => mask = value,
+                "inward" => o.inward = Some(non_negative(number()?, &at)?),
+                "stiffness" => o.stiffness = share()?,
+                "damping" => o.damping = share()?,
+                "wind" => o.wind = to_vec3(&value, &at)?,
+                "gust" => o.gust = non_negative(number()?, &at)?,
+                "gravity_scale" => o.gravity_scale = number()?,
+                "inertia" => o.inertia = share()?,
+                "thickness" => o.thickness = non_negative(number()?, &at)?,
+                "friction" => o.friction = share()?,
+                "body" => o.body = to_bool(&value, &at)?,
+                "colliders" => balls = colliders(&value, &at)?,
+                "distance" => o.distance = positive(number()?, &at)?,
+                _ => {
+                    return Err(rt(format!(
+                        "{WHAT}: unknown key '{key}'{} (allowed: {})",
+                        names::suggestion(&key, WEAR_KEYS.iter().copied()),
+                        WEAR_KEYS.join(", ")
+                    )));
+                }
+            }
+        }
+    }
+    let fitting = with(lua, |w| {
+        if !w.scene.contains(id) {
+            return Err(dead());
+        }
+        o.colliders = resolve(w, &balls, WHAT)?;
+        spark_core::garment::fit(w, id).map_err(|e| rt(format!("{WHAT}: {e}")))
+    })?;
+    let loose = match mask {
+        Value::Nil => fitting.looseness(),
+        Value::Function(f) => {
+            let mut out = Vec::with_capacity(fitting.places().len());
+            for p in fitting.places() {
+                let [r, g, b, a] = p.color;
+                let color = crate::types::LuaColor(spark_core::Color::rgba(r, g, b, a));
+                let v = crate::debugger::call::<Value>(lua, &f, (vv(p.at), color))?;
+                out.push(to_num(&v, "cloth.wear.mask: the result")?);
+            }
+            out
+        }
+        other => return Err(rt(format!("{WHAT}.mask: expected a function (place, color) -> 0..1, got {}", other.type_name()))),
+    };
+    with(lua, |w| {
+        if !w.scene.contains(id) {
+            return Err(dead());
+        }
+        spark_core::garment::wear(w, fitting, loose, o).map(LuaGarment).map_err(|e| rt(format!("{WHAT}: {e}")))
+    })
+}
+
+/// Handle of a garment.
+pub(crate) struct LuaGarment(ObjectId);
+
+impl LuaGarment {
+    fn with<R>(&self, lua: &Lua, f: impl FnOnce(&mut Garment) -> R) -> LuaResult<R> {
+        with(lua, |w| w.garments.get_mut(self.0).map(f).ok_or_else(|| rt("the garment was taken off or its character is gone")))
+    }
+}
+
+impl UserData for LuaGarment {
+    fn add_fields<F: UserDataFields<Self>>(f: &mut F) {
+        f.add_field_method_get("wind", |lua, this| this.with(lua, |g| vv(g.options.wind)));
+        f.add_field_method_set("wind", |lua, this, v: Value| {
+            let wind = to_vec3(&v, "garment.wind")?;
+            this.with(lua, |g| g.options.wind = wind)
+        });
+        // Plain numbers: name, lowest and highest value, where it is.
+        type Number = (&'static str, f32, f32, fn(&mut GarmentOptions) -> &mut f32);
+        const NUMBERS: [Number; 7] = [
+            ("gust", 0.0, f32::MAX, |o| &mut o.gust),
+            ("loose", 0.0, f32::MAX, |o| &mut o.loose),
+            ("stiffness", 0.0, 1.0, |o| &mut o.stiffness),
+            ("damping", 0.0, 1.0, |o| &mut o.damping),
+            ("inertia", 0.0, 1.0, |o| &mut o.inertia),
+            ("gravity_scale", f32::MIN, f32::MAX, |o| &mut o.gravity_scale),
+            ("distance", 0.0, f32::MAX, |o| &mut o.distance),
+        ];
+        for (name, low, high, field) in NUMBERS {
+            f.add_field_method_get(name, move |lua, this| this.with(lua, |g| *field(&mut g.options)));
+            f.add_field_method_set(name, move |lua, this, Num(v): Num| this.with(lua, |g| *field(&mut g.options) = v.clamp(low, high)));
+        }
+        f.add_field_method_get("awake", |lua, this| this.with(lua, |g| g.is_awake()));
+        f.add_field_method_get("points", |lua, this| {
+            let points = this.with(lua, |g| g.points().to_vec())?;
+            lua.create_sequence_from(points.into_iter().map(vv))
+        });
+    }
+
+    fn add_methods<M: UserDataMethods<Self>>(m: &mut M) {
+        m.add_meta_method(MetaMethod::Eq, |_, this, other: mlua::UserDataRef<LuaGarment>| Ok(this.0 == other.0));
+        m.add_method("reset", |lua, this, ()| this.with(lua, Garment::reset));
+        m.add_method("take_off", |lua, this, ()| with(lua, |w| Ok(spark_core::garment::take_off(w, this.0))));
+        m.add_meta_method(MetaMethod::ToString, |lua, this, ()| {
+            with(lua, |w| Ok(w.garments.get(this.0).map_or("Garment(gone)".into(), |g| format!("Garment({} points)", g.points().len()))))
+        });
+    }
+}
+
 /// Registers the `cloth` table.
 pub(crate) fn install(lua: &Lua, g: &Table) -> LuaResult<()> {
     let cloth = lua.create_table()?;
     cloth.set("attach", lua.create_function(attach)?)?;
+    cloth.set("wear", lua.create_function(wear)?)?;
     cloth.set("of", lua.create_function(of)?)?;
     g.set("cloth", cloth)?;
     Ok(())

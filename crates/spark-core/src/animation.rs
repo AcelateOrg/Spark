@@ -711,7 +711,7 @@ pub fn update(world: &mut World, dt: f32) {
 }
 
 /// Everything the world is seen from: the place and how much one metre covers at one metre (share of the picture).
-fn eyes(world: &World) -> Vec<(crate::Camera, f32)> {
+pub(crate) fn eyes(world: &World) -> Vec<(crate::Camera, f32)> {
     // A server has no picture: its shots hit the bones, wherever they are.
     if !world.render.animation_lod || world.serve.is_some() {
         return Vec::new();
@@ -1235,15 +1235,19 @@ struct Deformed {
 
 /// World matrices of an instance's nodes. Bones share their parents, so each matrix is computed once per pose instead
 /// of walking from every bone to the top of the scene.
-struct NodeMatrices<'a> {
+pub(crate) struct NodeMatrices<'a> {
     scene: &'a crate::scene::Scene,
     model: &'a ModelData,
     nodes: &'a [ObjectId],
     known: Vec<Option<Mat4>>,
 }
 
-impl NodeMatrices<'_> {
-    fn get(&mut self, node: usize) -> Mat4 {
+impl<'a> NodeMatrices<'a> {
+    pub(crate) fn new(scene: &'a crate::scene::Scene, model: &'a ModelData, nodes: &'a [ObjectId]) -> Self {
+        Self { scene, model, nodes, known: vec![None; nodes.len()] }
+    }
+
+    pub(crate) fn get(&mut self, node: usize) -> Mat4 {
         if node >= self.nodes.len() {
             return Mat4::IDENTITY;
         }
@@ -1271,6 +1275,19 @@ impl NodeMatrices<'_> {
     }
 }
 
+/// What the skeleton does to the vertices of a part in the current pose; `None` without a skin.
+pub(crate) fn skin_matrices(
+    scene: &crate::scene::Scene,
+    model: &ModelData,
+    part: &SkinnedPart,
+    matrices: &mut NodeMatrices<'_>,
+) -> Option<Vec<Mat4>> {
+    let skin = &model.skins[part.skin?];
+    let inv_node = scene.world_matrix(part.node_object).inverse();
+    let bind = |j: usize| skin.inverse_bind.get(j).copied().unwrap_or(Mat4::IDENTITY);
+    Some(skin.joints.iter().enumerate().map(|(j, &node)| inv_node * matrices.get(node) * bind(j)).collect())
+}
+
 fn deform(
     scene: &crate::scene::Scene,
     assets: &crate::assets::Assets,
@@ -1280,21 +1297,13 @@ fn deform(
 ) -> Option<Deformed> {
     let inst = animator.instances.get(&root)?;
     let model = assets.model(inst.model)?;
-    let mut matrices = NodeMatrices { scene, model, nodes: &inst.nodes, known: vec![None; inst.nodes.len()] };
+    let mut matrices = NodeMatrices::new(scene, model, &inst.nodes);
     let mut out = Deformed { cpu: Vec::new(), gpu: Vec::new() };
     for p in &inst.parts {
-        if !scene.contains(p.object) {
+        if !scene.contains(p.object) || animator.worn.contains(&p.object) {
             continue;
         }
-        let mut joints = p.skin.map(|skin| {
-            let skin = &model.skins[skin];
-            let inv_node = scene.world_matrix(p.node_object).inverse();
-            skin.joints
-                .iter()
-                .enumerate()
-                .map(|(j, &node)| inv_node * matrices.get(node) * skin.inverse_bind.get(j).copied().unwrap_or(Mat4::IDENTITY))
-                .collect::<Vec<_>>()
-        });
+        let mut joints = skin_matrices(scene, model, p, &mut matrices);
         let prim = &model.meshes[p.mesh_index][p.prim];
         let Some(base) = assets.mesh(prim.mesh) else { continue };
         if let Some(ready) = joints.take_if(|joints| gpu_skin_eligible(limits, prim, base, joints)) {
@@ -1340,7 +1349,7 @@ fn set_bounds(world: &mut World, object: ObjectId, bounds: crate::mesh::Aabb) {
     }
 }
 
-fn cpu_vertices(base: &MeshData, prim: &Primitive, morph_weights: &[f32], joints: Option<&[Mat4]>) -> Vec<Vertex> {
+pub(crate) fn cpu_vertices(base: &MeshData, prim: &Primitive, morph_weights: &[f32], joints: Option<&[Mat4]>) -> Vec<Vertex> {
     let mut vertices = base.vertices.clone();
     crate::tasks::for_each_chunk(&mut vertices, 2048, |first, chunk| {
         for (offset, v) in chunk.iter_mut().enumerate() {
@@ -1385,7 +1394,7 @@ fn cpu_vertex(i: usize, v: &mut Vertex, prim: &Primitive, morph_weights: &[f32],
     v.tangent = transformed.extend(tangent.w).to_array();
 }
 
-fn publish_cpu_pose(world: &mut World, object: ObjectId, mesh: MeshId, vertices: Vec<Vertex>) {
+pub(crate) fn publish_cpu_pose(world: &mut World, object: ObjectId, mesh: MeshId, vertices: Vec<Vertex>) {
     world.assets.update_mesh_vertices(mesh, vertices);
     let bounds = world.assets.mesh_bounds(mesh);
     set_bounds(world, object, bounds);

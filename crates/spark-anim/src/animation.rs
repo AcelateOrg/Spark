@@ -280,6 +280,8 @@ pub struct Animator {
     pub warned_events: bool,
     /// One job per posed object: two instances of one mesh keep their own pose, never a shared one.
     pub gpu_jobs: BTreeMap<ObjectId, GpuSkinJob>,
+    /// Parts that something else than the skeleton deforms (clothes): the skinning leaves them alone.
+    pub worn: std::collections::BTreeSet<ObjectId>,
 }
 
 /// A posed skin to deform on the renderer's device. The source mesh and influences stay in the model.
@@ -299,9 +301,11 @@ impl Animator {
     /// An individual part may also disappear before the rest of the instance.
     pub fn remove_object(&mut self, id: ObjectId) {
         self.gpu_jobs.remove(&id);
+        self.worn.remove(&id);
         if let Some(instance) = self.instances.remove(&id) {
             for part in instance.parts {
                 self.gpu_jobs.remove(&part.object);
+                self.worn.remove(&part.object);
                 self.spare.entry((instance.model, part.mesh_index, part.prim)).or_default().push(part.mesh);
             }
         }
@@ -312,6 +316,7 @@ impl Animator {
         self.events.clear();
         self.warned_events = false;
         self.gpu_jobs.clear();
+        self.worn.clear();
     }
 
     pub fn instance(&self, root: ObjectId) -> Option<&Instance> {

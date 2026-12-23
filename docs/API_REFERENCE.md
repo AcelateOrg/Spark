@@ -340,6 +340,8 @@ Generated from `docs/spark.d.luau` for Spark 1.0.2; edit it and run `SPARK_BLESS
 - `cloth` (table) - Deterministic Verlet cloth drawn as the object's mesh: flags, capes, curtains and banners.
 - `Cloth` (class) - A cloth returned by `cloth.attach`. `wind` and `gust` are writable; the particles and the grid belong to the solver.
 - `ClothSpec` (type) - Options of `cloth.attach`. Omitted keys use the defaults below.
+- `Garment` (class) - Clothes on a character, from `cloth.wear`.
+- `GarmentOptions` (type) - Options of `cloth.wear`.
 
 ## Soft bodies
 

@@ -151,6 +151,7 @@ fn shift(world: &mut World, by: Vec3) {
     world.reflection_probes.shift(by);
     world.post_zones.for_each(|z| z.position += by);
     world.fog_zones.for_each(|z| z.position += by);
+    world.garments.shift(by);
     world.views.for_each(|v| {
         if v.object.is_none() {
             v.camera.position += by;

@@ -4047,6 +4047,83 @@
       ]
     },
     {
+      "name": "GarmentOptions",
+      "def": "{ loose: number?, mask: ((place: vector, color: Color) -> number)?, inward: number?, stiffness: number?, damping: number?, wind: vector?, gust: number?, gravity_scale: number?, inertia: number?, thickness: number?, friction: number?, body: boolean?, colliders: { (Object | { center: vector, radius: number }) }?, distance: number?, }",
+      "doc": "Options of `cloth.wear`.",
+      "fields": [
+        {
+          "name": "loose",
+          "ty": "number?",
+          "doc": "Metres a completely loose point may leave its animated place by. Default 0.4."
+        },
+        {
+          "name": "mask",
+          "ty": "((place: vector, color: Color) -> number)?",
+          "doc": "How loose each point is, 0..1. `place` is in the box of the part, 0..1 on each axis, y = 1 at the top.\nDefault: the red of painted vertex colours, else 0 at the top of the part to 1 at its lowest edge."
+        },
+        {
+          "name": "inward",
+          "ty": "number?",
+          "doc": "Metres a point may go against its normal, into the body. Default: as far as `loose`."
+        },
+        {
+          "name": "stiffness",
+          "ty": "number?",
+          "doc": "0 = silk, 1 = leather. Default 0.3."
+        },
+        {
+          "name": "damping",
+          "ty": "number?",
+          "doc": "Share of the speed lost per second, 0..1. Default 0.6."
+        },
+        {
+          "name": "wind",
+          "ty": "vector?",
+          "doc": "World-space wind velocity in m/s. Default none."
+        },
+        {
+          "name": "gust",
+          "ty": "number?",
+          "doc": "Strength of the gusts added to the wind. Default 0."
+        },
+        {
+          "name": "gravity_scale",
+          "ty": "number?",
+          "doc": "Multiplier of scene gravity. Default 1."
+        },
+        {
+          "name": "inertia",
+          "ty": "number?",
+          "doc": "How much of the character's own movement the cloth feels, 0..1. Default 1."
+        },
+        {
+          "name": "thickness",
+          "ty": "number?",
+          "doc": "Metres kept from the body. Default 0.01."
+        },
+        {
+          "name": "friction",
+          "ty": "number?",
+          "doc": "How much the body holds cloth that slides on it, 0..1. Default 0.3."
+        },
+        {
+          "name": "body",
+          "ty": "boolean?",
+          "doc": "Fit capsules to the bones and keep out of them. Default true."
+        },
+        {
+          "name": "colliders",
+          "ty": "{ (Object | { center: vector, radius: number }) }?",
+          "doc": "More spheres to keep out of: objects (radius from their mesh bounds) or { center, radius }."
+        },
+        {
+          "name": "distance",
+          "ty": "number?",
+          "doc": "Metres from the camera beyond which the part only follows the skeleton. Default 40."
+        }
+      ]
+    },
+    {
       "name": "TerrainLayer",
       "def": "{ texture: Texture | string, normal_map: (Texture | string)?, tiling: number?, surface: string?, }",
       "doc": "One material layer of a terrain.",
@@ -12727,6 +12804,78 @@
       "doc": "A cloth returned by `cloth.attach`. `wind` and `gust` are writable; the particles and the grid belong to the solver."
     },
     {
+      "name": "Garment",
+      "fields": [
+        {
+          "name": "wind",
+          "ty": "vector",
+          "doc": ""
+        },
+        {
+          "name": "gust",
+          "ty": "number",
+          "doc": ""
+        },
+        {
+          "name": "loose",
+          "ty": "number",
+          "doc": ""
+        },
+        {
+          "name": "stiffness",
+          "ty": "number",
+          "doc": ""
+        },
+        {
+          "name": "damping",
+          "ty": "number",
+          "doc": ""
+        },
+        {
+          "name": "inertia",
+          "ty": "number",
+          "doc": ""
+        },
+        {
+          "name": "gravity_scale",
+          "ty": "number",
+          "doc": ""
+        },
+        {
+          "name": "distance",
+          "ty": "number",
+          "doc": ""
+        },
+        {
+          "name": "awake",
+          "ty": "boolean",
+          "doc": "False while it is hidden or far from the camera. Read-only."
+        },
+        {
+          "name": "points",
+          "ty": "{ vector }",
+          "doc": "World positions of its points, a copy. Read-only."
+        }
+      ],
+      "methods": [
+        {
+          "name": "reset",
+          "generics": "",
+          "params": [],
+          "ret": "()",
+          "doc": "Back to the animated pose."
+        },
+        {
+          "name": "take_off",
+          "generics": "",
+          "params": [],
+          "ret": "boolean",
+          "doc": "The part follows the skeleton alone again. False when it was off already."
+        }
+      ],
+      "doc": "Clothes on a character, from `cloth.wear`."
+    },
+    {
       "name": "Terrain",
       "fields": [
         {
@@ -16791,6 +16940,26 @@
             ],
             "ret": "Cloth",
             "doc": "Replaces `obj`'s mesh with a simulated cloth and returns its handle. Unknown keys are errors."
+          }
+        },
+        {
+          "Function": {
+            "name": "wear",
+            "generics": "",
+            "params": [
+              {
+                "name": "part",
+                "ty": "Object",
+                "optional": false
+              },
+              {
+                "name": "options",
+                "ty": "GarmentOptions?",
+                "optional": true
+              }
+            ],
+            "ret": "Garment",
+            "doc": "A part of a skinned character becomes clothes with weight. The same part again replaces its garment."
           }
         },
         {

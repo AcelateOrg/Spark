@@ -44,6 +44,7 @@ pub use spark_import::blend;
 pub use spark_import::fbx;
 pub mod file_tx;
 pub mod game;
+pub mod garment;
 pub mod gi_bake;
 pub mod history;
 pub mod lightmap;

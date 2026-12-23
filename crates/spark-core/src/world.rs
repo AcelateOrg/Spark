@@ -199,6 +199,8 @@ pub struct World {
     pub instances: crate::instances::Instances,
     /// People that walk by the thousand (see [`crate::crowd`]).
     pub crowds: crate::crowd::Crowds,
+    /// Clothes that hang and swing on characters (see [`crate::garment`]).
+    pub garments: crate::garment::Garments,
     /// The drawn surfaces of water volumes (see [`crate::water`]).
     pub waters: crate::water::Surfaces,
     /// What `water` and `foliage` components made (see [`crate::scenery`]).
@@ -684,6 +686,7 @@ impl World {
         self.labels.clear();
         self.instances.clear();
         self.crowds.clear();
+        self.garments.clear();
         self.waters.clear();
         self.scenery.clear();
         self.blocks.clear();

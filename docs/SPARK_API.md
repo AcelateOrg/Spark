@@ -288,6 +288,12 @@ Thousands of animated people that walk past each other, bent by the graphics car
 
 [Read Cloth](api/cloth.md#cloth).
 
+## Clothes on a character
+
+`cloth.wear` gives weight to a cape, a skirt or a coat of a skinned model.
+
+[Read Cloth](api/cloth.md#clothes-on-a-character).
+
 ## Soft bodies
 
 `soft.attach` makes the mesh of an object bend and spring back, and returns its handle.

@@ -477,8 +477,11 @@ pub const PAGES: &[Page] = &[
         id: "cloth",
         title: "Cloth",
         summary: "Deterministic Verlet flags, capes and curtains: pins, wind, gusts, sphere colliders and particle readback.",
-        sections: &[section("Cloth", "`cloth.attach` replaces an object's mesh with a simulated grid and returns its handle.")],
-        items: &["table:cloth", "class:Cloth", "type:ClothSpec"],
+        sections: &[
+            section("Cloth", "`cloth.attach` replaces an object's mesh with a simulated grid and returns its handle."),
+            section("Clothes on a character", "`cloth.wear` gives weight to a cape, a skirt or a coat of a skinned model."),
+        ],
+        items: &["table:cloth", "class:Cloth", "type:ClothSpec", "class:Garment", "type:GarmentOptions"],
     },
     Page {
         id: "soft-bodies",

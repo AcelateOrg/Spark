@@ -535,7 +535,7 @@ impl Cloth {
 }
 
 /// Wind plus a deterministic gust for one particle at simulation time `time`.
-fn wind_at(seed: u64, time: f32, index: usize, wind: Vec3, gust: f32) -> Vec3 {
+pub(crate) fn wind_at(seed: u64, time: f32, index: usize, wind: Vec3, gust: f32) -> Vec3 {
     if gust <= 0.0 {
         return wind * WIND_ACCELERATION;
     }
