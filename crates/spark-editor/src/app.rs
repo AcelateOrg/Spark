@@ -31,6 +31,8 @@ pub enum AppAction {
         git: bool,
     },
     CloseProject,
+    /// The welcome screen received a project from other people, who are still connected.
+    OpenShared(PathBuf),
     /// Language / scale / ... changed: apply and save.
     SettingsChanged,
     Quit,
@@ -512,12 +514,19 @@ impl eframe::App for EditorApp {
             self.quit_origin = ctx.memory(|m| m.focused()).and_then(|id| ctx.read_response(id)).map(|r| (r.id, r.layer_id));
         }
         let action = match &mut self.screen {
-            Screen::Welcome(w) => w.ui(ui, &mut self.settings),
+            Screen::Welcome(w) => w.ui(ui, &mut self.settings, &mut self.toasts),
             Screen::Workspace(ws) => ws.ui(ui, frame.wgpu_render_state(), &mut self.settings, &mut self.toasts),
         };
         match action {
             Some(AppAction::OpenProject(p)) => self.open_project(&p, None),
             Some(AppAction::CreateProject { dir, title, template, git }) => self.create_project(dir, title, template, git),
+            Some(AppAction::OpenShared(p)) => {
+                let collab = if let Screen::Welcome(w) = &mut self.screen { w.take_collab() } else { None };
+                self.open_project(&p, None);
+                if let (Screen::Workspace(ws), Some(collab)) = (&mut self.screen, collab) {
+                    ws.take_collab(collab);
+                }
+            }
             Some(AppAction::CloseProject) => self.close_project(),
             Some(AppAction::SettingsChanged) => self.apply_settings(&ctx),
             Some(AppAction::Quit) => ctx.send_viewport_cmd(egui::ViewportCommand::Close),

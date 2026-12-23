@@ -23,6 +23,7 @@ mod compass;
 mod drops;
 mod interaction;
 mod paint;
+mod peers;
 mod shape;
 mod solids;
 mod tools;
@@ -209,6 +210,8 @@ pub struct SceneView {
     preview: camera::Preview,
     /// The view moves with this node.
     follow: Option<(NodeId, Vec3)>,
+    /// Where the view was put while looking along with someone.
+    along: Option<Fly>,
     marks: crate::project_state::ViewState,
     bookmarks: Vec<crate::project_state::Bookmark>,
     bookmarks_open: bool,
@@ -274,6 +277,7 @@ impl SceneView {
             flight: None,
             preview: Default::default(),
             follow: None,
+            along: None,
             marks: Default::default(),
             bookmarks: Vec::new(),
             bookmarks_open: false,
@@ -986,6 +990,7 @@ impl SceneView {
                 segment(c[a], c[z], Stroke::new(1.5, if doc.is_locked(id) { theme::WARN } else { theme::ACCENT }));
             }
         }
+        self.paint_peers(&painter, doc, &project, &segment);
         for outline in if self.clean || self.shaping() { &[] } else { self.colliders.outlines(doc) } {
             let tint = if outline.sensor { Color32::from_rgb(228, 143, 255) } else { Color32::from_rgb(100, 235, 155) };
             let stroke = if outline.selected { Stroke::new(2., tint) } else { Stroke::new(1., tint.gamma_multiply(0.58)) };

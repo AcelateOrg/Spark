@@ -359,6 +359,41 @@ impl NodeDoc {
         Self { name: name.to_string(), ..Self::default() }
     }
 
+    /// The state of a component, by its registry name (`None` = unknown).
+    pub fn component(&self, name: &str) -> Option<ComponentState> {
+        Some(match name {
+            "transform" => ComponentState::Transform(self.transform),
+            "material" => ComponentState::Material(self.material),
+            "body" => ComponentState::Body(self.body.clone()),
+            "body2d" => ComponentState::Body2d(self.body2d.clone()),
+            "vehicle" => ComponentState::Vehicle(self.vehicle.clone()),
+            "cloth" => ComponentState::Cloth(self.cloth.clone()),
+            "light" => ComponentState::Light(self.light),
+            "particles" => ComponentState::Particles(self.emitter.clone()),
+            "trail" => ComponentState::Trail(self.trail),
+            "spline" => ComponentState::Spline(self.spline.clone()),
+            "animator" => ComponentState::Animator(self.animator.clone()),
+            "camera" => ComponentState::Camera(self.camera),
+            "script" => ComponentState::Script(self.script.clone()),
+            "decal" => ComponentState::Decal(self.decal.clone()),
+            "reflection_probe" => ComponentState::ReflectionProbe(self.reflection_probe),
+            "water" => ComponentState::Water(self.water),
+            "foliage" => ComponentState::Foliage(self.foliage.clone()),
+            "camera_rig" => ComponentState::CameraRig(self.camera_rig),
+            "destructible" => ComponentState::Destructible(self.destructible.clone()),
+            "terrain" => ComponentState::Terrain(self.terrain_spec.clone()),
+            "nav_agent" => ComponentState::NavAgent(self.nav_agent.clone()),
+            "sequence" => ComponentState::Sequence(self.sequence.clone()),
+            "sound" => ComponentState::Sound(self.sound.clone()),
+            "soft_body" => ComponentState::SoftBody(self.soft_body.clone()),
+            "blocks" => ComponentState::Blocks(self.blocks.clone()),
+            "solid" => ComponentState::Solid(self.solid.clone()),
+            "nav_obstacle" => ComponentState::NavObstacle(self.nav_obstacle.clone()),
+            "mesh" => ComponentState::Mesh(self.mesh.clone()),
+            _ => return None,
+        })
+    }
+
     fn display_name(&self) -> String {
         match (&self.name[..], &self.id) {
             ("", Some(id)) => id.to_string(),

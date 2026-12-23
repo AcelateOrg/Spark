@@ -4059,6 +4059,39 @@ the extensions at once. A call that takes longer than five seconds is stopped.
 The editor asks once before it runs the extensions of a project, because they can change its scenes and files. They reach nothing
 else: there is no access to other folders, to programs or to the network.
 
+## Editing a project together
+
+Several people can edit one project at the same time. **View > Collaborate** (or the people icon) opens the panel; it is a part
+of the editor, a game knows nothing about it.
+
+1. One person opens the project and presses **Start a session**. Their editor is the host: it listens on a UDP port (7788
+   unless changed). **Copy the invite** puts one line on the clipboard: address, key and password. Whoever has it can read and
+   change the project, so it goes only to the people who should join.
+2. The others paste it under **Join a session**, with their copy of the project open. Whoever has no copy takes **Join a
+   session** on the start screen and chooses an empty folder: the project is received first, then opened.
+3. When copies differ, a list asks file by file whose version stays. A replaced file goes to `.spark/collab-backup/`. Files
+   only the host has are received; files only you have stay with you until you save them again.
+
+The invite holds the address in the local network. Over the internet, put the public address of the host into it and forward the
+UDP port. The connection is encrypted and the key in the invite proves the host. All need the same version of Spark; another one
+is refused with a message that names both.
+
+- **The open scene** is one document for everyone who has it open. Moving, creating, deleting, reparenting, components and prefabs
+  appear at the others at once. Two changes of the same property: the later one stays. An object that was deleted stays deleted.
+- **Undo** (Ctrl+Z) takes back your own steps only, and leaves a value alone that someone else changed after you.
+- **Saving** saves for everyone. When the last person closes a scene, or the session ends, the host saves what was not saved.
+- **Who is where**: selections are outlined in the colour of the person, cameras are drawn as frames with a name, and the hierarchy
+  has a dot for each. The eye in the panel looks along with someone, also into another scene, until you move the view.
+  **Lock the selection** keeps the selected objects from being changed by anyone else until you unlock them or leave.
+- **Other files** (scripts, materials, textures, terrain) are sent when they are saved, whichever program wrote them. If two people
+  changed one text file, both changes are merged; where they collide, the person whose save came second is asked.
+- **Without a connection** you can go on. Your edits are sent when it is back; if others changed the same things, you are asked.
+- **When the host leaves**, the session is over and everyone keeps the files as they are.
+
+Not shared: hidden files and folders such as `.git` and `.spark`, build output, links, files above 256 MB. Paths that lead out of
+the project are refused. Received scripts are files like any other: the game runs them when you press Play. Editor extensions run
+without Play, so when one arrives, extensions stop and the editor asks again whether you trust them.
+
 ## Merging scenes (spark merge)
 
 ```sh

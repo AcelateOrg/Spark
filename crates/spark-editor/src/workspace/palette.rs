@@ -159,6 +159,9 @@ pub fn rank(entries: &[Entry], query: &str) -> Vec<usize> {
                 Action::ShowTab(super::Tab::Timeline) => "timeline sequence cutscene таймлайн катсцена анимация",
                 Action::ShowTab(super::Tab::Debug) => "debug отладка",
                 Action::ShowTab(super::Tab::Packages) => "packages store assets library install магазин ресурсов пакеты библиотека",
+                Action::ShowTab(super::Tab::Collab) => {
+                    "collaborate together multiplayer session host join invite chat совместная работа вместе сеанс пригласить чат"
+                }
                 Action::ShowTab(super::Tab::Git) => "git commit branch merge version control гит коммит ветка слияние версии",
                 Action::ShowTab(super::Tab::Debugger) => "debugger breakpoints отладчик точки останова",
                 Action::Build(Platform::Desktop) => "build export сборка",

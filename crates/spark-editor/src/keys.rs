@@ -216,6 +216,7 @@ commands! {
     ToggleBreakpoint, "toggle_breakpoint", Run, Code, "F9";
     Debugger, "debugger", Run, Global, "Ctrl+Shift+D";
     Git, "git", General, Global, "Ctrl+Alt+G";
+    Collab, "collab", General, Global, "";
     DebugPause, "debug_pause", Run, Global, "";
     DebugContinue, "debug_continue", Run, Paused, "F5";
     StepOver, "step_over", Run, Paused, "F10";

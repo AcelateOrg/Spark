@@ -51,6 +51,8 @@ impl Workspace {
         let action_kind = if matches!(action, Action::SceneUndo) { ActionKind::Undo } else { ActionKind::Other };
         match action {
             Action::Cmd(cmd) => return self.run_command(cmd, settings, toasts),
+            // `Workspace::ui` runs these: the session wakes the window.
+            Action::Collab(_) => {}
             Action::Bookmark(slot, save) => self.use_bookmark(slot, save, toasts),
             Action::Transfer(files, dir, copy) => {
                 if self.dialog.is_none() {
@@ -700,7 +702,7 @@ impl Workspace {
         if line.is_none() && is_scene_file(path) {
             if self.scene.as_ref().is_some_and(|d| d.path() == path) {
                 self.show_tab(Tab::SceneView);
-            } else if self.scene.as_ref().is_some_and(SceneDocument::is_dirty) {
+            } else if self.scene.as_ref().is_some_and(SceneDocument::is_dirty) && !self.session_keeps_scene() {
                 self.open_dialog(Dialog::SwitchScene { path: path.to_path_buf() });
             } else {
                 self.open_scene(path, toasts);
@@ -996,6 +998,7 @@ impl Workspace {
                 | Tab::Debug
                 | Tab::Debugger
                 | Tab::Git
+                | Tab::Collab
                 | Tab::Packages
                 | Tab::Profiler
                 | Tab::Timeline
@@ -1005,6 +1008,7 @@ impl Workspace {
                         Tab::Console,
                         Tab::Problems,
                         Tab::Git,
+                        Tab::Collab,
                         Tab::Debug,
                         Tab::Debugger,
                         Tab::Profiler,

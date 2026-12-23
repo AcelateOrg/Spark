@@ -12,6 +12,7 @@ mod keyboard;
 mod preferences;
 use crate::settings::{Settings, now_unix};
 use crate::theme::{self, icon};
+use crate::toasts::Toasts;
 pub(crate) use preferences::{Decision, Preferences};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -74,6 +75,8 @@ pub struct WelcomeScreen {
     notice: Option<String>,
     new_project: Option<create::NewProject>,
     preferences: Option<Box<Preferences>>,
+    /// Receiving a project from other people.
+    joining: Option<Box<crate::collab::Collab>>,
 }
 
 impl WelcomeScreen {
@@ -86,6 +89,7 @@ impl WelcomeScreen {
             notice: None,
             new_project: None,
             preferences: None,
+            joining: None,
         };
         hub.refresh(settings);
         hub
@@ -109,6 +113,7 @@ impl WelcomeScreen {
     pub(crate) fn prepare_shot(&mut self, step: &str, settings: &Settings) {
         match step {
             "new_project" => self.start(settings),
+            "join" => self.joining = Some(Box::default()),
             "preferences" => self.preferences = Some(Box::new(Preferences::new(settings))),
             _ => {}
         }
@@ -117,7 +122,44 @@ impl WelcomeScreen {
         self.new_project = Some(create::NewProject::new(settings));
     }
 
-    pub fn ui(&mut self, ui: &mut egui::Ui, settings: &mut Settings) -> Option<AppAction> {
+    pub(crate) fn take_collab(&mut self) -> Option<crate::collab::Collab> {
+        self.joining.take().map(|collab| *collab)
+    }
+
+    /// The form to join people who already work, until their project is here.
+    fn join_ui(&mut self, ctx: &egui::Context, settings: &mut Settings, toasts: &mut Toasts) -> Option<AppAction> {
+        let collab = self.joining.as_mut()?;
+        if collab.listen(toasts) {
+            collab.leave();
+        }
+        if collab.has_project() {
+            return Some(AppAction::OpenShared(collab.folder()));
+        }
+        use theme::dialog::Sheet;
+        if let Some(question) = collab.questions.front_mut() {
+            let sheet = question.sheet().mandatory(true);
+            if let Some(Some(answer)) = sheet.show(ctx, egui::Id::new("hub-collab-question"), |ui| question.ui(ui)) {
+                collab.questions.pop_front();
+                if let crate::collab::Answer::Files(list) = answer {
+                    collab.ask(spark_collab::Ask::Decide(list));
+                }
+            }
+            return None;
+        }
+        let sheet = Sheet::new(icon::PEOPLE, t("collab.join_title"), 560.0);
+        let choice = sheet.show(ctx, egui::Id::new("hub-collab"), |ui| collab.receive_ui(ui, settings))?;
+        match choice {
+            Some(true) => {
+                collab.receive(settings, ctx);
+                return Some(AppAction::SettingsChanged);
+            }
+            Some(false) => self.joining = None,
+            None => {}
+        }
+        None
+    }
+
+    pub fn ui(&mut self, ui: &mut egui::Ui, settings: &mut Settings, toasts: &mut Toasts) -> Option<AppAction> {
         let mut action = None;
         // Folders may have moved while another window was in front.
         if ui.input(|i| i.raw.events.iter().any(|e| matches!(e, egui::Event::WindowFocused(true)))) {
@@ -134,7 +176,7 @@ impl WelcomeScreen {
             }
             return action;
         }
-        let shortcuts = self.preferences.is_none();
+        let shortcuts = self.preferences.is_none() && self.joining.is_none();
         let key = |ui: &mut egui::Ui, key| shortcuts && ui.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, key));
         let mut customize = key(ui, egui::Key::Comma);
         let mut new = key(ui, egui::Key::N);
@@ -162,6 +204,9 @@ impl WelcomeScreen {
                 self.page = Page::Projects;
             }
             customize |= rail_entry(&mut rail, None, t("welcome.customize"), false);
+            if rail_entry(&mut rail, None, t("collab.join_title"), false) {
+                self.joining = Some(Box::default());
+            }
             if rail_entry(&mut rail, None, t("welcome.about"), self.page == Page::About) {
                 self.page = Page::About;
             }
@@ -190,6 +235,9 @@ impl WelcomeScreen {
                 rfd::FileDialog::new().set_title(t("welcome.open_title")).set_directory(settings.projects_dir()).pick_folder()
         {
             action = Some(AppAction::OpenProject(dir));
+        }
+        if let Some(done) = self.join_ui(ui.ctx(), settings, toasts) {
+            action = Some(done);
         }
         if let Some(form) = self.preferences.as_mut() {
             let modal = theme::dialog::Sheet::new(icon::SETTINGS, t("preferences.title"), 620.0).show(

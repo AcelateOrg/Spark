@@ -985,7 +985,7 @@ impl Transport for Udp {
 }
 
 /// [`crate::Links`] over UDP.
-pub(crate) struct Links {
+pub struct Links {
     pub addr: String,
     pub pin: Pin,
 }

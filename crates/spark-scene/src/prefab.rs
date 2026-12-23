@@ -767,7 +767,9 @@ pub fn expand_named(
     expand_reusing(file, name, source, taken, &|_, _| None)
 }
 
-pub(crate) fn expand_reusing(
+/// [`expand_named`] that keeps the ids live instances already have: `previous_id` gets the instance and the node of the
+/// prefab, `None` = a new id.
+pub fn expand_reusing(
     file: &SceneFile,
     name: &str,
     source: &mut dyn PrefabSource,
