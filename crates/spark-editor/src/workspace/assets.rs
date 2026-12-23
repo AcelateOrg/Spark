@@ -248,8 +248,9 @@ impl AssetPreviews {
                             let pin = profile.model(&key);
                             let label = match pin {
                                 None => t("asset.lod_default"),
-                                Some(ModelRule { lod: true }) => t("asset.lod_with"),
-                                Some(ModelRule { lod: false }) => t("asset.lod_without"),
+                                Some(ModelRule { clusters: true, .. }) => t("asset.virtual_with"),
+                                Some(ModelRule { lod: true, .. }) => t("asset.lod_with"),
+                                Some(ModelRule { lod: false, .. }) => t("asset.lod_without"),
                             };
                             (ImportPin::Model(pin), Some(label))
                         } else {
@@ -639,14 +640,21 @@ fn model_bar(
         match profile {
             Ok(profile) => {
                 let expected = profile.model(key);
+                let clusters = expected.is_some_and(|rule| rule.clusters);
                 for (rule, label) in [
                     (None, t("asset.lod_auto")),
-                    (Some(ModelRule { lod: true }), t("asset.lod_on")),
-                    (Some(ModelRule { lod: false }), t("asset.lod_off")),
+                    (Some(ModelRule { lod: true, clusters }), t("asset.lod_on")),
+                    (Some(ModelRule { lod: false, clusters }), t("asset.lod_off")),
                 ] {
                     if ui.selectable_label(expected == rule, label).on_hover_text(t("asset.lod_hint")).clicked() && rule != expected {
                         actions.push(Action::ModelImport { model: model.to_owned(), expected, rule });
                     }
+                }
+                ui.separator();
+                let mut on = clusters;
+                if ui.checkbox(&mut on, t("asset.virtual")).on_hover_text(t("asset.virtual_hint")).changed() {
+                    let rule = Some(ModelRule { lod: expected.is_some_and(|rule| rule.lod), clusters: on });
+                    actions.push(Action::ModelImport { model: model.to_owned(), expected, rule });
                 }
             }
             Err(error) => {

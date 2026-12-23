@@ -14,7 +14,7 @@ struct Thing {
     color: vec4<f32>,
     glow: vec4<f32>,     // rgb, alpha below which there is a hole
     uv: vec4<f32>,       // tiling, offset
-    surface: vec4<f32>,  // metallic, roughness
+    surface: vec4<f32>,  // metallic, roughness, how far the true surface can be from these triangles (m)
     info: vec4<u32>,     // first word of the vertices, of the indices, pictures (10 bits each), flags and from bit 8 the sharpness of the pictures
 };
 
@@ -116,10 +116,22 @@ fn corners(thing: Thing, triangle: u32) -> vec3<u32> {
     return thing.info.x + vec3<u32>(geometry[at], geometry[at + 1u], geometry[at + 2u]) * VERTEX_WORDS;
 }
 
-// Whether a triangle with holes is there at this place.
-fn is_solid(id: u32, triangle: u32, bary: vec2<f32>) -> bool {
-    let thing = things[id];
-    let c = corners(thing, triangle);
+// Whether a triangle is there at this place: it can have holes, or stand in for the very surface the ray starts from.
+fn is_solid(hit: RayIntersection, dir: vec3<f32>) -> bool {
+    let thing = things[hit.instance_custom_data];
+    let c = corners(thing, hit.primitive_index);
+    if (thing.surface.z > 0.0) {
+        let to_world = mat3x3<f32>(hit.object_to_world[0], hit.object_to_world[1], hit.object_to_world[2]);
+        let a = word3(c.x);
+        let across = cross(to_world * (word3(c.y) - a), to_world * (word3(c.z) - a));
+        if (hit.t * abs(dot(across, dir)) < thing.surface.z * length(across)) {
+            return false;
+        }
+    }
+    if (thing.glow.a <= 0.0) {
+        return true;
+    }
+    let bary = hit.barycentrics;
     let w = vec3<f32>(1.0 - bary.x - bary.y, bary);
     let uv = word2(c.x + 6u) * w.x + word2(c.y + 6u) * w.y + word2(c.z + 6u) * w.z;
     let own = bitcast<f32>(geometry[c.x + 15u]) * w.x + bitcast<f32>(geometry[c.y + 15u]) * w.y + bitcast<f32>(geometry[c.z + 15u]) * w.z;
@@ -134,7 +146,7 @@ fn is_blocked(start: vec3<f32>, dir: vec3<f32>, far: f32, mask: u32) -> bool {
     rayQueryInitialize(&rq, solid_scene, RayDesc(RAY_FLAG_TERMINATE_ON_FIRST_HIT, mask, 0.0, far, start, dir));
     while (rayQueryProceed(&rq)) {
         let c = rayQueryGetCandidateIntersection(&rq);
-        if (c.kind == RAY_QUERY_INTERSECTION_TRIANGLE && is_solid(c.instance_custom_data, c.primitive_index, c.barycentrics)) {
+        if (c.kind == RAY_QUERY_INTERSECTION_TRIANGLE && is_solid(c, dir)) {
             rayQueryConfirmIntersection(&rq);
         }
     }
@@ -215,7 +227,7 @@ fn look(start: vec3<f32>, dir: vec3<f32>, cone: vec2<f32>, pixel: vec2<u32>, sal
     rayQueryInitialize(&rq, solid_scene, RayDesc(RAY_FLAG_NONE, SEEN, 0.0, trace.reach.x, start, dir));
     while (rayQueryProceed(&rq)) {
         let c = rayQueryGetCandidateIntersection(&rq);
-        if (c.kind == RAY_QUERY_INTERSECTION_TRIANGLE && is_solid(c.instance_custom_data, c.primitive_index, c.barycentrics)) {
+        if (c.kind == RAY_QUERY_INTERSECTION_TRIANGLE && is_solid(c, dir)) {
             rayQueryConfirmIntersection(&rq);
         }
     }

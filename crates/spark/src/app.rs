@@ -27,7 +27,8 @@ Spark Engine flags:
   --frames N            run N frames, then exit (default 1 in headless mode)
   --screenshot PATH     save the final frame as PNG (use with --frames)
   --debug-view NAME     off, albedo, normals, roughness, metallic, lighting, reflections, probes,
-                        probe_coverage (red = none, green = full), wireframe, overdraw or light_complexity
+                        probe_coverage (red = none, green = full), wireframe, overdraw, clusters,
+                        cluster_levels (red = full detail, blue = coarse) or light_complexity
                         light_complexity: 0 black, 1 blue, 2-3 cyan, 4-7 green, 8-15 yellow, 16+ red
   --dump-scene          print all objects (positions, rotations, bounds) at exit
   --dump-scene-json PATH  write the scene as JSON at exit (`-` = stdout)
@@ -1315,6 +1316,7 @@ fn run_headless<G: Game>(app: App, game: G) -> Result<(), String> {
         let r = renderer.as_ref().expect("renderer");
         let gpu_name = r.info().name.clone();
         let stats = r.last_stats();
+        world.virtual_stats = stats.virtual_geometry;
         spark_core::debug::draw_overlay(&mut world, &gpu_name, stats.draw_calls, stats.triangles);
         if let Some(recorder) = &mut recorder
             && let Some(index) = recorder.wants()
@@ -1808,6 +1810,7 @@ impl<G: Game> Runner<G> {
         let (gpu_name, stats) = self.renderer.as_ref().map(|r| (r.info().name.clone(), r.last_stats())).unwrap_or_default();
         if ran_logic {
             self.update_accessibility(false);
+            self.world.virtual_stats = stats.virtual_geometry;
             spark_core::debug::draw_overlay(&mut self.world, &gpu_name, stats.draw_calls, stats.triangles);
         }
         self.apply_cursor_lock();

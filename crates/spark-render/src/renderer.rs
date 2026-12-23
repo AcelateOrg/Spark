@@ -203,6 +203,14 @@ pub struct Renderer {
     /// GPU-driven culling: the compute pass, its indirect arguments and the compacted visible lists (see `gpu_cull.rs`).
     pub(crate) gpu_cull: crate::gpu_cull::GpuCull,
     pub(crate) meshlets: crate::meshlet_lod::Meshlets,
+    /// `None` = the device cannot draw virtual geometry.
+    pub(crate) virtual_layouts: Option<crate::virtual_geometry::Layouts>,
+    pub(crate) virtual_geometry: Option<Box<crate::virtual_geometry::VirtualGeometry>>,
+    pub(crate) virtual_plan: crate::virtual_geometry::Plan,
+    /// The depth of this camera's last picture, for virtual geometry.
+    pub(crate) depth_pyramid: Option<crate::virtual_geometry::Pyramid>,
+    /// A picture that may wait for the GPU.
+    pub(crate) still: bool,
     pub(crate) meshes: Vec<Option<GpuMesh>>,
     /// Only while the wireframe view is active; keyed by the selected LOD mesh, not by instance.
     pub(crate) wire_edges: HashMap<usize, crate::diagnostics::WireEdges>,

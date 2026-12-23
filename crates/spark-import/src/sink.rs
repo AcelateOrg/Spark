@@ -2,6 +2,7 @@ use std::collections::BTreeMap;
 use std::path::PathBuf;
 
 use spark_types::clock::SystemTime;
+use spark_types::virtual_mesh::VirtualMesh;
 use spark_types::{Aabb, ImageData, MeshData, MeshId, TextureId};
 
 use crate::model::ModelData;
@@ -70,6 +71,9 @@ pub struct PreparedModel {
     /// Second UV sets by local mesh id. The cache keeps them in a table of their own.
     #[serde(skip)]
     pub uv2: Uv2Streams,
+    /// Virtual geometry by local mesh id. It has a file of its own beside the cache.
+    #[serde(skip)]
+    pub clusters: BTreeMap<MeshId, VirtualMesh>,
 }
 
 impl PreparedModel {
@@ -115,7 +119,15 @@ impl PreparedModelWithStreams {
         let mut staging = StagingAssets::default();
         let mut sheen_uvs = SheenStreams::new();
         let model = ModelData::load_bytes_cancellable(&path, bytes, &mut staging, cancelled, with_streams.then_some(&mut sheen_uvs))?;
-        let prepared = PreparedModel { path, stamp, model, meshes: staging.meshes, textures: staging.textures, uv2: staging.uv2 };
+        let prepared = PreparedModel {
+            path,
+            stamp,
+            model,
+            meshes: staging.meshes,
+            textures: staging.textures,
+            uv2: staging.uv2,
+            clusters: BTreeMap::new(),
+        };
         Ok(Self { prepared, sheen_uvs })
     }
 

@@ -4540,6 +4540,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "spark-clusters"
+version = "1.0.2"
+dependencies = [
+ "bytemuck",
+ "meshopt",
+ "rayon",
+ "spark-types",
+]
+
+[[package]]
 name = "spark-codecs"
 version = "1.0.2"
 
@@ -4558,6 +4568,7 @@ dependencies = [
  "serde",
  "serde_json",
  "spark-anim",
+ "spark-clusters",
  "spark-codecs",
  "spark-import",
  "spark-nav",
@@ -4625,12 +4636,14 @@ name = "spark-import"
 version = "1.0.2"
 dependencies = [
  "bincode-next",
+ "bytemuck",
  "glam 0.34.1",
  "gltf",
  "image",
  "log",
  "miniz_oxide 0.8.9",
  "serde",
+ "spark-clusters",
  "spark-codecs",
  "spark-types",
  "toml",

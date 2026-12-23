@@ -268,6 +268,9 @@ const RENDER_KEYS: &[&str] = &[
     "sharpness",
     "msaa",
     "meshlet_lod",
+    "virtual_geometry",
+    "virtual_error",
+    "virtual_memory",
     "shadows",
     "shadow_distance",
     "shadow_cascades",
@@ -295,6 +298,7 @@ const RENDER_KEYS: &[&str] = &[
     "lightmap",
     "gi_stream",
     "gi_stream_status",
+    "virtual_stats",
     "contact_shadows",
     "contact_shadow_length",
     "fog_falloff",
@@ -343,8 +347,8 @@ impl UserData for LuaRender {
                 Value::String(s) => s.to_string_lossy(),
                 other => other.type_name().to_string(),
             };
-            if name == "gi_stream_status" {
-                return Err(rt("graphics.gi_stream_status is read-only"));
+            if name == "gi_stream_status" || name == "virtual_stats" {
+                return Err(rt(format!("graphics.{name} is read-only")));
             }
             if name == "ray_tracing" {
                 return Err(rt("graphics.ray_tracing is read-only: it tells whether the device can trace rays (turn on graphics.rt_reflections, rt_shadows, rt_ao or rt_gi)"));
@@ -418,6 +422,27 @@ impl UserData for LuaRender {
         f.add_field_method_set("meshlet_lod", |lua, _, value: bool| {
             with(lua, |w| {
                 w.render.meshlet_lod = value;
+                Ok(())
+            })
+        });
+        f.add_field_method_get("virtual_geometry", |lua, _| with(lua, |w| Ok(w.render.virtual_geometry)));
+        f.add_field_method_set("virtual_geometry", |lua, _, on: bool| {
+            with(lua, |w| {
+                w.render.virtual_geometry = on;
+                Ok(())
+            })
+        });
+        f.add_field_method_get("virtual_error", |lua, _| with(lua, |w| Ok(w.render.virtual_error)));
+        f.add_field_method_set("virtual_error", |lua, _, Num(v): Num| {
+            with(lua, |w| {
+                w.render.virtual_error = if v.is_finite() { v.clamp(0.1, 64.0) } else { 1.0 };
+                Ok(())
+            })
+        });
+        f.add_field_method_get("virtual_memory", |lua, _| with(lua, |w| Ok(w.render.virtual_memory)));
+        f.add_field_method_set("virtual_memory", |lua, _, Num(v): Num| {
+            with(lua, |w| {
+                w.render.virtual_memory = v.clamp(1.0, 65536.0) as u32;
                 Ok(())
             })
         });
@@ -651,6 +676,29 @@ impl UserData for LuaRender {
                 };
                 Ok(())
             })
+        });
+        f.add_field_method_get("virtual_stats", |lua, _| {
+            let v = with(lua, |w| Ok(w.virtual_stats))?;
+            let t = lua.create_table()?;
+            for (name, value) in [
+                ("meshes", f64::from(v.meshes)),
+                ("objects", f64::from(v.objects)),
+                ("full_triangles", v.full_triangles as f64),
+                ("clusters", f64::from(v.clusters)),
+                ("triangles", f64::from(v.triangles)),
+                ("shadow_clusters", f64::from(v.shadow_clusters)),
+                ("shadow_triangles", f64::from(v.shadow_triangles)),
+                ("pages", f64::from(v.pages)),
+                ("resident_pages", f64::from(v.resident_pages)),
+                ("wanted_pages", f64::from(v.wanted_pages)),
+                ("missing_pages", f64::from(v.missing_pages)),
+                ("memory", v.page_bytes as f64),
+                ("budget", v.budget_bytes as f64),
+                ("pixel_error", f64::from(v.pixel_error)),
+            ] {
+                t.set(name, value)?;
+            }
+            Ok(t)
         });
         f.add_field_method_get("gi_stream_status", |lua, _| {
             with(lua, |w| w.render.gi_stream.as_ref().map(|plan| lua.create_sequence_from(plan.statuses())).transpose())

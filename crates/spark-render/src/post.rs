@@ -709,6 +709,7 @@ impl Renderer {
                     if h.usable {
                         self.draw_hair_motion(&mut pass, world.time.frame);
                     }
+                    self.draw_virtual_motion(&mut pass);
                 }
                 if st.output == TexRef::Output && !self.shot.defer_ui && !outlines {
                     // 2D "ui" layer: crisp, at full output resolution.
@@ -1051,6 +1052,7 @@ impl Renderer {
             h.usable = false;
             h.motion = Default::default();
         }
+        self.forget_virtual_places();
         self.camera_history = None;
     }
 }

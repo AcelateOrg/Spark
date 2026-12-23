@@ -26,6 +26,10 @@ they report, then raise `spark = "..."` in `game.toml`. Moving from an early pre
   softer with distance, `rt_ao` darkens corners and `rt_gi` lets light bounce off walls. `rt_distance`, `rt_sun_size`,
   `rt_light_size` and `rt_half_resolution` set reach, softness and cost. Without such a card the screen-space effects
   stay, and `graphics.ray_tracing` and `spark doctor` say which it is.
+- Virtual geometry: meshes of millions of triangles, thousands of times over. The graphics card picks the detail of every
+  part of every copy by its size on the screen, without cracks, in shadows too, and streams what is in view. Switched on
+  with `spark import --virtual`, `virtual = true` in `spark.import.toml` or a checkbox in the editor, and
+  `mesh:virtualize()` for meshes made in code. `graphics.virtual_error` and `graphics.virtual_memory` set detail and memory.
 - Baked light: `spark bake-light` computes bounced light for everything that stands still, `graphics.lightmap` shows it
   and `light.baked` marks the lamps that go into it.
 - `graphics.clouds`: clouds with volume that move with the wind and throw shadows on the ground and into the haze.

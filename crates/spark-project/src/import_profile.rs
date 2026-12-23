@@ -18,7 +18,7 @@ pub const INVALID_PROFILE_CODE: &str = "SPK-1608";
 
 const ROOT_KEYS: &[&str] = &["format_version", "require_on_export", "textures", "models"];
 const TEXTURE_KEYS: &[&str] = &["role", "codec"];
-const MODEL_KEYS: &[&str] = &["lod"];
+const MODEL_KEYS: &[&str] = &["lod", "virtual"];
 const ROLES: [TextureRole; 2] = [TextureRole::Color, TextureRole::Normal];
 const CODECS: [Format; 4] = [Format::None, Format::Bc3, Format::Bc5, Format::Bc7];
 
@@ -36,12 +36,12 @@ pub fn schema() -> serde_json::Value {
         "file": FILE, "format_version": FORMAT_VERSION, "max_bytes": MAX_PROFILE_BYTES, "invalid_code": INVALID_PROFILE_CODE,
         "keys": ROOT_KEYS, "required": ["format_version"],
         "paths": {"base": "game", "case_sensitive": true, "separator": "/", "wildcards": false},
-        "require_on_export": {"default": ImportProfile::default().require_on_export(), "applies_to": ["textures.codec", "models.lod"]},
+        "require_on_export": {"default": ImportProfile::default().require_on_export(), "applies_to": ["textures.codec", "models.lod", "models.virtual"]},
         "textures": {
             "extensions": ImageData::SOURCE_EXTENSIONS, "keys": TEXTURE_KEYS, "required": ["role"],
             "codecs_by_role": codecs_by_role, "codec_default": "flags"
         },
-        "models": {"extensions": model_import::SOURCE_EXTENSIONS, "keys": MODEL_KEYS, "required": MODEL_KEYS, "lod": [false, true]}
+        "models": {"extensions": model_import::SOURCE_EXTENSIONS, "keys": MODEL_KEYS, "required": [], "lod": [false, true], "virtual": [false, true]}
     })
 }
 
@@ -101,6 +101,8 @@ impl TextureRule {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ModelRule {
     pub lod: bool,
+    /// `virtual`: virtual geometry, clusters that are streamed and refined on the GPU.
+    pub clusters: bool,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -278,7 +280,21 @@ pub fn without_model_rule(text: &str, path: &str) -> Result<String, String> {
 
 fn edit_model_rule(text: &str, path: &str, rule: Option<ModelRule>) -> Result<String, String> {
     check_model_path(path).map_err(|e| invalid(format_args!("models[{path:?}]: {e}")))?;
-    edit_rule(text, path, "models", rule, |p| &mut p.models, |entry, rule| set(entry, "lod", rule.lod))
+    edit_rule(
+        text,
+        path,
+        "models",
+        rule,
+        |p| &mut p.models,
+        |entry, rule| {
+            set(entry, "lod", rule.lod);
+            if rule.clusters {
+                set(entry, "virtual", true);
+            } else {
+                entry.remove("virtual");
+            }
+        },
+    )
 }
 
 fn edit_texture_rule(text: &str, path: &str, rule: Option<TextureRule>) -> Result<String, String> {
@@ -424,10 +440,13 @@ fn check_model_path(path: &str) -> Result<(), String> {
 
 fn parse_model_rule(path: &str, entry: &toml::Value) -> Result<ModelRule, String> {
     check_model_path(path)?;
-    let table = entry.as_table().ok_or("expected a table with lod")?;
+    let table = entry.as_table().ok_or("expected a table with lod or virtual")?;
     known(table, MODEL_KEYS)?;
-    let lod = table.get("lod").and_then(toml::Value::as_bool).ok_or("lod must be true or false")?;
-    Ok(ModelRule { lod })
+    if table.is_empty() {
+        return Err("lod must be true or false".into());
+    }
+    let flag = |key: &str| table.get(key).map_or(Some(false), toml::Value::as_bool).ok_or_else(|| format!("{key} must be true or false"));
+    Ok(ModelRule { lod: flag("lod")?, clusters: flag("virtual")? })
 }
 
 fn check_texture_path(path: &str) -> Result<(), String> {

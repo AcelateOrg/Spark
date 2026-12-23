@@ -203,6 +203,8 @@ impl Renderer {
                 let holes = self.meshes[mesh].as_ref().is_some_and(|g| g.has_alpha);
                 let texture = m.texture.and_then(|t| self.textures.get(t.0 as usize)).is_some_and(|t| t.has_alpha);
                 let masked = obj.terrain().is_none() && cutoff > 0.0 && (holes || m.color.a < cutoff || texture);
+                // So have stand-ins, right where a ray starts: see `Thing::surface`.
+                let masked = masked || assets.mesh_clusters(spark_core::MeshId(mesh as u32)).is_some();
                 ShapeKey { mesh, owner, masked }
             };
             let bounds = obj.local_bounds();
@@ -504,11 +506,18 @@ impl Renderer {
         let base = picture(texture(m.texture));
         let glow = picture(texture(m.emissive_map));
         let sharp = |slot: u32| sharpness(&pictures.views[slot as usize]);
+        // Rays meet the coarse stand-in of virtual geometry, but start from the exact surface: what they hit nearer than
+        // the two are apart is the surface itself.
+        let skin = world.assets.mesh_clusters(spark_core::MeshId(p.key.mesh as u32)).map_or(0.0, |c| {
+            let m = &p.model;
+            let grow = (0..3).map(|i| Vec3::new(m[i], m[i + 4], m[i + 8]).length()).fold(0.0, f32::max);
+            c.table.stand_in_error * grow
+        });
         Thing {
             color: [color[0] * tint[0], color[1] * tint[1], color[2] * tint[2], color[3]],
             glow: [emissive[0], emissive[1], emissive[2], m.alpha_cutoff],
             uv: if ground { [1e3, 1e3, 0.0, 0.0] } else { [m.tiling.x, m.tiling.y, m.offset.x, m.offset.y] },
-            surface: if m.pbr { [m.metallic, m.roughness, 0.0, 0.0] } else { [0.0, 1.0, 0.0, 0.0] },
+            surface: if m.pbr { [m.metallic, m.roughness, skin, 0.0] } else { [0.0, 1.0, skin, 0.0] },
             info: [
                 (shape.at / 4) as u32,
                 (shape.index_at / 4) as u32,

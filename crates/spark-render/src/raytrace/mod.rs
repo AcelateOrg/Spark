@@ -446,6 +446,12 @@ impl Renderer {
                 kinds.push((b.shader, b.variant));
             }
         }
+        for b in Self::virtual_color_batches(&self.virtual_plan) {
+            let kind = (b.shader, b.variant | VARIANT_VIRTUAL);
+            if !kinds.contains(&kind) {
+                kinds.push(kind);
+            }
+        }
         for (shader, variant) in kinds {
             self.ensure_shader_pipeline(shader, (self.scene_format, variant | VARIANT_TRACED, samples));
             self.ensure_shader_pipeline(shader, (FORMAT, variant | VARIANT_TRACE_SURFACE, 1));
@@ -488,6 +494,7 @@ impl Renderer {
         pass.set_bind_group(0, &self.frame_bind_group, &[]);
         let nearest = world.render.filter == spark_core::TextureFilter::Nearest;
         self.draw_solid_batches(&mut pass, nearest, (FORMAT, VARIANT_TRACE_SURFACE), true);
+        self.draw_virtual_for_rays(&mut pass, nearest, FORMAT);
     }
 
     fn trace_prepare(&self, tracer: &mut Tracer, encoder: &mut wgpu::CommandEncoder, world: &World, all_now: bool) {

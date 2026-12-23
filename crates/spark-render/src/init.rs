@@ -619,6 +619,10 @@ impl Renderer {
             });
             crate::layers::Layers::new(&device, frame, mesh, scene_format)
         });
+        let virtual_layouts = (gpu_profile == GpuProfile::Desktop && crate::virtual_geometry::supported(&granted_limits)).then(|| {
+            let traced = tracer.as_ref().map(|t| &t.frame_layout);
+            crate::virtual_geometry::Layouts::new(&device, [&frame_layout, &texture_layout, &shader_layout, &light_shadow_layout], traced)
+        });
         let post_pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("spark post"),
             bind_group_layouts: &[Some(&post_layout), Some(&shader_layout)],
@@ -949,6 +953,11 @@ impl Renderer {
             exposure: crate::exposure::Exposure::probe(adapter),
             gpu_cull,
             meshlets: Default::default(),
+            virtual_layouts,
+            virtual_geometry: None,
+            virtual_plan: Default::default(),
+            depth_pyramid: None,
+            still: false,
             meshes: Vec::new(),
             wire_edges: HashMap::new(),
             mesh_uids: Vec::new(),

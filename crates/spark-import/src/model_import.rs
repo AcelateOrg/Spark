@@ -1,5 +1,6 @@
 //! Portable offline model artifacts. Untrusted artifacts are validated before publication.
 
+pub mod clusters;
 mod dependencies;
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -26,11 +27,28 @@ const MAX_DECODED: usize = 512 * 1024 * 1024;
 const HEADER: usize = 41;
 pub type Simplifier = fn(&MeshData, usize, f32) -> Vec<u32>;
 
+/// What a model is imported with. Part of the cache: other options make it stale.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ImportOptions {
+    /// Simplified versions for distances.
+    pub lod: bool,
+    /// Virtual geometry, in a file of its own beside the cache ([`clusters`]).
+    pub clusters: bool,
+}
+
+impl ImportOptions {
+    fn flags(self) -> u8 {
+        u8::from(self.lod) | u8::from(self.clusters) << 1
+    }
+}
+
 pub struct ModelImportInfo<'a> {
     pub nodes: usize,
     pub clips: usize,
     pub base_triangles: usize,
     pub lod_levels: usize,
+    /// Meshes with virtual geometry, and the triangles their originals have.
+    pub clustered: (usize, u64),
     pub dependencies: &'a BTreeMap<String, [u8; 32]>,
 }
 
@@ -62,6 +80,7 @@ impl PreparedModel {
             clips: self.model.clips.len(),
             base_triangles,
             lod_levels,
+            clustered: (self.clusters.len(), self.clusters.values().map(|c| c.table.triangles).sum()),
             dependencies: &self.model.dependencies,
         }
     }
@@ -140,8 +159,9 @@ fn load_impl(
     let bytes = &*crate::blend::source(&path, bytes, cancelled)?;
     if let Some(cache) = runtime_cache_path(root, &path)
         && let Ok(encoded) = spark_types::vfs::read(&cache)
-        && let Some(model) = decode_with(&path, stamp, bytes, &encoded, with_streams, |file| read_dependency(&path, file))
+        && let Some(mut model) = decode_with(&path, stamp, bytes, &encoded, with_streams, |file| read_dependency(&path, file))
     {
+        clusters::attach(&mut model.prepared, &cache, &encoded);
         return Ok(named(refined(model, &path), bytes));
     }
     let source = path.clone();
@@ -184,15 +204,21 @@ pub fn refined(mut model: PreparedModelWithStreams, path: &Path) -> PreparedMode
     model
 }
 
-pub fn is_current(path: &Path, source: &[u8], cache: &[u8], lod: bool) -> bool {
-    is_current_with(path, source, cache, lod, |file| read_dependency(path, file))
+pub fn is_current(path: &Path, source: &[u8], cache: &[u8], options: ImportOptions) -> bool {
+    is_current_with(path, source, cache, options, |file| read_dependency(path, file))
 }
 
 /// Validate a prepared model against one dependency source, e.g. the staged player pack.
 /// The callback receives the model's parent joined with a validated relative path.
 /// A missing dependency invalidates this cache; no fallback to the authoring directory.
-pub fn is_current_with(path: &Path, source: &[u8], cache: &[u8], lod: bool, read: impl FnMut(&Path) -> Option<Vec<u8>>) -> bool {
-    cache.get(40) == Some(&u8::from(lod)) && decode_with(path, None, source, cache, true, read).is_some()
+pub fn is_current_with(
+    path: &Path,
+    source: &[u8],
+    cache: &[u8],
+    options: ImportOptions,
+    read: impl FnMut(&Path) -> Option<Vec<u8>>,
+) -> bool {
+    cache.get(40) == Some(&options.flags()) && decode_with(path, None, source, cache, true, read).is_some()
 }
 
 pub fn decode(path: &Path, stamp: Option<SystemTime>, source: &[u8], cache: &[u8]) -> Option<PreparedModel> {
@@ -232,7 +258,10 @@ fn decode_v2(raw: &[u8]) -> Option<(PreparedModel, usize)> {
             (MeshData { vertices, indices, shape }, bounds)
         })
         .collect();
-    Some((PreparedModel { path: PathBuf::new(), stamp: None, model, meshes, textures, uv2: Uv2Streams::new() }, read))
+    Some((
+        PreparedModel { path: PathBuf::new(), stamp: None, model, meshes, textures, uv2: Uv2Streams::new(), clusters: Default::default() },
+        read,
+    ))
 }
 
 fn decode_with(
@@ -250,7 +279,7 @@ fn decode_with(
         || cache.len() < HEADER
         || (!legacy && !with_sheen && !full && !cache.starts_with(MAGIC))
         || cache[8..40] != fingerprint(source)
-        || cache[40] > 1
+        || cache[40] > 3
     {
         return None;
     }
@@ -686,7 +715,26 @@ fn valid(prepared: &PreparedModel) -> bool {
 }
 
 pub fn compile(path: &Path, source: &[u8], simplify: Option<Simplifier>) -> Result<Vec<u8>, String> {
-    let (mut prepared, streams) = PreparedModelWithStreams::from_bytes(path.to_path_buf(), None, source)?.into_parts();
+    compile_with(path, source, simplify, None)
+}
+
+/// The cache of a model with virtual geometry and the contents of the cluster file beside it. Without the clusters the
+/// model still loads, with the coarse meshes that stand in for them.
+pub fn compile_clustered(path: &Path, source: &[u8], simplify: Option<Simplifier>) -> Result<(Vec<u8>, Vec<u8>), String> {
+    let mut built = clusters::Meshes::new();
+    let model = compile_with(path, source, simplify, Some(&mut built))?;
+    let file = clusters::encode(&model, built)?;
+    Ok((model, file))
+}
+
+fn compile_with(
+    path: &Path,
+    source: &[u8],
+    simplify: Option<Simplifier>,
+    clusters: Option<&mut clusters::Meshes>,
+) -> Result<Vec<u8>, String> {
+    let options = ImportOptions { lod: simplify.is_some(), clusters: clusters.is_some() };
+    let (mut prepared, mut streams) = PreparedModelWithStreams::from_bytes(path.to_path_buf(), None, source)?.into_parts();
     if let Some((name, _)) = prepared.model.dependencies.iter().find(|(_, hash)| **hash == UNREAD_DEPENDENCY) {
         return Err(format!("cannot cache model '{}': failed to read external dependency '{name}'", path.display()));
     }
@@ -708,6 +756,9 @@ pub fn compile(path: &Path, source: &[u8], simplify: Option<Simplifier>) -> Resu
             None => mesh.vertices.iter().map(|v| map.apply(Vec2::from(v.uv))).collect(),
         };
         bake_tangents_along(mesh, &uvs);
+    }
+    if let Some(built) = clusters {
+        *built = clusters::build(&mut prepared, &mut streams)?;
     }
     if let Some(simplify) = simplify {
         for primitive in prepared.model.meshes.iter_mut().flatten().filter(|primitive| supports_static_lod(primitive)) {
@@ -742,12 +793,13 @@ pub fn compile(path: &Path, source: &[u8], simplify: Option<Simplifier>) -> Resu
             }
         }
     }
-    if supported(path) && uses_newer(source)? {
+    // The older formats look their extra coordinates up in the source, where a simplified mesh has no counterpart.
+    if options.clusters || (supported(path) && uses_newer(source)?) {
         let parts = Parts::capture(&prepared, &streams);
         let data = bincode::serde::encode_to_vec((&prepared, parts), bincode::config::standard()).map_err(|error| error.to_string())?;
-        return pack(FULL_MAGIC, data, source, simplify.is_some());
+        return pack(FULL_MAGIC, data, source, options);
     }
-    encode(&prepared, source, simplify.is_some())
+    encode(&prepared, source, options)
 }
 
 fn uses_newer(source: &[u8]) -> Result<bool, String> {
@@ -756,7 +808,7 @@ fn uses_newer(source: &[u8]) -> Result<bool, String> {
     newer(&json.meshes, &json.materials, &json.extensions_used, json.scenes.len())
 }
 
-fn encode(prepared: &PreparedModel, source: &[u8], lod: bool) -> Result<Vec<u8>, String> {
+fn encode(prepared: &PreparedModel, source: &[u8], options: ImportOptions) -> Result<Vec<u8>, String> {
     let sheen = SheenTable::capture(prepared.model.meshes.iter().flatten().map(|p| &p.material).enumerate());
     let config = bincode::config::standard();
     let (magic, data) = if sheen.is_empty() {
@@ -764,16 +816,16 @@ fn encode(prepared: &PreparedModel, source: &[u8], lod: bool) -> Result<Vec<u8>,
     } else {
         (SHEEN_MAGIC, bincode::serde::encode_to_vec((prepared, sheen), config))
     };
-    pack(magic, data.map_err(|error| error.to_string())?, source, lod)
+    pack(magic, data.map_err(|error| error.to_string())?, source, options)
 }
 
-fn pack(magic: &[u8; 8], data: Vec<u8>, source: &[u8], lod: bool) -> Result<Vec<u8>, String> {
+fn pack(magic: &[u8; 8], data: Vec<u8>, source: &[u8], options: ImportOptions) -> Result<Vec<u8>, String> {
     if data.len() > MAX_DECODED {
         return Err(format!("prepared model is larger than {} MiB", MAX_DECODED >> 20));
     }
     let mut cache = magic.to_vec();
     cache.extend(fingerprint(source));
-    cache.push(u8::from(lod));
+    cache.push(options.flags());
     cache.extend(miniz_oxide::deflate::compress_to_vec_zlib(&data, 6));
     Ok(cache)
 }

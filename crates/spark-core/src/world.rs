@@ -153,6 +153,8 @@ pub struct World {
     pub profile: crate::profile::FrameProfile,
     /// Resolution, texture sampling, custom shaders and post passes.
     pub render: RenderSettings,
+    /// What virtual geometry did in the last drawn frame.
+    pub virtual_stats: crate::render::VirtualStats,
     /// 3D physics: gravity, the pause switch, this frame's collision events, joints and the backend.
     /// Crate-private since ADR 0014 slice 2: outside `spark-core` the only path is [`World::physics`] and
     /// [`World::physics_mut`].

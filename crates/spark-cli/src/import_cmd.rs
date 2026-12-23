@@ -22,7 +22,7 @@
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
-use engine::model_import::{self, Simplifier};
+use engine::model_import::{self, ImportOptions, Simplifier};
 use engine::texture_import::{self, BlockEncoder, Format};
 use serde_json::json;
 use spark_project::assets::Entry;
@@ -30,11 +30,12 @@ use spark_project::import_profile::{self, ImportProfile, ModelRule, TextureRole 
 
 use crate::util::{EXIT_FAILED, EXIT_OK, EXIT_USAGE, print_json, take_flag, take_value};
 
-const USAGE: &str = "usage: spark import [path/to/game] [--asset PATH] [--bc3 | --bc7] [--bc5 | --no-bc5] [--lod] [--force | --check] [--json]\n\
+const USAGE: &str = "usage: spark import [path/to/game] [--asset PATH] [--bc3 | --bc7] [--bc5 | --no-bc5] [--lod] [--virtual] [--force | --check] [--json]\n\
      --asset selects one game-relative texture or glTF path (exact case). Other caches are left untouched.\n\
      Colour textures: BC3 with --bc3, BC7 with --bc7 (both uncompressed without). Normal maps (the file name ends in\n\
      _normal, -normal, .normal, _nrm, _norm or _n): BC5 whenever the import compresses, unless --no-bc5; --bc5\n\
-     compresses them on their own. --lod simplifies meshes, --check writes nothing, --force rebuilds, --json one object.\n\
+     compresses them on their own. --lod simplifies meshes, --virtual builds virtual geometry (clusters streamed by\n\
+     detail, for meshes of a thousand triangles and more), --check writes nothing, --force rebuilds, --json one object.\n\
      Optional spark.import.toml next to game.toml (paths from spark assets, exact case):\n\
        format_version = 1\n\
        require_on_export = false\n\
@@ -43,7 +44,8 @@ const USAGE: &str = "usage: spark import [path/to/game] [--asset PATH] [--bc3 | 
        \"ui/map_n.png\" = { role = \"color\", codec = \"none\" }\n\
        [models]\n\
        \"art/bridge.glb\" = { lod = true }\n\
-     lod = true or false overrides --lod for this model only. Omit the rule to follow --lod.\n\
+       \"art/statue.glb\" = { virtual = true }\n\
+     lod and virtual (true or false, false when left out of a rule) override --lod and --virtual for this model only. Omit the rule to follow the flags.\n\
      Role replaces suffix detection. Omit codec to inherit the flags, or pin none, bc3/bc7 (color) or bc5 (normal).\n\
      --no-bc5 conflicts with pinned bc5. Set require_on_export = true to require pinned caches when building.";
 
@@ -155,17 +157,19 @@ fn simplify(mesh: &engine::MeshData, target: usize, error: f32) -> Vec<u32> {
 }
 
 /// The `import` object of a model in `--json`: counts, available animations (seconds) and dependencies.
-fn model_details(path: &Path, contents: &[u8], artifact: &[u8]) -> serde_json::Value {
+fn model_details(path: &Path, cache: &Path, contents: &[u8], artifact: &[u8]) -> serde_json::Value {
     let Some(prepared) = model_import::decode_with_streams(path, None, contents, artifact) else {
         return serde_json::Value::Null;
     };
-    let prepared = model_import::refined(prepared, path);
+    let mut prepared = model_import::refined(prepared, path);
+    model_import::clusters::attach_to(&mut prepared, cache, artifact);
     let info = prepared.import_info();
     json!({
         "nodes": info.nodes, "clips": info.clips, "triangles": info.base_triangles, "lod_levels": info.lod_levels,
         "animations": prepared.prepared().model.clips.iter().map(|clip| json!({
             "name": clip.name, "duration": clip.duration
         })).collect::<Vec<_>>(),
+        "virtual_meshes": info.clustered.0, "virtual_triangles": info.clustered.1,
         "dependencies": info.dependencies.iter().map(|(path, hash)| json!({
             "path": path, "sha256": engine::sha256::hex(hash)
         })).collect::<Vec<_>>(),
@@ -258,7 +262,10 @@ impl Report {
             Some(Pin::Texture(rule, requested)) => {
                 format!("{line} [{}: {} requested {}]", import_profile::FILE, rule.role.label(), requested.label())
             }
-            Some(Pin::Model(rule)) => format!("{line} [{}: lod = {}]", import_profile::FILE, rule.lod),
+            Some(Pin::Model(rule)) => {
+                let clusters = if rule.clusters { ", virtual = true" } else { "" };
+                format!("{line} [{}: lod = {}{clusters}]", import_profile::FILE, rule.lod)
+            }
             None => line,
         }
     }
@@ -277,6 +284,7 @@ impl Report {
             }
             Some(Pin::Model(rule)) => {
                 report["requested_lod"] = rule.lod.into();
+                report["requested_virtual"] = rule.clusters.into();
                 report["lod_source"] = import_profile::FILE.into();
                 report["required_on_export"] = require_on_export.into();
             }
@@ -306,7 +314,7 @@ struct Import<'a> {
     root: &'a Path,
     profile: ImportProfile,
     codecs: Codecs,
-    lod: bool,
+    options: ImportOptions,
     force: bool,
     check: bool,
     json: bool,
@@ -319,8 +327,8 @@ impl Import<'_> {
         let failed = |error| Report { error: Some(error), ..Report::new(entry, "error") };
         if model_import::supported(&source) {
             let rule = self.profile.model(&entry.path);
-            let lod = rule.map_or(self.lod, |rule| rule.lod);
-            let mut report = self.model(entry, &source, lod).unwrap_or_else(failed);
+            let options = rule.map_or(self.options, |rule| ImportOptions { lod: rule.lod, clusters: rule.clusters });
+            let mut report = self.model(entry, &source, options).unwrap_or_else(failed);
             report.profile = rule.map(Pin::Model);
             return report;
         }
@@ -332,22 +340,33 @@ impl Import<'_> {
     }
 
     /// Bake and check the same effective option, regardless of how it was selected.
-    fn model(&self, entry: &Entry, source: &Path, lod: bool) -> Result<Report, String> {
+    fn model(&self, entry: &Entry, source: &Path, options: ImportOptions) -> Result<Report, String> {
         let cache = model_import::cache_path(self.root, source).ok_or("invalid cache path")?;
         let contents = engine::blend::read(source)?;
         if !self.force
             && let Ok(cached) = engine::vfs::read(&cache)
-            && model_import::is_current(source, &contents, &cached, lod)
+            && model_import::is_current(source, &contents, &cached, options)
+            && (!options.clusters || model_import::clusters::current(&cache, &cached))
         {
-            let details = self.json.then(|| model_details(source, &contents, &cached));
+            let details = self.json.then(|| model_details(source, &cache, &contents, &cached));
             return Ok(Report { bytes: Some(cached.len() as u64), details, ..Report::new(entry, "current") });
         }
         if self.check {
             return Err("cache is missing, stale or imported with different options".to_owned());
         }
-        let artifact = model_import::compile(source, &contents, lod.then_some(simplify as Simplifier))?;
+        let simplify = options.lod.then_some(simplify as Simplifier);
+        let pages = model_import::clusters::file_of(&cache);
+        let artifact = if options.clusters {
+            let (artifact, clusters) = model_import::compile_clustered(source, &contents, simplify)?;
+            write_cache(self.root, &pages, &clusters)?;
+            artifact
+        } else {
+            // Clusters of an earlier import would only take room.
+            let _ = std::fs::remove_file(&pages);
+            model_import::compile(source, &contents, simplify)?
+        };
         write_cache(self.root, &cache, &artifact)?;
-        let details = self.json.then(|| model_details(source, &contents, &artifact));
+        let details = self.json.then(|| model_details(source, &cache, &contents, &artifact));
         Ok(Report { bytes: Some(artifact.len() as u64), details, ..Report::new(entry, "imported") })
     }
 
@@ -439,6 +458,7 @@ pub fn run(mut args: Vec<String>) -> i32 {
     let (bc3, bc7) = (take_flag(&mut args, "--bc3"), take_flag(&mut args, "--bc7"));
     let (bc5, no_bc5) = (take_flag(&mut args, "--bc5"), take_flag(&mut args, "--no-bc5"));
     let lod = take_flag(&mut args, "--lod");
+    let clusters = take_flag(&mut args, "--virtual");
     let force = take_flag(&mut args, "--force");
     let check = take_flag(&mut args, "--check");
     let codecs = match Codecs::from_flags(bc3, bc7, bc5, no_bc5) {
@@ -458,7 +478,7 @@ pub fn run(mut args: Vec<String>) -> i32 {
         Ok(plan) => plan,
         Err(error) => return fail(json_output, EXIT_FAILED, &error),
     };
-    let settings = Import { root: &root, profile, codecs, lod, force, check, json: json_output };
+    let settings = Import { root: &root, profile, codecs, options: ImportOptions { lod, clusters }, force, check, json: json_output };
     let mut results = Vec::new();
     let mut ok = true;
     for entry in &entries {
@@ -475,7 +495,7 @@ pub fn run(mut args: Vec<String>) -> i32 {
         print_json(&json!({
             "command": "import", "ok": ok, "cache_format": 2,
             "import_profile": {"format_version": import_profile::FORMAT_VERSION, "require_on_export": settings.profile.require_on_export()},
-            "color": codecs.color.label(), "normals": codecs.normals.label(), "lod": lod,
+            "color": codecs.color.label(), "normals": codecs.normals.label(), "lod": lod, "virtual": clusters,
             "assets": results,
         }));
     }

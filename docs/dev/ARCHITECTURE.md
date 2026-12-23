@@ -17,7 +17,7 @@ spark-web ───────────────────────�
 
 device backends, spark-script, spark-scene, spark-devtools, spark-project, spark-api → spark-core
 spark-core → spark-types, spark-ui, spark-nav, spark-anim, spark-import, spark-video, spark-codecs, spark-reflect
-spark-anim → spark-import → spark-codecs, spark-types
+spark-anim → spark-import → spark-codecs, spark-clusters → spark-types
 spark-ui, spark-nav → spark-types → spark-reflect → spark-reflect-derive
 ```
 
@@ -28,6 +28,7 @@ spark-ui, spark-nav → spark-types → spark-reflect → spark-reflect-derive
 | `spark-web` | Experimental browser host, not a desktop release target |
 | `spark-nav` | Navigation grids, polygon navmeshes, A*/funnel pathfinding, carving, area painting, and local avoidance |
 | `spark-ui` | 2D canvas batching, HarfRust text shaping, fontdue glyph rasterization and immediate-mode UI layout/widgets |
+| `spark-clusters` | Builds the cluster hierarchies of virtual geometry and their coarse stand-ins (meshoptimizer) |
 | `spark-import` | 3D model importers (glTF/GLB/FBX, `.blend` through an installed Blender), prepared model staging/caching, and texture import/mip caching |
 | `spark-anim` | Skeletal animation state machines, blend trees, 2-bone/look-at IK, motion matching, and 2D skeletons |
 | `spark-core` | `World`, scene graph, assets store, time, events, scheduler, commands/history, documents, snapshots, and `World`-level orchestration over `spark-types`/`spark-nav`/`spark-ui`/`spark-import`/`spark-anim` |
@@ -95,9 +96,13 @@ supplies their scenarios and reference images. Small codec samples stay beside t
   peak VRAM: `spark report` does not infer a peak from an allocator snapshot. The editor's GPU timer
   covers completed render-graph pairs, excluding editor UI and probe captures.
 - Opt-in meshlet LOD supports terrain and eligible opaque, static, single-instance glTF draws with
-  imported levels on Windows and Linux. A worker prepares patches of at most 128 triangles from
+  imported levels outside the browser. A worker prepares patches of at most 128 triangles from
   one bounded mesh snapshot (16 MiB). A candidate must preserve its oriented boundary edges.
   This compute path needs six storage bindings, not the baseline device minimum.
+- Virtual geometry (`spark-render/src/virtual_geometry`, [ADR 0019](adr/0019-virtual-geometry.md)) draws meshes that have a
+  cluster hierarchy. All of it is off until the first such mesh is loaded. It runs compute passes before the shadow maps and
+  once more in the middle of the 3D picture, which is then drawn in two halves. Twelve storage buffers per stage are needed;
+  otherwise the coarse stand-in of the mesh is drawn like any other.
 - Particle streams (`graphics/particle-bursts` in the kit) default to CPU. `burst_gpu` handles
   a single world-space additive shower; overlapping bursts or edits continue on CPU. Persistent
   `set_compute(true)` streams integrate motion and generate vertices on the GPU. Births, lifetime,

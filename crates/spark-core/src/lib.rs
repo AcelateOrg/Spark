@@ -113,6 +113,7 @@ pub mod trail;
 pub use spark_ui::ui;
 pub mod vehicle;
 pub use spark_types::vfs;
+pub use spark_types::virtual_mesh;
 pub use spark_types::web_disk;
 pub mod video;
 pub mod view;

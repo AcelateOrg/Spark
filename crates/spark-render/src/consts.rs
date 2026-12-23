@@ -48,6 +48,8 @@ pub(crate) const VARIANT_LIGHTMAP: u16 = 1024;
 pub(crate) const VARIANT_TRACED: u16 = 2048;
 /// Draws normal and roughness for the rays to start from.
 pub(crate) const VARIANT_TRACE_SURFACE: u16 = 4096;
+/// Drawn from the clusters of virtual geometry (see `virtual_geometry.rs`).
+pub(crate) const VARIANT_VIRTUAL: u16 = 8192;
 
 pub(crate) fn geometry_variant(view: spark_core::render::DebugView) -> u16 {
     use spark_core::render::DebugView;

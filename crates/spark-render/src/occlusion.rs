@@ -347,6 +347,7 @@ impl Renderer {
     /// frame is recorded.
     pub(crate) fn forget_occlusion(&mut self) {
         self.occlusion.forget();
+        self.depth_pyramid = None;
     }
 
     /// A new scene target: also drop the grid and its bind group, which read the old target's depth view. Keying the

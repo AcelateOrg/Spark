@@ -69,12 +69,16 @@ impl Renderer {
                 continue; // nothing was drawn yet: the next frame knows the format
             }
             let plain = if kind == ShaderKind::Surface { &self.mesh_pipeline_layout } else { &self.post_pipeline_layout };
-            let (layers, tracer) = (&self.layers, &self.tracer);
+            let (layers, tracer, clusters) = (&self.layers, &self.tracer, &self.virtual_layouts);
             let device = &self.device;
             let warm = |_, shaders: &mut [GpuShader]| {
                 for shader in shaders.iter_mut().filter(|s| s.kind == kind && s.module.is_some() && s.pipelines.is_empty()) {
                     for key in &keys {
-                        ensure_pipeline(device, surface_layout(plain, layers, tracer, key.1), shader, *key);
+                        let layout = match kind {
+                            ShaderKind::Surface => surface_layout(plain, layers, tracer, clusters, key.1),
+                            _ => plain,
+                        };
+                        ensure_pipeline(device, layout, shader, *key);
                     }
                 }
             };
@@ -124,7 +128,7 @@ impl Renderer {
             ShaderRef::Fx(k) => &mut self.built_in_post[k as usize],
         };
         let layout = match s.kind {
-            ShaderKind::Surface => surface_layout(&self.mesh_pipeline_layout, &self.layers, &self.tracer, key.1),
+            ShaderKind::Surface => surface_layout(&self.mesh_pipeline_layout, &self.layers, &self.tracer, &self.virtual_layouts, key.1),
             ShaderKind::Post => &self.post_pipeline_layout,
             ShaderKind::Compute => return false,
         };
@@ -156,16 +160,19 @@ impl Renderer {
     }
 }
 
-/// The frame group of some variants has more in it.
+/// The frame group of some variants has more in it, and clusters have an object group of their own.
 fn surface_layout<'a>(
     plain: &'a wgpu::PipelineLayout,
     layers: &'a Option<crate::layers::Layers>,
     tracer: &'a Option<crate::raytrace::Tracer>,
+    clusters: &'a Option<crate::virtual_geometry::Layouts>,
     variant: u16,
 ) -> &'a wgpu::PipelineLayout {
-    match (layers, tracer) {
-        (Some(layers), _) if variant & VARIANT_LAYERED != 0 => &layers.mesh_layout,
-        (_, Some(tracer)) if variant & VARIANT_TRACED != 0 => &tracer.mesh_layout,
+    let has = |bit: u16| variant & bit != 0;
+    match (layers, clusters, tracer) {
+        (Some(layers), _, _) if has(VARIANT_LAYERED) => &layers.mesh_layout,
+        (_, Some(clusters), _) if has(VARIANT_VIRTUAL) => clusters.surface(has(VARIANT_TRACED)),
+        (_, _, Some(tracer)) if has(VARIANT_TRACED) => &tracer.mesh_layout,
         _ => plain,
     }
 }
@@ -189,6 +196,10 @@ pub(crate) fn gpu_shader(
         source.to_mut().push_str(crate::raytrace::SURFACE);
     }
     let own_depth = data.source.contains("fn spark_fs_raster(");
+    if data.kind == ShaderKind::Surface && crate::virtual_geometry::supported(&device.limits()) {
+        source.to_mut().push_str(crate::virtual_geometry::SURFACE);
+    }
+    let moves = data.kind == ShaderKind::Surface && source.contains("= vertex(spark_turned(");
     let module = crate::gpu_util::wgsl(device, &data.name, source);
     let mut errors = Vec::new();
     let module = match crate::gpu_util::scope_error(scope) {
@@ -213,6 +224,7 @@ pub(crate) fn gpu_shader(
         resources,
         textures: data.textures,
         buffers: data.buffers,
+        moves,
     }
 }
 
@@ -327,12 +339,17 @@ pub(crate) fn ensure_pipeline(device: &wgpu::Device, layout: &wgpu::PipelineLayo
         constants.push(("SPARK_ADDS_LIGHT", f64::from(u8::from(variant & VARIANT_ADDITIVE != 0))));
     }
     let surface = s.kind == ShaderKind::Surface;
+    let clusters = surface && variant & VARIANT_VIRTUAL != 0;
+    // The vertices come from the clusters; what else a mesh has is read only where it is used.
+    let extra = [("SPARK_VIRTUAL_UV2", f64::from(u8::from(uv2))), ("SPARK_VIRTUAL_FABRIC", f64::from(u8::from(fabric)))];
     let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
         label: Some(&s.name),
         layout: Some(layout),
         vertex: wgpu::VertexState {
             module,
             entry_point: Some(match (fabric, uv2) {
+                (false, false) if clusters => "spark_virtual_vs",
+                _ if clusters => "spark_virtual_extra_vs",
                 (false, false) => "spark_vs",
                 (true, false) => "spark_sheen_vs",
                 (false, true) if baked => "spark_light_vs",
@@ -340,8 +357,11 @@ pub(crate) fn ensure_pipeline(device: &wgpu::Device, layout: &wgpu::PipelineLayo
                 (false, true) => "spark_uv2_vs",
                 (true, true) => "spark_sheen_uv2_vs",
             }),
-            compilation_options: Default::default(),
-            buffers: if !surface {
+            compilation_options: wgpu::PipelineCompilationOptions {
+                constants: if clusters && (fabric || uv2) { &extra } else { &[] },
+                ..Default::default()
+            },
+            buffers: if !surface || clusters {
                 &[]
             } else if uv2 {
                 &vertex_buffers

@@ -83,11 +83,12 @@ mod texture_stream;
 mod transmission;
 mod uniforms;
 mod views;
+mod virtual_geometry;
 mod windows;
 
 pub use gi_probes::{bake_gi, bake_gi_room};
 pub use limits::{GpuProfile, shared_device_features};
 pub use pass_graph::{ViewGpuSample, ViewProfiler};
 pub use renderer::Renderer;
-pub use stats::{DiffuseGi, FrameStats, GpuInfo, MeshletStats, ProbeRefresh, SceneResidency};
+pub use stats::{DiffuseGi, FrameStats, GpuInfo, MeshletStats, ProbeRefresh, SceneResidency, VirtualStats};
 pub use wgpu;

@@ -9,13 +9,16 @@ use crate::model::{ModelData, ModelId};
 use crate::shader::{ShaderData, ShaderId};
 use crate::texture_import::{self, TextureMips};
 use spark_import::sink::SheenStreams;
+use spark_types::virtual_mesh::VirtualMesh;
 
 mod cloth;
+mod clusters;
 pub mod guid;
 mod hot_reload;
 
 pub(crate) use cloth::ClothCheckpoint;
 pub use cloth::ClothMeshLease;
+pub use clusters::{ClusterJob, FinishedClusters};
 pub use guid::*;
 
 pub use spark_types::{CUBE_FACES, CubemapId, ImageData, MAX_IMAGE_SIDE, MeshId, TextureId};
@@ -122,16 +125,20 @@ struct MeshSlot {
     bounds: Aabb,
     sheen_uvs: Option<Box<[[f32; 4]]>>,
     uv2: Option<Box<[[f32; 2]]>>,
+    /// Virtual geometry: `mesh` is then its coarse stand-in.
+    clusters: Option<std::sync::Arc<VirtualMesh>>,
+    /// Draw the stand-in all the same.
+    clusters_off: bool,
 }
 
 impl MeshSlot {
     fn new(mesh: MeshData) -> Self {
-        Self { bounds: mesh.bounds(), mesh, sheen_uvs: None, uv2: None }
+        Self { bounds: mesh.bounds(), mesh, ..Self::default() }
     }
 
     fn bytes(&self) -> u64 {
         let streams = self.sheen_uvs.as_deref().map_or(0, std::mem::size_of_val) + self.uv2.as_deref().map_or(0, std::mem::size_of_val);
-        mesh_bytes(&self.mesh) + streams as u64
+        mesh_bytes(&self.mesh) + streams as u64 + self.clusters.as_ref().map_or(0, |c| c.bytes())
     }
 }
 
@@ -308,7 +315,9 @@ impl Assets {
             }
             return id;
         }
-        self.add_prepared_mesh(slot.clone(), self.mesh_source(base).clone())
+        // Clusters cannot bend.
+        let slot = MeshSlot { clusters: None, ..slot.clone() };
+        self.add_prepared_mesh(slot, self.mesh_source(base).clone())
     }
 
     /// Register a runtime mesh with independent RGB.xy and roughness.zw channels
@@ -326,6 +335,9 @@ impl Assets {
         let slot = self.meshes.get_mut(i).ok_or("the mesh was freed")?;
         if let Some(uvs) = &uvs {
             validate_uv2(&slot.mesh, uvs)?;
+        }
+        if slot.clusters.is_some() {
+            return Err("this mesh has virtual geometry: set its second UV set before virtualize".into());
         }
         slot.uv2 = uvs;
         self.renew_mesh(i);
@@ -457,6 +469,7 @@ impl Assets {
                 slot.sheen_uvs = None;
                 slot.uv2 = None;
             }
+            slot.clusters = None;
             slot.mesh.vertices = vertices;
             slot.bounds = slot.mesh.bounds();
             self.mesh_versions[i] += 1;
@@ -874,7 +887,7 @@ impl Assets {
         if let Some(&id) = self.model_paths.get(&full) {
             return Ok(id);
         }
-        let PreparedModel { path: source, stamp, mut model, meshes, textures, mut uv2 } = prepared;
+        let PreparedModel { path: source, stamp, mut model, meshes, textures, mut uv2, mut clusters } = prepared;
         if source != full || crate::vfs::modified(&full) != stamp {
             return Err(format!("model '{path}' changed during loading; start the load again"));
         }
@@ -901,7 +914,8 @@ impl Assets {
             .enumerate()
             .map(|(i, (mesh, bounds))| {
                 let id = MeshId(i as u32);
-                let slot = MeshSlot { mesh, bounds, sheen_uvs: streams.remove(&id), uv2: uv2.remove(&id) };
+                let slot = MeshSlot { mesh, bounds, sheen_uvs: streams.remove(&id), uv2: uv2.remove(&id), ..MeshSlot::default() };
+                let slot = MeshSlot { clusters: clusters.remove(&id).map(std::sync::Arc::new), ..slot };
                 self.add_prepared_mesh(slot, MeshSource::RuntimeOnly)
             })
             .collect();

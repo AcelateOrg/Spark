@@ -555,7 +555,31 @@ impl LuaMesh {
 }
 
 impl UserData for LuaMesh {
+    fn add_fields<F: UserDataFields<Self>>(f: &mut F) {
+        f.add_field_method_get("triangles", |lua, this| with(lua, |w| Ok(w.assets.mesh_triangles(this.0))));
+        f.add_field_method_get("virtual_geometry", |lua, this| with(lua, |w| Ok(w.assets.mesh_clusters_state(this.0).1)));
+        f.add_field_method_set("virtual_geometry", |lua, this, on: bool| {
+            with(lua, |w| {
+                if w.assets.use_mesh_clusters(this.0, on) || !on {
+                    return Ok(());
+                }
+                Err(rt("mesh.virtual_geometry: this mesh has no clusters; build them with mesh:virtualize() or import the model with virtual = true"))
+            })
+        });
+    }
     fn add_methods<M: UserDataMethods<Self>>(m: &mut M) {
+        m.add_method("virtualize", |lua, this, options: Option<Table>| {
+            const DEFAULT: usize = 32 * 1024;
+            let fallback = match &options {
+                Some(t) => {
+                    crate::convert::check_table_keys(t, "mesh:virtualize", &["fallback"])?;
+                    t.get::<Option<f64>>("fallback")?.map_or(DEFAULT, |n| n.clamp(64.0, 4e6) as usize)
+                }
+                None => DEFAULT,
+            };
+            let job = with(lua, |w| w.assets.cluster_job(this.0, fallback).map_err(|e| rt(format!("mesh:virtualize: {e}"))))?;
+            crate::loading::virtualize(lua, job, format!("Mesh(#{})", this.0.0))
+        });
         m.add_method("free", |lua, this, ()| {
             with(lua, |w| {
                 if this.1.is_none() && w.assets.free_mesh(this.0) {

@@ -965,7 +965,7 @@ pub(crate) fn prepare_game_files(files: &mut Vec<PathBuf>) -> Result<(), String>
     files.retain(|path| {
         let Ok(cache) = path.strip_prefix("spark-import") else { return true };
         match cache.extension().and_then(|ext| ext.to_str()) {
-            Some("sptex" | "spmdl") => shipped.contains(&cache.with_extension("")),
+            Some("sptex" | "spmdl" | "spvgm") => shipped.contains(&cache.with_extension("")),
             _ => true,
         }
     });
@@ -1012,16 +1012,26 @@ pub(crate) fn verify_pinned_assets(
         let path = Path::new(name);
         let cache = model_import::cache_path(Path::new(""), path).ok_or_else(|| format!("{FILE}: invalid asset path '{name}'"))?;
         let problem = |why: String| {
-            format!("{FILE}: '{name}' requires a current .spmdl (lod={}). {why}. Run 'spark import . --asset {name:?}'", rule.lod)
+            format!(
+                "{FILE}: '{name}' requires a current .spmdl (lod={}, virtual={}). {why}. Run 'spark import . --asset {name:?}'",
+                rule.lod, rule.clusters
+            )
         };
         let source = read(name).map_err(problem)?;
         let bytes = read(&cache.to_string_lossy().replace('\\', "/")).map_err(problem)?;
         // Resolve external glTF buffers and images in the same stage, never against the source tree or the host's cwd.
         let mut missing = None;
-        if !model_import::is_current_with(path, &source, &bytes, rule.lod, |dependency| {
+        let options = model_import::ImportOptions { lod: rule.lod, clusters: rule.clusters };
+        if !model_import::is_current_with(path, &source, &bytes, options, |dependency| {
             read(&dependency.to_string_lossy().replace('\\', "/")).map_err(|why| missing = Some(why)).ok()
         }) {
             return Err(problem(missing.unwrap_or_else(|| "Stale or invalid model cache, dependency or LOD setting".to_owned())));
+        }
+        if rule.clusters {
+            let pages = model_import::clusters::file_of(&cache).to_string_lossy().replace('\\', "/");
+            if !model_import::clusters::belongs(&read(&pages).map_err(problem)?, &bytes) {
+                return Err(problem("The clusters belong to another import".to_owned()));
+            }
         }
     }
     Ok(())
