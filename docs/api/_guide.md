@@ -1024,6 +1024,11 @@ half radians for turns); `tolerance = 0` keeps every key. The file is watched li
 - `hero:ik("foot", { upper = "thigh.L", lower = "shin.L", tip = "foot.L", target = point, pole = point?, weight = 1 })` bends a limb to a
   target; `hero:ik("head", { bone = "head", target = enemy, axis = vec3(0, 0, -1), limit = 1.2 })` turns a bone to it. Set again to move the
   target; `hero:ik("foot", nil)` removes it.
+- `hero:ik("tail", { root = "tail.1", tip = "tail.9", target = point, pole = point?, weight = 1 })` bends a chain of any length (tails,
+  tentacles, spines, cranes) so that its last bone reaches the target; the bones between lean to `pole`.
+- `hero:ik("rope", { root = "bone.1", tip = "bone.20", spline = curve, offset = 0, twist = 0 })` lays a chain along a `Spline` in world
+  space. The first bone moves to the curve, `offset` metres from its start, and the bones keep their lengths; a chain longer
+  than the curve goes on straight. Raise `offset` every frame and the chain crawls along the curve.
 - `hero:foot_ik({ left = { upper = "thigh.L", lower = "shin.L", tip = "foot.L" }, right = { ... }, pelvis = "hips" })` plants the
   feet on stairs and slopes every frame: a ray from each animated foot finds the ground (physics bodies, `layers` to
   filter), the foot moves there (`foot_height` above, default 0.08 m) and tilts to the slope, and the pelvis lowers so the
@@ -2105,7 +2110,7 @@ graphics.wind = vec3(0.4, 0, 0.1)
 
 ## Vehicles
 
-A raycast-wheel car is a component on an object with a dynamic body: describe the wheels, say which ones steer,
+A vehicle is a component on an object with a dynamic body. The most common one is a raycast-wheel car: describe the wheels, say which ones steer,
 drive and brake, then set the input fields. `vehicle.attach` builds it in one call and returns the handle. A level can
 also author it as a `[node.vehicle]` table (see [scene files](../SCENE_FORMAT.md#vehicles)); then `vehicle.of(car)` returns
 the handle for the car the file made.
@@ -2170,6 +2175,54 @@ v.throttle = 1
 print(v.rpm, v.gear, v.wheels[3].slip_angle)
 v:shift(2) -- an explicit shift makes the gearbox manual
 ```
+
+The same component makes everything else that drives, swims and flies. All of it can be mixed: wheels under a plane, wings
+on a car, a screw behind a tank.
+
+- `tracks = { speed = 14, turn = 1 }` turns wheels into two tracks: those left of the middle and those right of it. `steer`
+  makes one side faster, also on the spot. `engine_force` has to beat the weight: about half of `mass * 9.8`. Scroll the track
+  texture with `v.wheels[i].spin`.
+- `balance = true` holds up a machine whose wheels stand in one line and leans it into turns. The steering narrows with
+  speed. After a crash on its side nobody holds it. A machine without wheels, such as a helicopter or a hovercraft, is held
+  level instead and tilts up to `max_lean` with `pitch` and `roll`.
+- `thrusters` push at a point of the body: `throttle` runs them, or `pitch`, `roll` and `steer` with `control`. `medium = "water"`
+  makes a ship's screw that does nothing in the air; `swing` turns an outboard motor with `steer` and tilts a rotor.
+- `wings` lift across the flow of air or water, drag, and stall when they meet it too steeply (`v.stalled`). `control` makes
+  ailerons (`"roll"`), an elevator (`"pitch"`) or a rudder (`"yaw"`): the engine works out which way each must turn from where it
+  sits. In water a wing is a keel, a rudder or a hydrofoil. The body floats by its own colliders and the density of the water.
+
+```luau
+-- A small plane: mass 900, about 30 m/s to take off.
+local v = vehicle.attach(plane, {
+    wheels = {
+        { position = vec3(-1.2, -0.4, 0.5), brake = true }, -- a little behind the centre of mass
+        { position = vec3(1.2, -0.4, 0.5), brake = true },
+        { position = vec3(0, -0.4, -2.5), steer = true },
+    },
+    thrusters = { { position = vec3(0, 0, -2), force = 5000, top_speed = 90 } },
+    wings = {
+        { position = vec3(-2.5, 0.2, 0.1), area = 8, angle = 0.05, control = "roll", swing = 0.12 },
+        { position = vec3(2.5, 0.2, 0.1), area = 8, angle = 0.05, control = "roll", swing = 0.12 },
+        { position = vec3(0, 0.2, 4), area = 2.5, control = "pitch" },
+        { position = vec3(0, 0.8, 4), up = vec3(1, 0, 0), area = 1.6, aspect = 2, control = "yaw" },
+    },
+})
+-- A motor boat.
+vehicle.attach(boat, {
+    thrusters = { { position = vec3(0, -0.4, 2.2), force = 9000, medium = "water", swing = 0.35 } },
+    wings = { { position = vec3(0, -0.4, 1), up = vec3(1, 0, 0), area = 0.8, aspect = 1 } }, -- a keel, behind the middle
+})
+-- A motorcycle and a tank.
+vehicle.attach(bike, { balance = true, max_steer = 0.6, engine_force = 2500, wheels = {
+    { position = vec3(0, 0, -0.7), steer = true, brake = true },
+    { position = vec3(0, 0, 0.7), drive = true, brake = true },
+} })
+vehicle.attach(tank, { tracks = { speed = 12, turn = 0.9 }, engine_force = 200000, brake_force = 300000, wheels = road_wheels })
+```
+
+A helicopter is one thruster with `direction = vec3(0, 1, 0)`, one with `control = "yaw"` and `direction = vec3(1, 0, 0)` on the
+tail at the height of the centre of mass, `balance = { max_lean = 0.35 }` and a body with `angular_damping`. Without `balance`
+give the rotor `swing = 0.1` and hold it level by hand.
 
 ## Cloth
 
@@ -2484,6 +2537,37 @@ Behavior trees (`ai.tree(node) -> BehaviorTree`):
   conditions it already passed, so a running branch stops (the player hid behind a wall) and the selector falls through
   to the next branch. `tree:blackboard(agent)` returns that table, `tree:reset(agent?)` drops the state. Pass the agent
   the tree controls; a tree can be shared by a whole group.
+
+State trees (`ai.states(root) -> StateTree`) fit logic that stays in one state for a while: bosses, doors, quests, rounds.
+
+```lua
+local BOSS = ai.states({
+    { name = "sleep", go = { { to = "fight", on = "hurt" } } },
+    { name = "fight", pick = "score",
+        go = { { to = "rage", when = function(boss, board) return board.health < 30 end } },
+        { name = "swing", score = function(boss, board) return board.near and 2 or 0 end,
+          enter = function(boss, board) boss:play("swing") end,
+          go = { { to = "fight", after = 1.2 } } },
+        { name = "chase", run = function(boss, board) ai.move_to(boss, board.target, 4) end,
+          go = { { to = "fight", after = 0.5 } } },
+    },
+    { name = "rage", enter = function(boss, board) boss:play("roar") end },
+})
+function update(dt)
+    BOSS:blackboard(boss).health = health
+    BOSS:tick(boss, dt)
+end
+function on_hit() BOSS:send(boss, "hurt") end
+```
+
+- A state may have states inside; the innermost one and all its parents are active together. A state is entered through
+  its first inner state whose `when` allows it, or with `pick = "score"` through the one with the highest `score`.
+- `enter` runs once, `run` every tick, `exit` once. `run` ends the state by returning `"success"` or `"failure"`.
+- `go` lists where to go, checked after `run`, the innermost state first: `on` (`"success"`, `"failure"`, `"done"` or an event
+  from `tree:send`), `after` seconds, `when`. A rule whose target may not be entered now is passed over. Parents that both
+  states share are neither left nor entered again. A state that ends without a rule for it makes the tree choose from the top.
+- One tree serves any number of agents; each has its own `tree:blackboard(agent)`. `tree:state(agent)` is a path such as
+  `"fight/chase"`, `tree:is_in(agent, "fight")` is true for the inner states too.
 
 Perception (`ai.perceive(obj, { sight = ..., hearing = ... })`):
 

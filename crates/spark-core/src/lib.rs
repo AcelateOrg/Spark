@@ -167,7 +167,10 @@ pub use terrain::{Terrain, TerrainComponent, TerrainId, TerrainLayer, TerrainSpe
 pub use text::{FontId, Fonts};
 pub use time::Time;
 pub use ui::{Rect, Ui, UiStyle};
-pub use vehicle::{Differential, Drivetrain, Tire, TorquePoint, Vehicle, VehicleInput, VehicleTuning, Wheel, WheelState};
+pub use vehicle::{
+    Balance, Control, Differential, Drivetrain, Medium, Thruster, Tire, TorquePoint, Tracks, Vehicle, VehicleInput, VehicleTuning, Wheel,
+    WheelState, Wing,
+};
 pub use video::{Video, VideoId, VideoOptions, Videos};
 pub use world::{Cursor, Level, ScriptFailure, ServeSettings, WindowSettings, World};
 

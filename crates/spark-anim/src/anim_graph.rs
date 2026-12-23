@@ -832,6 +832,120 @@ pub enum Ik {
     TwoBone { upper: usize, lower: usize, end: usize, target: Vec3, pole: Option<Vec3>, weight: f32 },
     /// A bone turns its `axis` (its own space) to `target`, at most `limit` radians away from the clip.
     LookAt { bone: usize, axis: Vec3, target: Vec3, limit: f32, weight: f32 },
+    /// A chain of any length bends so that its last bone reaches `target`; the middle leans to `pole`.
+    Chain { bones: Vec<usize>, target: Vec3, pole: Option<Vec3>, weight: f32 },
+    /// A chain lies along a line in world space, starting `offset` metres from its beginning. `twist` radians are
+    /// spread over the bones.
+    Curve { bones: Vec<usize>, line: std::sync::Arc<[Vec3]>, offset: f32, twist: f32, weight: f32 },
+}
+
+/// The most bones one chain may have.
+pub const MAX_CHAIN: usize = 128;
+
+/// New places of the joints of a chain whose first joint stays and whose last one goes to `target` (FABRIK). The
+/// distances between the joints stay.
+pub fn solve_chain(joints: &[Vec3], target: Vec3, pole: Option<Vec3>) -> Vec<Vec3> {
+    let mut out = joints.to_vec();
+    let last = joints.len().saturating_sub(1);
+    if last == 0 || !target.is_finite() || joints.iter().any(|p| !p.is_finite()) {
+        return out;
+    }
+    let lengths: Vec<f32> = joints.windows(2).map(|w| w[0].distance(w[1])).collect();
+    let (root, total) = (joints[0], lengths.iter().sum::<f32>());
+    let reach = target - root;
+    if total < 1e-6 {
+        return out;
+    }
+    let place = |from: Vec3, toward: Vec3, length: f32, spare: Vec3| from + (toward - from).normalize_or(spare) * length;
+    if reach.length() >= total {
+        let dir = reach.normalize();
+        for i in 0..last {
+            out[i + 1] = out[i] + dir * lengths[i];
+        }
+        return out;
+    }
+    // Joints on one line with the target would only fold back on it: they start as an arc of the right length.
+    let line = reach.normalize_or((joints[last] - root).normalize_or(Vec3::Y));
+    let aside = |p: Vec3| (p - root) - line * (p - root).dot(line);
+    if joints.iter().all(|&p| aside(p).length() < total * 1e-3) {
+        let side = pole.map(aside).and_then(Vec3::try_normalize).unwrap_or_else(|| line.any_orthonormal_vector());
+        // Half the angle of the arc: sin(x) / x is the distance over the length.
+        let (mut low, mut high) = (0.0f32, std::f32::consts::PI);
+        for _ in 0..24 {
+            let x = (low + high) * 0.5;
+            if x.sin() / x > reach.length() / total { low = x } else { high = x }
+        }
+        let (half, mut walked) = (low.max(1e-3), 0.0);
+        let radius = total / (2.0 * half);
+        for i in 1..last {
+            walked += lengths[i - 1];
+            let angle = walked / radius - half;
+            out[i] = root + line * radius * (angle.sin() + half.sin()) + side * radius * (angle.cos() - half.cos());
+        }
+    }
+    for _ in 0..32 {
+        out[last] = target;
+        for i in (0..last).rev() {
+            out[i] = place(out[i + 1], out[i], lengths[i], -line);
+        }
+        out[0] = root;
+        for i in 0..last {
+            out[i + 1] = place(out[i], out[i + 1], lengths[i], line);
+        }
+        if out[last].distance_squared(target) < (total * 1e-4).powi(2) {
+            break;
+        }
+    }
+    // The whole chain may still turn about the line between its ends: that is where the pole comes in.
+    if let Some(pole) = pole.filter(|p| p.is_finite()) {
+        let axis = (out[last] - root).normalize_or(line);
+        let out_of = |p: Vec3| (p - root) - axis * (p - root).dot(axis);
+        let lean = out[1..last].iter().map(|&p| out_of(p)).sum::<Vec3>();
+        if let (Some(from), Some(to)) = (lean.try_normalize(), out_of(pole).try_normalize()) {
+            let q = Quat::from_axis_angle(axis, axis.dot(from.cross(to)).atan2(from.dot(to)));
+            for p in &mut out[1..last] {
+                *p = root + q * (*p - root);
+            }
+        }
+    }
+    out
+}
+
+/// Puts the joints of a chain on a line. The distances between the joints stay; behind the end the chain goes on
+/// straight. `None` = there is no line.
+pub fn lay_chain(joints: &[Vec3], line: &[Vec3], offset: f32) -> Option<Vec<Vec3>> {
+    let mut points = line.to_vec();
+    points.dedup_by(|a, b| a.distance_squared(*b) < 1e-10);
+    let [.., before, end] = points[..] else { return None };
+    let length: f32 = joints.windows(2).map(|w| w[0].distance(w[1])).sum();
+    points.push(end + (end - before).normalize() * (length + offset.abs()) * 2.0);
+    // The first joint, by the way along the line.
+    let (mut segment, mut left) = (0, offset.max(0.0));
+    while segment + 2 < points.len() && left > points[segment].distance(points[segment + 1]) {
+        left -= points[segment].distance(points[segment + 1]);
+        segment += 1;
+    }
+    let mut at = points[segment] + (points[segment + 1] - points[segment]).normalize() * left;
+    let mut out = vec![at];
+    for pair in joints.windows(2) {
+        let bone = pair[0].distance(pair[1]);
+        let mut start = at;
+        // The first place on the rest of the line that is one bone away.
+        loop {
+            let to = points[segment + 1];
+            if to.distance(at) >= bone || segment + 2 == points.len() {
+                let (d, f) = (to - start, start - at);
+                let (a, b, c) = (d.length_squared(), f.dot(d), f.length_squared() - bone * bone);
+                let t = if a > 1e-12 { (-b + (b * b - a * c).max(0.0).sqrt()) / a } else { 0.0 };
+                at = start + d * t.clamp(0.0, 1.0);
+                break;
+            }
+            segment += 1;
+            start = to;
+        }
+        out.push(at);
+    }
+    Some(out)
 }
 
 /// World-space turns of the upper and the lower bone that bring `end` to `target`. The lower turn includes the upper.

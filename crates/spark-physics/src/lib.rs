@@ -1283,11 +1283,13 @@ impl RapierBackend {
         // Rapier and the scene are disjoint. Borrow only the actual cars mutably: no per-step
         // clone of wheel buffers, gearbox ratios or torque curves, and no dirtied non-vehicle bodies.
         let inv_dt = self.world.integration_parameters.inv_dt();
+        let time = world.physics().water_time();
+        let waters: Vec<(u64, Water)> = world.physics().waters().map(|(id, w)| (id, *w)).collect();
         for (&id, entry) in &mut self.entries {
             if world.scene.get(id).is_some_and(|o| o.vehicle.is_some())
                 && let Some(car) = world.scene[id].vehicle.as_mut()
             {
-                vehicle::drive(&mut self.world, entry.body, car, dt);
+                vehicle::drive(&mut self.world, entry.body, car, &waters, time, dt);
             }
             // The scene still holds last tick's velocity. Read this tick's impulse
             // response before contacts can cancel it. A position-driven body's

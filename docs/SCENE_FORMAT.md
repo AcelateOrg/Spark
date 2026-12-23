@@ -168,6 +168,8 @@ grip = 0.9
 - `wheels`: one entry per wheel with its local mount `position`; each also has `radius`, `suspension_rest`, `stiffness`,
   `damping` and the flags `steer`, `drive`, `brake`. Their order is the order of the wheel state.
 - `engine_force` (N), `brake_force` (N), `max_steer` (degrees, like every angle in a file) and `grip` tune the car.
+- `tracks = { speed = 14, turn = 60 }` makes a tank, `balance = {}` a motorcycle; `thrusters = [{ position, direction, force, top_speed,
+  medium, control, swing }]` and `wings = [{ position, up, area, aspect, stall, angle, control, swing }]` make boats and planes.
 - The driver inputs and the per-wheel contact state are runtime state: they are never written and cannot be set here.
 
 ### Cloth

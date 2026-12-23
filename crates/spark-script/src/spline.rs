@@ -179,6 +179,12 @@ pub(crate) struct LuaSpline {
     inner: RefCell<Spline>,
 }
 
+/// The line of a spline value, `None` for anything else.
+pub(crate) fn line_of(value: &mlua::Value) -> Option<Vec<Vec3>> {
+    let mlua::Value::UserData(data) = value else { return None };
+    data.borrow::<LuaSpline>().ok().map(|s| s.inner.borrow().line())
+}
+
 impl LuaSpline {
     fn new(spline: Spline) -> Self {
         Self { inner: RefCell::new(spline) }

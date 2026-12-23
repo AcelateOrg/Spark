@@ -396,7 +396,7 @@ fn animate(w: &mut World, root: ObjectId, spec: &Table) -> LuaResult<()> {
 }
 
 /// A list of settings with the fields of a scene file. `nil` = none.
-fn bone_rules<T: spark_reflect::Reflect + Default>(list: Option<Value>, what: &str) -> LuaResult<Vec<T>> {
+pub(crate) fn bone_rules<T: spark_reflect::Reflect + Default>(list: Option<Value>, what: &str) -> LuaResult<Vec<T>> {
     let Some(Value::Table(list)) = list else { return Ok(Vec::new()) };
     let one = |(i, v): (usize, LuaResult<Value>)| {
         let at = format!("{what}[{}]", i + 1);
@@ -409,12 +409,13 @@ fn bone_rules<T: spark_reflect::Reflect + Default>(list: Option<Value>, what: &s
 /// `{ upper, lower, tip, target, pole, weight }` or `{ bone, target, axis, limit, weight }`.
 fn ik_spec(w: &mut World, root: ObjectId, t: &Table) -> LuaResult<Ik> {
     let (mut target, mut pole, mut weight, mut axis, mut limit) = (None, None, 1.0, Vec3::NEG_Z, std::f32::consts::PI);
+    let (mut line, mut offset, mut twist) = (None, 0.0, 0.0);
     let mut bones = std::collections::BTreeMap::new();
     for pair in t.pairs::<String, Value>() {
         let (k, v) = pair?;
         let at = format!("ik: {k}");
         match k.as_str() {
-            "upper" | "lower" | "tip" | "bone" => {
+            "upper" | "lower" | "tip" | "bone" | "root" => {
                 let name = to_str(&v, &at)?;
                 bones.insert(k, animation::bone(w, root, &name).map_err(|e| rt(format!("{at}: {e}")))?);
             }
@@ -423,15 +424,41 @@ fn ik_spec(w: &mut World, root: ObjectId, t: &Table) -> LuaResult<Ik> {
             "weight" => weight = to_num(&v, &at)?,
             "axis" => axis = to_vec3(&v, &at)?,
             "limit" => limit = radians(to_num(&v, &at)?, std::f32::consts::PI, &at)?,
-            _ => return Err(unknown_key("ik", &k, "upper, lower, tip, pole (limbs); bone, axis, limit (look at); target, weight")),
+            "spline" => {
+                let points = crate::spline::line_of(&v).ok_or_else(|| rt("ik: spline: expected a Spline"))?;
+                if points.is_empty() {
+                    return Err(rt("ik: spline: needs at least 2 points"));
+                }
+                line = Some(points);
+            }
+            "offset" => offset = non_negative(to_num(&v, &at)?, &at)?,
+            "twist" => twist = to_num(&v, &at)?,
+            _ => {
+                let known = "upper, lower, tip, pole (limbs); root, tip, pole (chains); root, tip, spline, offset, twist (along a spline); bone, axis, limit (look at); target, weight";
+                return Err(unknown_key("ik", &k, known));
+            }
         }
     }
-    let target = target.ok_or_else(|| rt("ik: needs a target"))?;
     let get = |k: &str| bones.get(k).copied();
+    if let Some(first) = get("root") {
+        let (None, None, None, Some(tip)) = (get("bone"), get("upper"), get("lower"), get("tip")) else {
+            return Err(rt("ik: a chain is named by its root and its tip"));
+        };
+        let bones = animation::bone_chain(w, root, first, tip).map_err(|e| rt(format!("ik: {e}")))?;
+        return match (target, line) {
+            (Some(target), None) => Ok(Ik::Chain { bones, target, pole, weight }),
+            (None, Some(line)) => Ok(Ik::Curve { bones, line: line.into(), offset, twist, weight }),
+            _ => Err(rt("ik: a chain needs a target or a spline")),
+        };
+    }
+    if line.is_some() {
+        return Err(rt("ik: a spline needs the root and the tip of the chain"));
+    }
+    let target = target.ok_or_else(|| rt("ik: needs a target"))?;
     match (get("bone"), get("upper"), get("lower"), get("tip")) {
         (Some(bone), None, None, None) => Ok(Ik::LookAt { bone, axis, target, limit, weight }),
         (None, Some(upper), Some(lower), Some(end)) => Ok(Ik::TwoBone { upper, lower, end, target, pole, weight }),
-        _ => Err(rt("ik: name upper, lower and tip (a limb), or bone (look at)")),
+        _ => Err(rt("ik: name upper, lower and tip (a limb), root and tip (a chain), or bone (look at)")),
     }
 }
 

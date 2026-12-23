@@ -54,6 +54,37 @@ Behavior trees (`ai.tree(node) -> BehaviorTree`):
   to the next branch. `tree:blackboard(agent)` returns that table, `tree:reset(agent?)` drops the state. Pass the agent
   the tree controls; a tree can be shared by a whole group.
 
+State trees (`ai.states(root) -> StateTree`) fit logic that stays in one state for a while: bosses, doors, quests, rounds.
+
+```lua
+local BOSS = ai.states({
+    { name = "sleep", go = { { to = "fight", on = "hurt" } } },
+    { name = "fight", pick = "score",
+        go = { { to = "rage", when = function(boss, board) return board.health < 30 end } },
+        { name = "swing", score = function(boss, board) return board.near and 2 or 0 end,
+          enter = function(boss, board) boss:play("swing") end,
+          go = { { to = "fight", after = 1.2 } } },
+        { name = "chase", run = function(boss, board) ai.move_to(boss, board.target, 4) end,
+          go = { { to = "fight", after = 0.5 } } },
+    },
+    { name = "rage", enter = function(boss, board) boss:play("roar") end },
+})
+function update(dt)
+    BOSS:blackboard(boss).health = health
+    BOSS:tick(boss, dt)
+end
+function on_hit() BOSS:send(boss, "hurt") end
+```
+
+- A state may have states inside; the innermost one and all its parents are active together. A state is entered through
+  its first inner state whose `when` allows it, or with `pick = "score"` through the one with the highest `score`.
+- `enter` runs once, `run` every tick, `exit` once. `run` ends the state by returning `"success"` or `"failure"`.
+- `go` lists where to go, checked after `run`, the innermost state first: `on` (`"success"`, `"failure"`, `"done"` or an event
+  from `tree:send`), `after` seconds, `when`. A rule whose target may not be entered now is passed over. Parents that both
+  states share are neither left nor entered again. A state that ends without a rule for it makes the tree choose from the top.
+- One tree serves any number of agents; each has its own `tree:blackboard(agent)`. `tree:state(agent)` is a path such as
+  `"fight/chase"`, `tree:is_in(agent, "fight")` is true for the inner states too.
+
 Perception (`ai.perceive(obj, { sight = ..., hearing = ... })`):
 
 - `sight = { range = 20, fov_deg = 90, layers = "level", memory = 6, targets = { obj }, tag = "perceivable" }`.
@@ -85,6 +116,7 @@ Behavior trees, perception and steering for game agents.
 
 ```luau
 ai.tree(root: BehaviorNode) -> BehaviorTree
+ai.states(root: StateSpec) -> StateTree
 ai.perceive(object: Object, spec: PerceptionSpec) -> Perception
 ai.noise(position: vector, loudness: number?) -> number
 ai.move_to(object: Object, point: vector | Object, speed: number?) -> boolean
@@ -94,6 +126,7 @@ ai.separate(objects: { Object }, opts: SeparationSpec?)
 ```
 
 - `tree`: Builds a tree from a BehaviorNode; invalid nodes are errors. Tick it every frame with the agent it controls.
+- `states`: Builds a tree of states for game logic: characters, bosses, quests, rounds. Tick it every frame.
 - `perceive`: Senses for one object. `sight` tests range, cone and a raycast; `hearing` receives `ai.noise`.
 - `noise`: Makes a noise heard by every perceiver in range; loudness scales that range. Returns how many heard it.
 - `move_to`: Follows a nav route with arrival slowing; false when there is no route.
@@ -114,6 +147,58 @@ behaviorTree:reset(agent: Object?)
 - `tick`: One step for `agent`; the tree keeps its running nodes, wait timers and blackboard per agent.
 - `blackboard`: The agent's blackboard table, created on first use; the actions share it.
 - `reset`: Drops the agent's tree state and blackboard (or every agent's when omitted).
+
+### `StateTree` (class)
+
+A state tree with its own state and blackboard for every agent.
+
+```luau
+stateTree:tick(agent: Object, dt: number?) -> string?
+stateTree:send(agent: Object, event: string, data: any?)
+stateTree:go(agent: Object, name: string) -> boolean
+stateTree:state(agent: Object) -> string?
+stateTree:is_in(agent: Object, name: string) -> boolean
+stateTree:blackboard(agent: Object) -> { [string]: any }
+stateTree:reset(agent: Object?)
+```
+
+- `tick`: One step for `agent`; returns the active state with its parents, such as "combat/attack". nil = none may be entered.
+- `send`: An event the rules with `on` see at the next tick, once.
+- `go`: Goes to a state now, whatever its `when` says; false when none of its inner states may be entered.
+- `state`: The active state with its parents; nil before the first tick.
+- `is_in`: Is this state, or one inside it, active?
+- `reset`: Forgets the agent (or every agent); `exit` is not called.
+
+### `StateRule` (type)
+
+```luau
+type StateRule = { to: string, on: string?, after: number?, when: ((agent: Object, board: { [string]: any }, data: any) -> boolean)?, }
+```
+
+When a state tree goes to another state. All conditions given must hold.
+
+- `to`: `string`
+- `on`: `string?` - "success", "failure" or "done" (either) of this state's `run`, or the name of an event from `states:send`
+- `after`: `number?` - seconds this state has lasted
+- `when`: `((agent: Object, board: { [string]: any }, data: any) -> boolean)?` - the data of the event comes third
+
+### `StateSpec` (type)
+
+```luau
+type StateSpec = { name: string?, when: ((agent: Object, board: { [string]: any }) -> boolean)?, score: ((agent: Object, board: { [string]: any }) -> number)?, enter: ((agent: Object, board: { [string]: any }) -> ())?, run: ((agent: Object, board: { [string]: any }, dt: number) -> any)?, exit: ((agent: Object, board: { [string]: any }, next: string?) -> ())?, go: { StateRule }?, pick: ("first" | "score")?, [number]: StateSpec, }
+```
+
+A state of a state tree; the states inside it stand in the list part of the table.
+
+- `name`: `string?` - unique in the tree; the outermost table may leave it out
+- `when`: `((agent: Object, board: { [string]: any }) -> boolean)?` - may the state be entered?
+- `score`: `((agent: Object, board: { [string]: any }) -> number)?` - how good the state is, for a parent with `pick = "score"`
+- `enter`: `((agent: Object, board: { [string]: any }) -> ())?`
+- `run`: `((agent: Object, board: { [string]: any }, dt: number) -> any)?` - every tick while the state is active; "success" or "failure" ends it
+- `exit`: `((agent: Object, board: { [string]: any }, next: string?) -> ())?` - `next` is the state that takes its place
+- `go`: `{ StateRule }?` - where to go from here, the first rule that holds
+- `pick`: `("first" | "score")?` - which inner state to enter: the first that may be entered (default) or the one with the best score
+- `[number]`: `StateSpec`
 
 ### `Perception` (class)
 

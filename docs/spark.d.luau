@@ -1777,9 +1777,17 @@ export type MotionMatchingSpec = {
     blend: number?,
 }
 export type IkSpec = {
-    target: vector | Object, weight: number?,
+    target: (vector | Object)?, weight: number?,
     upper: string?, lower: string?, tip: string?, pole: (vector | Object)?,
     bone: string?, axis: vector?, limit: number?,
+    -- the first bone of a chain of any length that ends at `tip` (up to 128 bones)
+    root: string?,
+    -- lays the chain `root`..`tip` along this curve in place of `target`; the curve is read at the call
+    spline: Spline?,
+    -- metres from the start of the spline to the first bone (default 0)
+    offset: number?,
+    -- radians the chain turns about the spline from its first bone to its last (default 0)
+    twist: number?,
 }
 export type ParticleSpec = {
     -- Particles per second.
@@ -2447,10 +2455,71 @@ export type DrivetrainSpec = {
     traction_control: boolean?,
 }
 
+-- Tracks: the wheels of a side run together and the difference between the sides steers.
+export type TracksSpec = {
+    -- Speed of the tracks at full throttle in m/s. Default 14.
+    speed: number?,
+    -- Turn of the hull at full steer in rad/s. Default 1.
+    turn: number?,
+}
+
+-- Keeps a two-wheeler upright and leans it into turns. A machine without wheels is held level and tilts with `pitch` and
+-- `roll`.
+export type BalanceSpec = {
+    -- Largest lean in radians; the steering narrows with speed so that a turn never needs more. Default 0.8.
+    max_lean: number?,
+    -- How hard the rider rights the machine, rad/s^2 per radian. Default 80.
+    strength: number?,
+    -- How quickly swaying stops, 1/s. Default 16.
+    damping: number?,
+}
+
+-- The input that turns a wing or runs a thruster: `pitch`, `roll` or `steer` ("yaw"). "none": `throttle` for a thruster.
+export type VehicleControl = "none" | "pitch" | "roll" | "yaw"
+
+-- A propeller, a screw, a rotor or a jet.
+export type ThrusterSpec = {
+    -- Where it pushes, in the body's local space. Default the origin.
+    position: vector?,
+    -- Which way it pushes the body, in local space. Default vec3(0, 0, -1).
+    direction: vector?,
+    -- Force at full input in N. Default 5000.
+    force: number?,
+    -- Speed at which it stops pushing in m/s; 0 = it always pushes with full force. Default 0.
+    top_speed: number?,
+    -- "water" works only below the surface of a water volume, "air" only outside. Default "any".
+    medium: ("any" | "water" | "air")?,
+    -- What runs it. A thruster for turning pushes the way that turns the body as asked. Default "none": `throttle`.
+    control: VehicleControl?,
+    -- How far it swings with `steer`, `pitch` and `roll` in radians: an outboard motor, a rotor. Default 0.
+    swing: number?,
+}
+
+-- A wing, a tail fin, a keel or a rudder, in air or in water.
+export type WingSpec = {
+    -- Where the lift acts, in the body's local space. Default the origin.
+    position: vector?,
+    -- The side it lifts to: vec3(0, 1, 0) for a wing, vec3(1, 0, 0) for a fin or a keel. Default vec3(0, 1, 0).
+    up: vector?,
+    -- Square metres. Default 1.
+    area: number?,
+    -- Span over depth: a glider has 20, a keel 1. Default 6.
+    aspect: number?,
+    -- Angle to the flow at which it stalls, in radians. Default 0.28.
+    stall: number?,
+    -- Angle it is built in with, in radians. Default 0.
+    angle: number?,
+    -- The input that turns it. Default "none".
+    control: VehicleControl?,
+    -- How far the input turns it, in radians. Default 0.25.
+    swing: number?,
+}
+
 -- Options of `vehicle.attach`. Omitted keys use the defaults below.
 export type VehicleSpec = {
-    -- The wheels, at least one; each needs a `position`. Their order is the order of `Vehicle.wheels`.
-    wheels: { WheelSpec },
+    -- The wheels; each needs a `position`. Their order is the order of `Vehicle.wheels`. May be left out when there are
+    -- thrusters or wings.
+    wheels: { WheelSpec }?,
     -- Engine force in N, split between the drive wheels. Default 8000.
     engine_force: number?,
     -- Brake force in N, split between the braked wheels. Default 12000.
@@ -2461,6 +2530,12 @@ export type VehicleSpec = {
     grip: number?,
     -- Engine, gearbox, differential, tyres and aero. No table = the simple force model.
     drivetrain: DrivetrainSpec?,
+    -- Tracks in place of steered wheels (`true` = the usual settings); the drivetrain is not used.
+    tracks: (TracksSpec | boolean)?,
+    -- Holds a motorcycle up, or a machine without wheels level (`true` = the usual settings).
+    balance: (BalanceSpec | boolean)?,
+    thrusters: { ThrusterSpec }?,
+    wings: { WingSpec }?,
 }
 
 -- A vehicle returned by `vehicle.attach` or `vehicle.of`. Set the input fields; the physics step applies the forces and
@@ -2470,6 +2545,10 @@ declare extern type Vehicle with
     throttle: number
     -- -1 left .. 1 right; clamped on write.
     steer: number
+    -- -1 nose down .. 1 nose up, for wings and thrusters; clamped on write.
+    pitch: number
+    -- -1 left .. 1 right, for wings and thrusters; clamped on write.
+    roll: number
     -- 0 no brake .. 1 full brake; clamped on write.
     brake: number
     -- Full brake on every wheel; throttle is ignored while true.
@@ -2478,6 +2557,8 @@ declare extern type Vehicle with
     speed: number
     -- Engine speed of the last step in rpm (0 without a drivetrain). Read-only.
     rpm: number
+    -- A wing meets the flow too steeply to carry. Read-only.
+    stalled: boolean
     -- Engaged gear: -1 reverse, 0 neutral, 1.. forward (0 without a drivetrain). Read-only.
     gear: number
     -- Per-wheel state of the last fixed step, in attach order. Read-only.
@@ -3475,7 +3556,8 @@ declare physics2d: {
     joint: (a: Object, b: Object, opts: JointOptions2d?) -> Joint2d,
 }
 
--- Raycast-wheel vehicle on an object with a dynamic body: one suspension ray per wheel, spring-damper suspension,
+-- Cars, tanks, motorcycles, boats, planes and helicopters on an object with a dynamic body. A car is a raycast-wheel
+-- vehicle: one suspension ray per wheel, spring-damper suspension,
 -- engine/brake force along the (steered) wheel forward and lateral friction clamped by `grip`. A `drivetrain` table adds
 -- an engine torque curve, gearbox, differential, Pacejka tyres, wheel spin, anti-roll bars, downforce, ABS and traction
 -- control; rpm, gear and per-wheel slip are then readable.
@@ -4062,6 +4144,37 @@ export type NavLink = { from: vector, to: vector, bidirectional: boolean?, cost:
 -- A selector re-tests from its first child each tick; a running sequence resumes its action and re-checks the condition children above it.
 export type BehaviorNode = any
 
+-- When a state tree goes to another state. All conditions given must hold.
+export type StateRule = {
+    to: string,
+    -- "success", "failure" or "done" (either) of this state's `run`, or the name of an event from `states:send`
+    on: string?,
+    -- seconds this state has lasted
+    after: number?,
+    -- the data of the event comes third
+    when: ((agent: Object, board: { [string]: any }, data: any) -> boolean)?,
+}
+
+-- A state of a state tree; the states inside it stand in the list part of the table.
+export type StateSpec = {
+    -- unique in the tree; the outermost table may leave it out
+    name: string?,
+    -- may the state be entered?
+    when: ((agent: Object, board: { [string]: any }) -> boolean)?,
+    -- how good the state is, for a parent with `pick = "score"`
+    score: ((agent: Object, board: { [string]: any }) -> number)?,
+    enter: ((agent: Object, board: { [string]: any }) -> ())?,
+    -- every tick while the state is active; "success" or "failure" ends it
+    run: ((agent: Object, board: { [string]: any }, dt: number) -> any)?,
+    -- `next` is the state that takes its place
+    exit: ((agent: Object, board: { [string]: any }, next: string?) -> ())?,
+    -- where to go from here, the first rule that holds
+    go: { StateRule }?,
+    -- which inner state to enter: the first that may be entered (default) or the one with the best score
+    pick: ("first" | "score")?,
+    [number]: StateSpec,
+}
+
 export type PerceptionSight = {
     -- how far the agent sees (m)
     -- Default 20.
@@ -4230,6 +4343,8 @@ declare nav: {
 declare ai: {
     -- Builds a tree from a BehaviorNode; invalid nodes are errors. Tick it every frame with the agent it controls.
     tree: (root: BehaviorNode) -> BehaviorTree,
+    -- Builds a tree of states for game logic: characters, bosses, quests, rounds. Tick it every frame.
+    states: (root: StateSpec) -> StateTree,
     -- Senses for one object. `sight` tests range, cone and a raycast; `hearing` receives `ai.noise`.
     perceive: (object: Object, spec: PerceptionSpec) -> Perception,
     -- Makes a noise heard by every perceiver in range; loudness scales that range. Returns how many heard it.
@@ -4243,6 +4358,23 @@ declare ai: {
     -- Pushes close objects apart: kinematic bodies use move, dynamic bodies get an impulse, plain objects shift position.
     separate: (objects: { Object }, opts: SeparationSpec?) -> (),
 }
+
+-- A state tree with its own state and blackboard for every agent.
+declare extern type StateTree with
+    -- One step for `agent`; returns the active state with its parents, such as "combat/attack". nil = none may be entered.
+    function tick(self, agent: Object, dt: number?): string?
+    -- An event the rules with `on` see at the next tick, once.
+    function send(self, agent: Object, event: string, data: any?): ()
+    -- Goes to a state now, whatever its `when` says; false when none of its inner states may be entered.
+    function go(self, agent: Object, name: string): boolean
+    -- The active state with its parents; nil before the first tick.
+    function state(self, agent: Object): string?
+    -- Is this state, or one inside it, active?
+    function is_in(self, agent: Object, name: string): boolean
+    function blackboard(self, agent: Object): { [string]: any }
+    -- Forgets the agent (or every agent); `exit` is not called.
+    function reset(self, agent: Object?): ()
+end
 
 -- A behavior tree with its own per-agent state and blackboard. Actions get `(agent, blackboard, dt)`.
 declare extern type BehaviorTree with

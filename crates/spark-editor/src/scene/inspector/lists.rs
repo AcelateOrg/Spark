@@ -7,6 +7,8 @@ pub(super) fn title(path: &str) -> Option<&'static str> {
     Some(t(match path {
         "spline.points" => "studio.points",
         "vehicle.wheels" => "studio.wheels",
+        "vehicle.thrusters" => "property.thrusters",
+        "vehicle.wings" => "property.wings",
         "cloth.pins" => "studio.pins",
         "animator.states" => "studio.states",
         "animator.transitions" => "studio.transitions",
@@ -102,6 +104,8 @@ pub(super) fn draw(ui: &mut egui::Ui, cx: &mut Cx, path: &str, title: &str, inne
         match action {
             Change::Add => values.push(match path {
                 "vehicle.wheels" => engine::Wheel::default().to_value(),
+                "vehicle.thrusters" => engine::Thruster::default().to_value(),
+                "vehicle.wings" => engine::Wing::default().to_value(),
                 "spline.points" => match values.last() {
                     Some(Value::Vec3([x, y, z])) => Value::Vec3([x + 1., *y, *z]),
                     _ => Value::Vec3([0.; 3]),

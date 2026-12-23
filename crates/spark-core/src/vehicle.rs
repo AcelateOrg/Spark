@@ -1,4 +1,4 @@
-//! Raycast-wheel vehicle data (`Object::vehicle`).
+//! Vehicle data (`Object::vehicle`): raycast wheels, tracks, balance, thrusters and wings.
 //!
 //! The data lives on an object with a dynamic body. The simulation itself lives in `spark-physics`, which reads this
 //! component every fixed step: one ray per wheel, a spring-damper suspension and a few forces applied at the contact
@@ -257,6 +257,146 @@ impl Drivetrain {
     }
 }
 
+/// Turns a vehicle on wheels into one on tracks: the wheels of a side run together and the difference between the sides
+/// steers. A drivetrain is not used.
+#[derive(Clone, Copy, Debug, PartialEq, Reflect)]
+pub struct Tracks {
+    /// Speed of the tracks at full throttle, in m/s.
+    #[reflect(range = 0.0..=f32::MAX, clamp, unit = "m/s", step = 0.1)]
+    pub speed: f32,
+    /// Turn of the hull at full steer, in rad/s.
+    #[reflect(range = 0.0..=f32::MAX, clamp, unit = "rad/s", step = 0.05)]
+    pub turn: f32,
+}
+
+impl Default for Tracks {
+    fn default() -> Self {
+        Self { speed: 14.0, turn: 1.0 }
+    }
+}
+
+/// Keeps a two-wheeler upright and leans it into turns. A machine without wheels, such as a helicopter or a hovercraft,
+/// is held level and tilts with `pitch` and `roll`.
+#[derive(Clone, Copy, Debug, PartialEq, Reflect)]
+pub struct Balance {
+    /// Largest lean in radians. The steering narrows with speed so that a turn never needs more.
+    #[reflect(range = 0.0..=1.4, clamp, unit = "rad", step = 0.01)]
+    pub max_lean: f32,
+    /// How hard the rider rights the machine, in rad/s² per radian.
+    #[reflect(range = 0.0..=1000.0, clamp, step = 1.0)]
+    pub strength: f32,
+    /// How quickly swaying stops, in 1/s.
+    #[reflect(range = 0.0..=100.0, clamp, step = 0.5)]
+    pub damping: f32,
+}
+
+impl Default for Balance {
+    fn default() -> Self {
+        Self { max_lean: 0.8, strength: 80.0, damping: 16.0 }
+    }
+}
+
+/// The driver input a thruster or a wing listens to.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, ReflectEnum)]
+pub enum Control {
+    /// None: a thruster runs with `throttle`, a wing stands still.
+    #[default]
+    #[reflect(name = "none")]
+    None,
+    /// `pitch`: 1 lifts the nose.
+    #[reflect(name = "pitch")]
+    Pitch,
+    /// `roll`: 1 leans to the right.
+    #[reflect(name = "roll")]
+    Roll,
+    /// `steer`: 1 turns the nose to the right.
+    #[reflect(name = "yaw")]
+    Yaw,
+}
+
+/// Where a thruster works.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, ReflectEnum)]
+pub enum Medium {
+    #[default]
+    #[reflect(name = "any")]
+    Any,
+    /// Only below the surface of a water volume: a ship's screw.
+    #[reflect(name = "water")]
+    Water,
+    /// Only above it.
+    #[reflect(name = "air")]
+    Air,
+}
+
+/// A propeller, a screw, a rotor or a jet: a force at a point of the body.
+#[derive(Clone, Copy, Debug, PartialEq, Reflect)]
+pub struct Thruster {
+    /// Where it pushes, in the body's local space.
+    pub position: Vec3,
+    /// Which way it pushes the body, in local space.
+    pub direction: Vec3,
+    /// Force at full input, in N.
+    #[reflect(range = 0.0..=f32::MAX, clamp, step = 100.0)]
+    pub force: f32,
+    /// Speed along `direction` at which it stops pushing, in m/s; 0 = it always pushes with full force.
+    #[reflect(range = 0.0..=f32::MAX, clamp, unit = "m/s", step = 1.0)]
+    pub top_speed: f32,
+    /// Where it works.
+    pub medium: Medium,
+    /// What runs it. A thruster for turning pushes the way that turns the body as asked, whichever side it is on.
+    pub control: Control,
+    /// How far it swings with `steer`, `pitch` and `roll`, in radians: an outboard motor, a helicopter's rotor.
+    #[reflect(range = 0.0..=1.5, clamp, unit = "rad", step = 0.01)]
+    pub swing: f32,
+}
+
+impl Default for Thruster {
+    fn default() -> Self {
+        Self {
+            position: Vec3::ZERO,
+            direction: Vec3::NEG_Z,
+            force: 5000.0,
+            top_speed: 0.0,
+            medium: Medium::Any,
+            control: Control::None,
+            swing: 0.0,
+        }
+    }
+}
+
+/// A wing, a tail fin, a keel or a rudder. It lifts across the flow, in air or in water, and stalls when it meets the
+/// flow too steeply.
+#[derive(Clone, Copy, Debug, PartialEq, Reflect)]
+pub struct Wing {
+    /// Where the lift acts, in the body's local space.
+    pub position: Vec3,
+    /// The side it lifts to, in local space: `[0, 1, 0]` for a wing, `[1, 0, 0]` for a fin or a keel.
+    pub up: Vec3,
+    /// Area in square metres.
+    #[reflect(range = 0.0..=f32::MAX, clamp, step = 0.1)]
+    pub area: f32,
+    /// Span over depth: a glider has 20, a keel 1. A slender wing lifts more and drags less.
+    #[reflect(range = 0.1..=100.0, clamp, step = 0.1)]
+    pub aspect: f32,
+    /// Angle to the flow at which it stalls, in radians.
+    #[reflect(range = 0.01..=1.5, clamp, unit = "rad", step = 0.01)]
+    pub stall: f32,
+    /// Angle it is built in with, in radians: a few degrees carry a plane in level flight.
+    #[reflect(range = -1.0..=1.0, clamp, unit = "rad", step = 0.01)]
+    pub angle: f32,
+    /// The input that turns it.
+    pub control: Control,
+    /// How far the input turns it, in radians.
+    #[reflect(range = 0.0..=1.0, clamp, unit = "rad", step = 0.01)]
+    pub swing: f32,
+}
+
+impl Default for Wing {
+    fn default() -> Self {
+        Self { position: Vec3::ZERO, up: Vec3::Y, area: 1.0, aspect: 6.0, stall: 0.28, angle: 0.0, control: Control::None, swing: 0.25 }
+    }
+}
+
 /// One wheel: where it is mounted, how it is sprung and what it does.
 #[derive(Clone, Copy, Debug, PartialEq, Reflect)]
 pub struct Wheel {
@@ -327,6 +467,23 @@ pub struct VehicleInput {
     pub brake: f32,
     /// Full brake on every wheel; throttle is ignored while true.
     pub handbrake: bool,
+    /// `1` lifts the nose, `-1` lowers it.
+    pub pitch: f32,
+    /// `1` leans to the right, `-1` to the left.
+    pub roll: f32,
+}
+
+impl VehicleInput {
+    /// What a control asks for.
+    pub fn of(&self, control: Control) -> f32 {
+        let value = match control {
+            Control::None => self.throttle,
+            Control::Pitch => self.pitch,
+            Control::Roll => self.roll,
+            Control::Yaw => self.steer,
+        };
+        if value.is_finite() { value.clamp(-1.0, 1.0) } else { 0.0 }
+    }
 }
 
 /// How strong and how grippy the car is.
@@ -359,6 +516,14 @@ pub struct Vehicle {
     pub tuning: VehicleTuning,
     /// Engine, gearbox, differential, tyres and aero. `None` = the simple force model.
     pub drivetrain: Option<Drivetrain>,
+    /// Steers with the difference between the left and the right wheels.
+    pub tracks: Option<Tracks>,
+    /// Holds a two-wheeler up, or a flying machine level.
+    pub balance: Option<Balance>,
+    pub thrusters: Vec<Thruster>,
+    pub wings: Vec<Wing>,
+    /// A wing of the last step met the flow too steeply to carry.
+    pub stalled: bool,
     /// Engine speed of the last step (rpm), for telemetry and a HUD.
     pub rpm: f32,
     /// Engaged gear of the last step: `-1` reverse, `0` neutral, `1..` forward.
@@ -381,6 +546,11 @@ impl Vehicle {
             input: VehicleInput::default(),
             tuning,
             drivetrain: None,
+            tracks: None,
+            balance: None,
+            thrusters: Vec::new(),
+            wings: Vec::new(),
+            stalled: false,
             rpm: 0.0,
             gear: 0,
             shift_timer: 0.0,
@@ -445,6 +615,14 @@ struct VehicleMeta {
     grip: f32,
     /// Engine, gearbox, differential, tyres and aero. Absent = the simple force model.
     drivetrain: Option<Drivetrain>,
+    /// Tracks in place of steered wheels: a tank, an excavator.
+    tracks: Option<Tracks>,
+    /// Holds a motorcycle up and leans it into turns; holds a machine without wheels level.
+    balance: Option<Balance>,
+    /// Propellers, screws, rotors and jets.
+    thrusters: Vec<Thruster>,
+    /// Wings, fins, keels and rudders.
+    wings: Vec<Wing>,
 }
 
 impl Default for VehicleMeta {
@@ -462,6 +640,10 @@ impl From<&Vehicle> for VehicleMeta {
             max_steer: v.tuning.max_steer,
             grip: v.tuning.grip,
             drivetrain: v.drivetrain.clone(),
+            tracks: v.tracks,
+            balance: v.balance,
+            thrusters: v.thrusters.clone(),
+            wings: v.wings.clone(),
         }
     }
 }
@@ -474,6 +656,10 @@ impl From<VehicleMeta> for Vehicle {
         if let Some(drivetrain) = m.drivetrain {
             vehicle = vehicle.with_drivetrain(drivetrain);
         }
+        vehicle.tracks = m.tracks;
+        vehicle.balance = m.balance;
+        vehicle.thrusters = m.thrusters;
+        vehicle.wings = m.wings;
         vehicle
     }
 }

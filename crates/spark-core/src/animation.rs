@@ -14,7 +14,7 @@ pub use bones::{set_constraints, set_springs};
 pub use spark_anim::bones::{BoneConstraint, BoneRule, SpringBall, SpringBones};
 pub use spark_anim::full_body::{BodyTarget, FullBodyIk, MAX_TARGETS};
 
-use crate::anim_graph::{Ik, Machine, Motion, State, Transition, solve_look_at, solve_two_bone};
+use crate::anim_graph::{Ik, MAX_CHAIN, Machine, Motion, State, Transition, lay_chain, solve_chain, solve_look_at, solve_two_bone};
 use crate::assets::MeshId;
 use crate::material::Material;
 use crate::mesh::{MeshData, Vertex};
@@ -1475,7 +1475,44 @@ fn ik_bones(ik: &Ik) -> Vec<usize> {
     match ik {
         Ik::TwoBone { upper, lower, .. } => vec![*upper, *lower],
         Ik::LookAt { bone, .. } => vec![*bone],
+        Ik::Chain { bones, .. } | Ik::Curve { bones, .. } => bones[..bones.len().saturating_sub(1)].to_vec(),
     }
+}
+
+/// Turns the bones of a chain so that its joints go from `from` to `to`; `twist` radians are spread over them.
+fn pose_chain(world: &mut World, nodes: &[ObjectId], bones: &[usize], from: &[Vec3], to: &[Vec3], twist: f32) {
+    let mut turned = Quat::IDENTITY;
+    let count = bones.len().saturating_sub(1);
+    for i in 0..count {
+        let old = (turned * (from[i + 1] - from[i])).try_normalize();
+        let new = (to[i + 1] - to[i]).try_normalize();
+        let (Some(old), Some(new)) = (old, new) else { continue };
+        let mut q = Quat::from_rotation_arc(old, new);
+        if twist != 0.0 {
+            q = Quat::from_axis_angle(new, twist / count as f32) * q;
+        }
+        turn(world, nodes[bones[i]], q);
+        turned = q * turned;
+    }
+}
+
+/// The nodes from `root` down to `tip`, both included.
+pub fn bone_chain(world: &World, object: ObjectId, root: usize, tip: usize) -> Result<Vec<usize>, String> {
+    let inst = world.animator.instances.get(&object).ok_or(NOT_A_MODEL)?;
+    let model = world.assets.model(inst.model).ok_or("model was unloaded")?;
+    let mut bones = vec![tip];
+    while bones[bones.len() - 1] != root {
+        let parent = model.nodes.get(bones[bones.len() - 1]).and_then(|n| n.parent);
+        bones.push(parent.ok_or("the tip must be below the root in the skeleton")?);
+        if bones.len() > MAX_CHAIN {
+            return Err(format!("a chain has at most {MAX_CHAIN} bones"));
+        }
+    }
+    if bones.len() < 2 {
+        return Err("the root and the tip are the same bone".into());
+    }
+    bones.reverse();
+    Ok(bones)
 }
 
 /// Turns an object by a world-space rotation.
@@ -1506,6 +1543,27 @@ fn apply_ik(world: &mut World, nodes: &[ObjectId], ik: &Ik) {
             let forward = world.scene.world_matrix(id).transform_vector3(*axis);
             let q = solve_look_at(world.scene.world_position(id), forward, *target, *limit, *weight);
             turn(world, id, q);
+        }
+        Ik::Chain { bones, target, pole, weight } => {
+            let from: Vec<Vec3> = bones.iter().map(|&b| world.scene.world_position(nodes[b])).collect();
+            let w = weight.clamp(0.0, 1.0);
+            if w > 0.0 {
+                let to = solve_chain(&from, from[from.len() - 1].lerp(*target, w), *pole);
+                pose_chain(world, nodes, bones, &from, &to, 0.0);
+            }
+        }
+        Ik::Curve { bones, line, offset, twist, weight } => {
+            let from: Vec<Vec3> = bones.iter().map(|&b| world.scene.world_position(nodes[b])).collect();
+            let w = weight.clamp(0.0, 1.0);
+            if w > 0.0
+                && let Some(mut to) = lay_chain(&from, line, *offset)
+            {
+                for (to, from) in to.iter_mut().zip(&from) {
+                    *to = from.lerp(*to, w);
+                }
+                world.scene.translate_world(nodes[bones[0]], to[0] - from[0]);
+                pose_chain(world, nodes, bones, &from, &to, twist * w);
+            }
         }
     }
 }
@@ -1661,7 +1719,12 @@ pub fn attach(world: &mut World, root: ObjectId) -> bool {
     if world.animator.instances.contains_key(&root) {
         return true;
     }
-    model_files(world, root).into_iter().any(|path| attach_as(world, root, &path))
+    model_files(world, root).into_iter().any(|path| attach_as(world, root, &path, false))
+}
+
+/// [`attach`] that also takes a model without clips and skins: inverse kinematics moves the parts of a machine too.
+fn attach_parts(world: &mut World, root: ObjectId) -> bool {
+    attach(world, root) || model_files(world, root).into_iter().any(|path| attach_as(world, root, &path, true))
 }
 
 /// Every model file the tree has meshes of, the one with the most meshes first: a sword from another file held in a hand
@@ -1693,7 +1756,7 @@ pub fn clip_names(world: &World, root: ObjectId) -> Vec<String> {
 }
 
 /// [`attach`] with the model of one file.
-fn attach_as(world: &mut World, root: ObjectId, path: &str) -> bool {
+fn attach_as(world: &mut World, root: ObjectId, path: &str, still: bool) -> bool {
     let Ok(model_id) = world.assets.load_model(path) else { return false };
     let Some(model) = world.assets.model(model_id).cloned() else { return false };
     let mut nodes = vec![root; model.nodes.len()];
@@ -1754,7 +1817,7 @@ fn attach_as(world: &mut World, root: ObjectId, path: &str) -> bool {
             });
         }
     }
-    if model.clips.is_empty() && parts.is_empty() {
+    if model.clips.is_empty() && parts.is_empty() && !still {
         return false;
     }
     world
@@ -1916,7 +1979,7 @@ pub fn set_param(world: &mut World, root: ObjectId, name: &str, value: f32) -> R
 
 /// The bone called `name` of an instance.
 pub fn bone(world: &mut World, root: ObjectId, name: &str) -> Result<usize, String> {
-    attach(world, root);
+    attach_parts(world, root);
     let inst = world.animator.instances.get(&root).ok_or(NOT_A_MODEL)?;
     let model = world.assets.model(inst.model).ok_or("the model was unloaded")?;
     let index = model.node(name).ok_or_else(|| format!("the model has no node '{name}' (see model.nodes)"))?;
@@ -1928,13 +1991,14 @@ pub fn bone(world: &mut World, root: ObjectId, name: &str) -> Result<usize, Stri
 
 /// Adds, replaces or removes (`None`) a named inverse kinematics chain.
 pub fn set_ik(world: &mut World, root: ObjectId, name: &str, ik: Option<Ik>) -> Result<(), String> {
-    attach(world, root);
+    attach_parts(world, root);
     let inst = world.animator.instances.get_mut(&root).ok_or(NOT_A_MODEL)?;
     if let Some(k) = &ik {
         let missing = |bone: usize| inst.nodes.get(bone).is_none_or(|&id| id == root);
         let invalid = match k {
             Ik::TwoBone { upper, lower, end, .. } => [*upper, *lower, *end].into_iter().any(missing),
             Ik::LookAt { bone, .. } => missing(*bone),
+            Ik::Chain { bones, .. } | Ik::Curve { bones, .. } => bones.len() < 2 || bones.iter().any(|&b| missing(b)),
         };
         if invalid {
             return Err("IK needs bones present in this model instance".into());
@@ -1952,9 +2016,12 @@ pub fn set_ik(world: &mut World, root: ObjectId, name: &str, ik: Option<Ik>) -> 
     // Bones of the old chain go back to the bind pose (clips that move them win).
     let Some(model) = world.assets.model(inst.model) else { return Ok(()) };
     for b in old.iter().flat_map(ik_bones) {
-        let rotation = model.nodes[b].rotation;
+        let node = &model.nodes[b];
         if let Some(o) = world.scene.get_mut(inst.nodes[b]) {
-            o.transform.rotation = rotation;
+            o.transform.rotation = node.rotation;
+            if matches!(&old, Some(Ik::Curve { bones, .. }) if bones[0] == b) {
+                o.transform.position = node.translation;
+            }
         }
     }
     Ok(())

@@ -253,6 +253,9 @@ Generated from `docs/spark.d.luau` for Spark 1.0.2; edit it and run `SPARK_BLESS
 
 - `ai` (table) - Behavior trees, perception and steering for game agents.
 - `BehaviorTree` (class) - A behavior tree with its own per-agent state and blackboard. Actions get `(agent, blackboard, dt)`.
+- `StateTree` (class) - A state tree with its own state and blackboard for every agent.
+- `StateRule` (type) - When a state tree goes to another state. All conditions given must hold.
+- `StateSpec` (type) - A state of a state tree; the states inside it stand in the list part of the table.
 - `Perception` (class) - Perception for one object: what it sees now and what it remembers.
 - `BehaviorNode` (type) - One node of a behavior tree. A node is a table whose first entry names it:
 - `PerceptionSpec` (type)
@@ -307,9 +310,14 @@ Generated from `docs/spark.d.luau` for Spark 1.0.2; edit it and run `SPARK_BLESS
 
 [Vehicles](api/vehicles.md) - Raycast-wheel cars: wheels and springs, engine and gearbox, tyres, grip and per-wheel telemetry.
 
-- `vehicle` (table) - Raycast-wheel vehicle on an object with a dynamic body: one suspension ray per wheel, spring-damper suspension,
+- `vehicle` (table) - Cars, tanks, motorcycles, boats, planes and helicopters on an object with a dynamic body. A car is a raycast-wheel
 - `Vehicle` (class) - A vehicle returned by `vehicle.attach` or `vehicle.of`. Set the input fields; the physics step applies the forces and
 - `VehicleSpec` (type) - Options of `vehicle.attach`. Omitted keys use the defaults below.
+- `TracksSpec` (type) - Tracks: the wheels of a side run together and the difference between the sides steers.
+- `BalanceSpec` (type) - Keeps a two-wheeler upright and leans it into turns. A machine without wheels is held level and tilts with `pitch` and
+- `VehicleControl` (type) - The input that turns a wing or runs a thruster: `pitch`, `roll` or `steer` ("yaw"). "none": `throttle` for a thruster.
+- `ThrusterSpec` (type) - A propeller, a screw, a rotor or a jet.
+- `WingSpec` (type) - A wing, a tail fin, a keel or a rudder, in air or in water.
 - `WheelSpec` (type) - One wheel of a raycast car: where it is mounted, how it is sprung and what it does.
 - `WheelState` (type) - What one wheel found in the last fixed step (read through `Vehicle.wheels`).
 - `DrivetrainSpec` (type) - Engine, gearbox, differential, tyres and aero. A vehicle without this table keeps the simple force model.

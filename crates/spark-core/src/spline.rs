@@ -201,6 +201,12 @@ impl Spline {
         (point, self.span_derivative(span, u).normalize_or_zero())
     }
 
+    /// The curve as a line of short straight pieces.
+    pub fn line(&self) -> Vec<Vec3> {
+        let count = self.spans() * ARC_SAMPLES_PER_SPAN;
+        (0..=count).filter(|_| count > 0).map(|i| self.point(i as f32 / count as f32)).collect()
+    }
+
     /// The closest point on the curve to `query`.
     pub fn closest(&self, query: Vec3) -> Closest {
         if self.spans() == 0 || !query.is_finite() {

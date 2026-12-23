@@ -3004,12 +3004,12 @@
     },
     {
       "name": "IkSpec",
-      "def": "{ target: vector | Object, weight: number?, upper: string?, lower: string?, tip: string?, pole: (vector | Object)?, bone: string?, axis: vector?, limit: number?, }",
+      "def": "{ target: (vector | Object)?, weight: number?, upper: string?, lower: string?, tip: string?, pole: (vector | Object)?, bone: string?, axis: vector?, limit: number?, root: string?, spline: Spline?, offset: number?, twist: number?, }",
       "doc": "",
       "fields": [
         {
           "name": "target",
-          "ty": "vector | Object",
+          "ty": "(vector | Object)?",
           "doc": ""
         },
         {
@@ -3051,6 +3051,26 @@
           "name": "limit",
           "ty": "number?",
           "doc": ""
+        },
+        {
+          "name": "root",
+          "ty": "string?",
+          "doc": "the first bone of a chain of any length that ends at `tip` (up to 128 bones)"
+        },
+        {
+          "name": "spline",
+          "ty": "Spline?",
+          "doc": "lays the chain `root`..`tip` along this curve in place of `target`; the curve is read at the call"
+        },
+        {
+          "name": "offset",
+          "ty": "number?",
+          "doc": "metres from the start of the spline to the first bone (default 0)"
+        },
+        {
+          "name": "twist",
+          "ty": "number?",
+          "doc": "radians the chain turns about the spline from its first bone to its last (default 0)"
         }
       ]
     },
@@ -3636,14 +3656,147 @@
       ]
     },
     {
+      "name": "TracksSpec",
+      "def": "{ speed: number?, turn: number?, }",
+      "doc": "Tracks: the wheels of a side run together and the difference between the sides steers.",
+      "fields": [
+        {
+          "name": "speed",
+          "ty": "number?",
+          "doc": "Speed of the tracks at full throttle in m/s. Default 14."
+        },
+        {
+          "name": "turn",
+          "ty": "number?",
+          "doc": "Turn of the hull at full steer in rad/s. Default 1."
+        }
+      ]
+    },
+    {
+      "name": "BalanceSpec",
+      "def": "{ max_lean: number?, strength: number?, damping: number?, }",
+      "doc": "Keeps a two-wheeler upright and leans it into turns. A machine without wheels is held level and tilts with `pitch` and\n`roll`.",
+      "fields": [
+        {
+          "name": "max_lean",
+          "ty": "number?",
+          "doc": "Largest lean in radians; the steering narrows with speed so that a turn never needs more. Default 0.8."
+        },
+        {
+          "name": "strength",
+          "ty": "number?",
+          "doc": "How hard the rider rights the machine, rad/s^2 per radian. Default 80."
+        },
+        {
+          "name": "damping",
+          "ty": "number?",
+          "doc": "How quickly swaying stops, 1/s. Default 16."
+        }
+      ]
+    },
+    {
+      "name": "VehicleControl",
+      "def": "\"none\" | \"pitch\" | \"roll\" | \"yaw\"",
+      "doc": "The input that turns a wing or runs a thruster: `pitch`, `roll` or `steer` (\"yaw\"). \"none\": `throttle` for a thruster."
+    },
+    {
+      "name": "ThrusterSpec",
+      "def": "{ position: vector?, direction: vector?, force: number?, top_speed: number?, medium: (\"any\" | \"water\" | \"air\")?, control: VehicleControl?, swing: number?, }",
+      "doc": "A propeller, a screw, a rotor or a jet.",
+      "fields": [
+        {
+          "name": "position",
+          "ty": "vector?",
+          "doc": "Where it pushes, in the body's local space. Default the origin."
+        },
+        {
+          "name": "direction",
+          "ty": "vector?",
+          "doc": "Which way it pushes the body, in local space. Default vec3(0, 0, -1)."
+        },
+        {
+          "name": "force",
+          "ty": "number?",
+          "doc": "Force at full input in N. Default 5000."
+        },
+        {
+          "name": "top_speed",
+          "ty": "number?",
+          "doc": "Speed at which it stops pushing in m/s; 0 = it always pushes with full force. Default 0."
+        },
+        {
+          "name": "medium",
+          "ty": "(\"any\" | \"water\" | \"air\")?",
+          "doc": "\"water\" works only below the surface of a water volume, \"air\" only outside. Default \"any\"."
+        },
+        {
+          "name": "control",
+          "ty": "VehicleControl?",
+          "doc": "What runs it. A thruster for turning pushes the way that turns the body as asked. Default \"none\": `throttle`."
+        },
+        {
+          "name": "swing",
+          "ty": "number?",
+          "doc": "How far it swings with `steer`, `pitch` and `roll` in radians: an outboard motor, a rotor. Default 0."
+        }
+      ]
+    },
+    {
+      "name": "WingSpec",
+      "def": "{ position: vector?, up: vector?, area: number?, aspect: number?, stall: number?, angle: number?, control: VehicleControl?, swing: number?, }",
+      "doc": "A wing, a tail fin, a keel or a rudder, in air or in water.",
+      "fields": [
+        {
+          "name": "position",
+          "ty": "vector?",
+          "doc": "Where the lift acts, in the body's local space. Default the origin."
+        },
+        {
+          "name": "up",
+          "ty": "vector?",
+          "doc": "The side it lifts to: vec3(0, 1, 0) for a wing, vec3(1, 0, 0) for a fin or a keel. Default vec3(0, 1, 0)."
+        },
+        {
+          "name": "area",
+          "ty": "number?",
+          "doc": "Square metres. Default 1."
+        },
+        {
+          "name": "aspect",
+          "ty": "number?",
+          "doc": "Span over depth: a glider has 20, a keel 1. Default 6."
+        },
+        {
+          "name": "stall",
+          "ty": "number?",
+          "doc": "Angle to the flow at which it stalls, in radians. Default 0.28."
+        },
+        {
+          "name": "angle",
+          "ty": "number?",
+          "doc": "Angle it is built in with, in radians. Default 0."
+        },
+        {
+          "name": "control",
+          "ty": "VehicleControl?",
+          "doc": "The input that turns it. Default \"none\"."
+        },
+        {
+          "name": "swing",
+          "ty": "number?",
+          "doc": "How far the input turns it, in radians. Default 0.25."
+        }
+      ]
+    },
+    {
       "name": "VehicleSpec",
-      "def": "{ wheels: { WheelSpec }, engine_force: number?, brake_force: number?, max_steer: number?, grip: number?, drivetrain: DrivetrainSpec?, }",
+      "def": "{ wheels: { WheelSpec }?, engine_force: number?, brake_force: number?, max_steer: number?, grip: number?, drivetrain: DrivetrainSpec?, tracks: (TracksSpec | boolean)?, balance: (BalanceSpec | boolean)?, thrusters: { ThrusterSpec }?, wings: { WingSpec }?, }",
       "doc": "Options of `vehicle.attach`. Omitted keys use the defaults below.",
       "fields": [
         {
           "name": "wheels",
-          "ty": "{ WheelSpec }",
-          "doc": "The wheels, at least one; each needs a `position`. Their order is the order of `Vehicle.wheels`."
+          "ty": "{ WheelSpec }?",
+          "doc": "The wheels; each needs a `position`. Their order is the order of `Vehicle.wheels`. May be left out when there are\nthrusters or wings."
         },
         {
           "name": "engine_force",
@@ -3669,6 +3822,26 @@
           "name": "drivetrain",
           "ty": "DrivetrainSpec?",
           "doc": "Engine, gearbox, differential, tyres and aero. No table = the simple force model."
+        },
+        {
+          "name": "tracks",
+          "ty": "(TracksSpec | boolean)?",
+          "doc": "Tracks in place of steered wheels (`true` = the usual settings); the drivetrain is not used."
+        },
+        {
+          "name": "balance",
+          "ty": "(BalanceSpec | boolean)?",
+          "doc": "Holds a motorcycle up, or a machine without wheels level (`true` = the usual settings)."
+        },
+        {
+          "name": "thrusters",
+          "ty": "{ ThrusterSpec }?",
+          "doc": ""
+        },
+        {
+          "name": "wings",
+          "ty": "{ WingSpec }?",
+          "doc": ""
         }
       ]
     },
@@ -5616,6 +5789,85 @@
       "name": "BehaviorNode",
       "def": "any",
       "doc": "One node of a behavior tree. A node is a table whose first entry names it:\n`{ \"selector\", child1, child2, ... }`, `{ \"sequence\", ... }`, `{ \"parallel\", ... }`; a decorator has one child:\n`{ \"inverter\", child }`, `{ \"succeeder\", child }`, `{ \"repeat\", n, child }`, `{ \"cooldown\", seconds, child }`,\n`{ \"wait\", seconds, child? }`; a leaf is `{ \"condition\", fn }` or `{ \"action\", fn }` (a bare function is an action).\nActions return \"running\", \"success\" or \"failure\"; conditions return true/false (or the same strings).\nA selector re-tests from its first child each tick; a running sequence resumes its action and re-checks the condition children above it."
+    },
+    {
+      "name": "StateRule",
+      "def": "{ to: string, on: string?, after: number?, when: ((agent: Object, board: { [string]: any }, data: any) -> boolean)?, }",
+      "doc": "When a state tree goes to another state. All conditions given must hold.",
+      "fields": [
+        {
+          "name": "to",
+          "ty": "string",
+          "doc": ""
+        },
+        {
+          "name": "on",
+          "ty": "string?",
+          "doc": "\"success\", \"failure\" or \"done\" (either) of this state's `run`, or the name of an event from `states:send`"
+        },
+        {
+          "name": "after",
+          "ty": "number?",
+          "doc": "seconds this state has lasted"
+        },
+        {
+          "name": "when",
+          "ty": "((agent: Object, board: { [string]: any }, data: any) -> boolean)?",
+          "doc": "the data of the event comes third"
+        }
+      ]
+    },
+    {
+      "name": "StateSpec",
+      "def": "{ name: string?, when: ((agent: Object, board: { [string]: any }) -> boolean)?, score: ((agent: Object, board: { [string]: any }) -> number)?, enter: ((agent: Object, board: { [string]: any }) -> ())?, run: ((agent: Object, board: { [string]: any }, dt: number) -> any)?, exit: ((agent: Object, board: { [string]: any }, next: string?) -> ())?, go: { StateRule }?, pick: (\"first\" | \"score\")?, [number]: StateSpec, }",
+      "doc": "A state of a state tree; the states inside it stand in the list part of the table.",
+      "fields": [
+        {
+          "name": "name",
+          "ty": "string?",
+          "doc": "unique in the tree; the outermost table may leave it out"
+        },
+        {
+          "name": "when",
+          "ty": "((agent: Object, board: { [string]: any }) -> boolean)?",
+          "doc": "may the state be entered?"
+        },
+        {
+          "name": "score",
+          "ty": "((agent: Object, board: { [string]: any }) -> number)?",
+          "doc": "how good the state is, for a parent with `pick = \"score\"`"
+        },
+        {
+          "name": "enter",
+          "ty": "((agent: Object, board: { [string]: any }) -> ())?",
+          "doc": ""
+        },
+        {
+          "name": "run",
+          "ty": "((agent: Object, board: { [string]: any }, dt: number) -> any)?",
+          "doc": "every tick while the state is active; \"success\" or \"failure\" ends it"
+        },
+        {
+          "name": "exit",
+          "ty": "((agent: Object, board: { [string]: any }, next: string?) -> ())?",
+          "doc": "`next` is the state that takes its place"
+        },
+        {
+          "name": "go",
+          "ty": "{ StateRule }?",
+          "doc": "where to go from here, the first rule that holds"
+        },
+        {
+          "name": "pick",
+          "ty": "(\"first\" | \"score\")?",
+          "doc": "which inner state to enter: the first that may be entered (default) or the one with the best score"
+        },
+        {
+          "name": "[number]",
+          "ty": "StateSpec",
+          "doc": ""
+        }
+      ]
     },
     {
       "name": "PerceptionSight",
@@ -11400,6 +11652,16 @@
           "doc": "-1 left .. 1 right; clamped on write."
         },
         {
+          "name": "pitch",
+          "ty": "number",
+          "doc": "-1 nose down .. 1 nose up, for wings and thrusters; clamped on write."
+        },
+        {
+          "name": "roll",
+          "ty": "number",
+          "doc": "-1 left .. 1 right, for wings and thrusters; clamped on write."
+        },
+        {
           "name": "brake",
           "ty": "number",
           "doc": "0 no brake .. 1 full brake; clamped on write."
@@ -11418,6 +11680,11 @@
           "name": "rpm",
           "ty": "number",
           "doc": "Engine speed of the last step in rpm (0 without a drivetrain). Read-only."
+        },
+        {
+          "name": "stalled",
+          "ty": "boolean",
+          "doc": "A wing meets the flow too steeply to carry. Read-only."
         },
         {
           "name": "gear",
@@ -12403,6 +12670,129 @@
         }
       ],
       "doc": ""
+    },
+    {
+      "name": "StateTree",
+      "fields": [],
+      "methods": [
+        {
+          "name": "tick",
+          "generics": "",
+          "params": [
+            {
+              "name": "agent",
+              "ty": "Object",
+              "optional": false
+            },
+            {
+              "name": "dt",
+              "ty": "number?",
+              "optional": true
+            }
+          ],
+          "ret": "string?",
+          "doc": "One step for `agent`; returns the active state with its parents, such as \"combat/attack\". nil = none may be entered."
+        },
+        {
+          "name": "send",
+          "generics": "",
+          "params": [
+            {
+              "name": "agent",
+              "ty": "Object",
+              "optional": false
+            },
+            {
+              "name": "event",
+              "ty": "string",
+              "optional": false
+            },
+            {
+              "name": "data",
+              "ty": "any?",
+              "optional": true
+            }
+          ],
+          "ret": "()",
+          "doc": "An event the rules with `on` see at the next tick, once."
+        },
+        {
+          "name": "go",
+          "generics": "",
+          "params": [
+            {
+              "name": "agent",
+              "ty": "Object",
+              "optional": false
+            },
+            {
+              "name": "name",
+              "ty": "string",
+              "optional": false
+            }
+          ],
+          "ret": "boolean",
+          "doc": "Goes to a state now, whatever its `when` says; false when none of its inner states may be entered."
+        },
+        {
+          "name": "state",
+          "generics": "",
+          "params": [
+            {
+              "name": "agent",
+              "ty": "Object",
+              "optional": false
+            }
+          ],
+          "ret": "string?",
+          "doc": "The active state with its parents; nil before the first tick."
+        },
+        {
+          "name": "is_in",
+          "generics": "",
+          "params": [
+            {
+              "name": "agent",
+              "ty": "Object",
+              "optional": false
+            },
+            {
+              "name": "name",
+              "ty": "string",
+              "optional": false
+            }
+          ],
+          "ret": "boolean",
+          "doc": "Is this state, or one inside it, active?"
+        },
+        {
+          "name": "blackboard",
+          "generics": "",
+          "params": [
+            {
+              "name": "agent",
+              "ty": "Object",
+              "optional": false
+            }
+          ],
+          "ret": "{ [string]: any }",
+          "doc": ""
+        },
+        {
+          "name": "reset",
+          "generics": "",
+          "params": [
+            {
+              "name": "agent",
+              "ty": "Object?",
+              "optional": true
+            }
+          ],
+          "ret": "()",
+          "doc": "Forgets the agent (or every agent); `exit` is not called."
+        }
+      ],
+      "doc": "A state tree with its own state and blackboard for every agent."
     },
     {
       "name": "BehaviorTree",
@@ -15163,7 +15553,7 @@
           }
         }
       ],
-      "doc": "Raycast-wheel vehicle on an object with a dynamic body: one suspension ray per wheel, spring-damper suspension,\nengine/brake force along the (steered) wheel forward and lateral friction clamped by `grip`. A `drivetrain` table adds\nan engine torque curve, gearbox, differential, Pacejka tyres, wheel spin, anti-roll bars, downforce, ABS and traction\ncontrol; rpm, gear and per-wheel slip are then readable."
+      "doc": "Cars, tanks, motorcycles, boats, planes and helicopters on an object with a dynamic body. A car is a raycast-wheel\nvehicle: one suspension ray per wheel, spring-damper suspension,\nengine/brake force along the (steered) wheel forward and lateral friction clamped by `grip`. A `drivetrain` table adds\nan engine torque curve, gearbox, differential, Pacejka tyres, wheel spin, anti-roll bars, downforce, ABS and traction\ncontrol; rpm, gear and per-wheel slip are then readable."
     },
     {
       "name": "cloth",
@@ -19829,6 +20219,21 @@
         },
         {
           "Function": {
+            "name": "states",
+            "generics": "",
+            "params": [
+              {
+                "name": "root",
+                "ty": "StateSpec",
+                "optional": false
+              }
+            ],
+            "ret": "StateTree",
+            "doc": "Builds a tree of states for game logic: characters, bosses, quests, rounds. Tick it every frame."
+          }
+        },
+        {
+          "Function": {
             "name": "perceive",
             "generics": "",
             "params": [
@@ -24046,6 +24451,46 @@
             "luau_type": "Drivetrain?",
             "doc": "Engine, gearbox, differential, tyres and aero. Absent = the simple force model.",
             "default": null,
+            "read_only": false,
+            "hidden": false,
+            "transient": false
+          },
+          {
+            "name": "tracks",
+            "kind": "option",
+            "luau_type": "Tracks?",
+            "doc": "Tracks in place of steered wheels: a tank, an excavator.",
+            "default": null,
+            "read_only": false,
+            "hidden": false,
+            "transient": false
+          },
+          {
+            "name": "balance",
+            "kind": "option",
+            "luau_type": "Balance?",
+            "doc": "Holds a motorcycle up and leans it into turns; holds a machine without wheels level.",
+            "default": null,
+            "read_only": false,
+            "hidden": false,
+            "transient": false
+          },
+          {
+            "name": "thrusters",
+            "kind": "list",
+            "luau_type": "{ Thruster }",
+            "doc": "Propellers, screws, rotors and jets.",
+            "default": [],
+            "read_only": false,
+            "hidden": false,
+            "transient": false
+          },
+          {
+            "name": "wings",
+            "kind": "list",
+            "luau_type": "{ Wing }",
+            "doc": "Wings, fins, keels and rudders.",
+            "default": [],
             "read_only": false,
             "hidden": false,
             "transient": false
