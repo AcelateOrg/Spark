@@ -61,6 +61,9 @@ they report, then raise `spark = "..."` in `game.toml`. Moving from an early pre
 
 - Clothes made for the same skeleton can be worn over a character (`cloth.wear`), and crowds of thousands of animated
   people are drawn at once (`crowd.create`).
+- Hair and fur on any mesh, also an animated one: `hair.grow`, `hair.fur` and `hair.strands`, `[node.hair]` in scenes and
+  "Hair and fur" in the inspector. Strands feel wind and gravity, stay out of the body, let light through, cast shadows
+  and thin out with distance. Lines of a glTF file and hair curves of a Blender file can be the strands.
 - Nested states, blend trees, inertial transitions, spring bones, bone constraints, and IK for long chains and along
   splines.
 - The `sequence` component moves properties, plays clips and sounds, sends events and switches cameras.
@@ -72,6 +75,9 @@ they report, then raise `spark = "..."` in `game.toml`. Moving from an early pre
   priorities, and falloff curves.
 - `sound.music` changes music in layers on the beat, the bar or the end. Buses can duck and have new effects.
 - Made sounds (`sound.render`, `sound.synth`), the microphone, voice chat, and sound that bends around walls.
+- FMOD Studio and Wwise (preview, not tried with the real SDKs yet): `middleware` plays the banks and events of your own
+  copy, set up in `[middleware]` of `game.toml`. Spark ships nothing of either SDK. `spark native new --wwise` makes the
+  bridge to build against yours.
 
 **Interface and input**
 
