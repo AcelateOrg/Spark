@@ -1526,6 +1526,10 @@ graphics.post = { vhs }                            -- chain of full-screen passe
   - `graphics.rt_distance` (meters around the camera, default 100) is how far rays find anything.
     `graphics.rt_half_resolution` (default true) shoots one ray for four pixels; false is sharper and about four times the work.
   - The result is averaged over up to 48 pictures: a cut or a fast change starts grainy. Pair it with `graphics.taa`.
+    `spark screenshot` draws until the average has settled.
+  - Cost: `SPARK_PASS_TIMINGS=1 spark report <game> --json` lists the `ray_*` passes. Smoothing alone was measured on a GTX 1660 SUPER in
+    1920x1080 at half resolution: 0.2 ms, plus 1.1 for reflections, 1.3 for `rt_gi` or `rt_ao`, 0.8 for shadows (1.7 with more
+    than 3 lamps); about four times that at full resolution. The rays themselves depend on the card and the scene.
   - Rays see solid objects at the level of detail the camera would, copies of instance sets, skinned models in their
     current pose, and cutouts through their texture. They do not see transparent objects, crowds (`skin`) and what
     a shader or the wind does to vertices or colors. Crowds still cast their shadow-map shadows. Terrain has the average color of its layers.

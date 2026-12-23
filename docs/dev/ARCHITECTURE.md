@@ -160,6 +160,19 @@ the frame bind group. Image-based lighting is prefiltered on the CPU (`ibl.rs`) 
 keeps changing gets a smaller cube until it is still. Engine noise uses the PCG hash in `common.wgsl`, never
 `fract(sin(x) * k)`, which bands at pixel coordinates and frame numbers in the thousands.
 
+### Ray tracing
+
+`crates/spark-render/src/raytrace` works only on devices with wgpu's experimental ray queries; there `Renderer::tracer` is
+`Some`. `limits.rs` asks for the features only when the adapter has all of them, and `spark-rayquery` holds the one unsafe call. Passes
+before the color pass: `ray_surfaces` (normal and roughness of the solid scene), `ray_scene` (`scene.rs` and `store.rs`: copies of the
+meshes in one storage buffer, a bottom level structure per mesh or skinned model, one top level per frame), `ray_shadows`,
+`ray_reflections`, `ray_light` (full-screen passes in `raytrace.wgsl`) and `ray_smoothing` (`smooth.rs`: reprojected average, then blurs
+that stop at edges). Solid surfaces are then drawn with pipelines of `VARIANT_TRACED`, whose frame group has two more bindings
+(`surface_raytrace.wgsl`); where depth, normal or roughness of the traced image do not fit a pixel it falls back to the screen-space path.
+Nothing of this exists while `graphics.rt_*` is off. To run it on a PC without such a card, use the software device of Windows:
+`WGPU_BACKEND=dx12 WGPU_DX12_COMPILER=dxc WGPU_ADAPTER_NAME="Basic Render"` with `dxcompiler.dll` in `PATH`. In the version seen
+(10.0.28000) it breaks on texture size queries in shader model 6.6 and newer, so it also needs `force_shader_model` 6.5 in the instance options.
+
 ### Cross-system contracts (current behavior and requirements)
 
 The first script fixed_update or update in a frame calls ensure_frame_started: restart/file reload is handled,

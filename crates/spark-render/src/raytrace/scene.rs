@@ -42,6 +42,9 @@ struct Thing {
     info: [u32; 4],
 }
 
+/// A shape to build again, how urgent it is, and what it will hold (`Shape::holds`).
+type Stale = (ShapeKey, f32, (u64, u64, Option<u64>));
+
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 struct ShapeKey {
     mesh: usize,
@@ -278,7 +281,7 @@ impl Renderer {
                 wanted.push((p.key, p.distance));
             }
         }
-        let mut stale: Vec<(ShapeKey, f32, (u64, u64, Option<u64>))> = Vec::new();
+        let mut stale: Vec<Stale> = Vec::new();
         for &(key, distance) in &wanted {
             let Some(mesh) = self.meshes[key.mesh].as_ref() else { continue };
             let pose = key.owner.and_then(|id| self.skinning.as_ref()?.draw(id)?.pose());
@@ -301,7 +304,7 @@ impl Renderer {
         for (key, _, holds) in stale {
             let Some(mesh) = self.meshes[key.mesh].as_ref() else { continue };
             let triangles = u64::from(mesh.index_count / 3);
-            let known = scene.shapes.get(&key).is_some();
+            let known = scene.shapes.contains_key(&key);
             let left = if known { &mut bent_left } else { &mut fresh_left };
             if !all_now {
                 if *left == 0 {

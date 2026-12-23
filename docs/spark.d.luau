@@ -3691,7 +3691,7 @@ declare graphics: {
     ssgi_distance: number,
     -- read-only: whether this device can trace rays. Where it cannot, the rt_* settings do nothing and ssr, ssgi, ssao and
     -- the shadow maps stay in force
-    read ray_tracing: boolean,
+    ray_tracing: boolean,
     -- ray traced reflections of the scene, off screen too (0 = off, 1 = full); instead of ssr
     rt_reflections: number,
     -- ray traced shadows of the sun and of the 7 nearest lamps with shadows, softer the farther the caster (default false)
