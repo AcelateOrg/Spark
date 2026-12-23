@@ -8,6 +8,8 @@ mod gamepad;
 #[cfg(target_arch = "wasm32")]
 #[path = "gamepad_web.rs"]
 mod gamepad;
+#[cfg(not(target_arch = "wasm32"))]
+mod motion;
 pub use gamepad::Gamepads;
 
 use spark_core::{Input, Key, MouseButton, Vec2};

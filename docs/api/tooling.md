@@ -189,7 +189,7 @@ test.snapshot("door_open", { quest = Quest.state })  -- the world + your state v
 | `test.press(key)` / `test.release(key)` | hold / release a key from the next frame on |
 | `test.tap(key)` / `test.hold(key, seconds)` | press and release (waits) |
 | `test.mouse(x, y)` / `test.button(name, down)` / `test.click(x?, y?, button?)` | mouse (window pixels) |
-| `test.pad_button(button, down)` / `test.tap_pad(button)` / `test.pad_axis(axis, value)` | virtual gamepad input, applied on the next frame. Triggers accept 0 to 1 and sticks accept -1 to 1 |
+| `test.pad_button(button, down)` / `test.tap_pad(button)` / `test.pad_axis(axis, value)` / `test.pad_motion(gyro, acceleration?)` | virtual gamepad input, applied on the next frame. Triggers accept 0 to 1 and sticks accept -1 to 1 |
 | `test.text(s)` / `test.type(s)` | text input |
 | `test.wait(s)` / `test.frames(n)` | wait for unscaled seconds or a number of frames |
 | `test.wait_until(fn, timeout?, what?)` | wait for a condition, fail after `timeout` s (default 10) |
@@ -267,6 +267,7 @@ test.button(name: string, down: boolean)
 test.pad_button(button: PadButton, down: boolean)
 test.pad_axis(axis: PadAxis, value: number)
 test.tap_pad(button: PadButton)
+test.pad_motion(gyro: vector, acceleration: vector?)
 test.click(x: number?, y: number?, button: string?)
 test.text(s: string)
 test.type(s: string)
@@ -297,6 +298,7 @@ test.players: number
 test.sync(name: string, timeout: number?)
 ```
 
+- `pad_motion`: what input.motion gives from the next frame on; acceleration defaults to a pad held flat
 - `speak`: The microphone hears this from now on, and then silence: samples as `sound.from_samples` takes them, at 48000.
 - `widgets`: the interactive widgets drawn last frame, by the id the game gave them (ui.button"save", ...)
 - `click_widget`: clicks the middle of the widget

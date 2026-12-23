@@ -5819,6 +5819,28 @@
       ]
     },
     {
+      "name": "PadMotion",
+      "def": "{ gyro: vector, acceleration: vector, down: vector, }",
+      "doc": "Axes as the player holds the pad: x to the right, y up out of its face, z towards the player.",
+      "fields": [
+        {
+          "name": "gyro",
+          "ty": "vector",
+          "doc": "turning in radians per second, counter-clockwise: x = nose up, y = to the left, z = rolling to the left"
+        },
+        {
+          "name": "acceleration",
+          "ty": "vector",
+          "doc": "in g; a pad at rest reads 1 g upwards"
+        },
+        {
+          "name": "down",
+          "ty": "vector",
+          "doc": "where the ground is: a steady unit vector"
+        }
+      ]
+    },
+    {
       "name": "TestWidget",
       "def": "{ id: string, kind: string, x: number, y: number, w: number, h: number, text: string }",
       "doc": "",
@@ -19563,6 +19585,21 @@
         },
         {
           "Function": {
+            "name": "motion",
+            "generics": "",
+            "params": [
+              {
+                "name": "pad",
+                "ty": "number?",
+                "optional": true
+              }
+            ],
+            "ret": "PadMotion?",
+            "doc": "Motion sensors of a pad (DualShock 4, DualSense), or of the first pad that has them; nil without sensors. The first\ncall turns them on, so it also gives nil until they answer."
+          }
+        },
+        {
+          "Function": {
             "name": "any_pressed",
             "generics": "",
             "params": [],
@@ -20076,6 +20113,26 @@
             ],
             "ret": "()",
             "doc": ""
+          }
+        },
+        {
+          "Function": {
+            "name": "pad_motion",
+            "generics": "",
+            "params": [
+              {
+                "name": "gyro",
+                "ty": "vector",
+                "optional": false
+              },
+              {
+                "name": "acceleration",
+                "ty": "vector?",
+                "optional": true
+              }
+            ],
+            "ret": "()",
+            "doc": "what input.motion gives from the next frame on; acceleration defaults to a pad held flat"
           }
         },
         {

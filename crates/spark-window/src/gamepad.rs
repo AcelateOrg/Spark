@@ -1,5 +1,6 @@
 //! Gamepads through gilrs (XInput / DirectInput on Windows, evdev on Linux, IOKit on macOS).
 
+use crate::motion::{SONY, Sensors};
 use gilrs::ff::{BaseEffect, BaseEffectType, Effect, EffectBuilder, Replay, Ticks};
 use gilrs::{Axis, Button, EventType, Gilrs};
 use spark_core::{Input, PadAxis, PadButton};
@@ -10,6 +11,7 @@ pub struct Gamepads {
     gilrs: Option<Gilrs>,
     /// Vibrations that still play, with their gamepad: dropping one stops it.
     effects: Vec<(usize, Instant, Effect)>,
+    sensors: Option<Sensors>,
 }
 
 impl Gamepads {
@@ -22,7 +24,7 @@ impl Gamepads {
                 None
             }
         };
-        Self { gilrs, effects: Vec::new() }
+        Self { gilrs, effects: Vec::new(), sensors: None }
     }
 
     /// Registers pads that were connected before the game started.
@@ -37,6 +39,7 @@ impl Gamepads {
     /// Call once per frame, before the game update.
     pub fn poll(&mut self, input: &mut Input) {
         let Some(g) = &mut self.gilrs else { return };
+        let mut changed = false;
         while let Some(ev) = g.next_event() {
             let id = usize::from(ev.id);
             match ev.event {
@@ -44,10 +47,12 @@ impl Gamepads {
                     let name = g.gamepad(ev.id).name().to_string();
                     log::info!("gamepad connected: {name}");
                     input.pad_connected(id, name);
+                    changed = true;
                 }
                 EventType::Disconnected => {
                     log::info!("gamepad disconnected");
                     input.pad_disconnected(id);
+                    changed = true;
                 }
                 EventType::ButtonPressed(b, _) => button(input, id, b, true),
                 EventType::ButtonReleased(b, _) => button(input, id, b, false),
@@ -69,7 +74,28 @@ impl Gamepads {
                 _ => {}
             }
         }
+        self.feel(input, changed);
         self.play(input);
+    }
+
+    /// Hands over what the motion sensors measured, once the game has asked for them.
+    fn feel(&mut self, input: &mut Input, changed: bool) {
+        let Some(g) = &self.gilrs else { return };
+        if self.sensors.is_none() && input.motion_wanted() {
+            self.sensors = Sensors::start();
+        }
+        let Some(sensors) = &self.sensors else { return };
+        if changed {
+            sensors.look_again();
+        }
+        for (product, nth, motion) in sensors.take() {
+            let same = g.gamepads().filter(|(_, pad)| pad.vendor_id() == Some(SONY) && pad.product_id() == Some(product));
+            // Some backends do not say who made a pad. A single one can only be the one with the sensors.
+            let lone = || (g.gamepads().count() == 1).then(|| g.gamepads().next()).flatten();
+            if let Some((id, _)) = same.into_iter().nth(nth).or_else(lone) {
+                input.pad_motion_event(usize::from(id), motion);
+            }
+        }
     }
 
     /// Starts and stops the vibrations the game asked for.

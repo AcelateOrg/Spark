@@ -3358,6 +3358,11 @@ ui.mount("menu", {
     `lt rt` (0..1). `input.pad_stick("left"|"right", pad?)` -> x, y
   - `input.pads()` -> number connected, `input.pad_name(pad=1)` -> string or nil
   - `input.rumble(low, high, seconds, pad?)`: vibration, 0..1 for the heavy and the light motor; `input.rumble(0)` stops it
+  - `input.motion(pad?)`: motion sensors (DualShock 4 and DualSense, by cable or Bluetooth; `nil` for other pads): `gyro` in
+    radians per second, `acceleration` in g, `down` = where the ground is. Aiming with the pad:
+    `local m = input.motion() if m then yaw += m.gyro.y * time.dt pitch += m.gyro.x * time.dt end`. Steering with it:
+    `math.atan2(m.down.x, -m.down.y)` is how far it is rolled (right = positive). The first call turns the sensors on, and drift is removed
+    while the pad lies still. Not in the browser. On Linux the player needs access to the `hidraw` devices (Steam sets that up)
 - `input.any_pressed()` -> any key, mouse button or pad button this frame ("press any key")
 - `time.dt`, `time.elapsed` (seconds), `time.frame`, `time.fps`, `time.unscaled_dt`, `time.unscaled_elapsed`
 - `time.scale` (read/write: 1 normal, 0.5 slow motion, 0 pause), `time.fixed_dt` (read/write, default 1/60). Presses made during a
@@ -3777,7 +3782,7 @@ test.snapshot("door_open", { quest = Quest.state })  -- the world + your state v
 | `test.press(key)` / `test.release(key)` | hold / release a key from the next frame on |
 | `test.tap(key)` / `test.hold(key, seconds)` | press and release (waits) |
 | `test.mouse(x, y)` / `test.button(name, down)` / `test.click(x?, y?, button?)` | mouse (window pixels) |
-| `test.pad_button(button, down)` / `test.tap_pad(button)` / `test.pad_axis(axis, value)` | virtual gamepad input, applied on the next frame. Triggers accept 0 to 1 and sticks accept -1 to 1 |
+| `test.pad_button(button, down)` / `test.tap_pad(button)` / `test.pad_axis(axis, value)` / `test.pad_motion(gyro, acceleration?)` | virtual gamepad input, applied on the next frame. Triggers accept 0 to 1 and sticks accept -1 to 1 |
 | `test.text(s)` / `test.type(s)` | text input |
 | `test.wait(s)` / `test.frames(n)` | wait for unscaled seconds or a number of frames |
 | `test.wait_until(fn, timeout?, what?)` | wait for a condition, fail after `timeout` s (default 10) |

@@ -30,6 +30,7 @@ pub enum TestInput {
     Button(MouseButton, bool),
     PadButton(PadButton, bool),
     PadAxis(PadAxis, f32),
+    PadMotion(spark_core::pad_motion::Motion),
     Move(f32, f32),
     Text(String),
 }
@@ -48,6 +49,10 @@ impl TestInput {
             TestInput::PadAxis(axis, value) => {
                 i.pad_connected(TEST_PAD, "Spark scenario gamepad");
                 i.pad_axis_event(TEST_PAD, *axis, *value);
+            }
+            TestInput::PadMotion(motion) => {
+                i.pad_connected(TEST_PAD, "Spark scenario gamepad");
+                i.pad_motion_event(TEST_PAD, *motion);
             }
             TestInput::Move(x, y) => i.mouse_moved(spark_core::Vec2::new(*x, *y)),
             TestInput::Text(t) => i.text_event(t),
@@ -257,6 +262,15 @@ pub(crate) fn install(lua: &Lua, shared: SharedTest) -> LuaResult<()> {
                 return Err(rt(format!("test.pad_axis: {name} must be between {min} and 1")));
             }
             push(lua, TestInput::PadAxis(axis, value))
+        })?,
+    )?;
+    t.set(
+        "pad_motion",
+        lua.create_function(|lua, (gyro, acceleration): (mlua::Vector, Option<mlua::Vector>)| {
+            let v = |v: mlua::Vector| spark_core::Vec3::new(v.x(), v.y(), v.z());
+            let acceleration = acceleration.map_or(spark_core::Vec3::Y, v);
+            let down = -acceleration.try_normalize().unwrap_or(spark_core::Vec3::Y);
+            push(lua, TestInput::PadMotion(spark_core::pad_motion::Motion { gyro: v(gyro), acceleration, down }))
         })?,
     )?;
     t.set("text", lua.create_function(|lua, s: String| push(lua, TestInput::Text(s)))?)?;

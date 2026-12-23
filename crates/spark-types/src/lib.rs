@@ -10,6 +10,7 @@ pub mod ies;
 pub mod input;
 pub mod material;
 pub mod mesh;
+pub mod pad_motion;
 pub mod panics;
 pub mod reflect;
 pub mod rumble;

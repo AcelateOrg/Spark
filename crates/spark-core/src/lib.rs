@@ -58,6 +58,7 @@ pub mod names;
 pub mod nav;
 pub mod node_id;
 pub mod noise;
+pub use spark_types::pad_motion;
 pub use spark_types::panics;
 pub mod particles;
 pub mod particles2d;

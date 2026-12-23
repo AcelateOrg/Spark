@@ -604,6 +604,7 @@ pub const PAGES: &[Page] = &[
         ],
         items: &[
             "table:input",
+            "type:PadMotion",
             "table:time",
             "table:sound",
             "table:mic",

@@ -176,6 +176,22 @@ fn install_gamepad(lua: &Lua, input: &Table) -> LuaResult<()> {
             with(lua, |w| Ok(w.input.rumbling(pad)))
         })?,
     )?;
+    input.set(
+        "motion",
+        lua.create_function(|lua, pad: Option<usize>| {
+            let pad = pad_index(pad, "input.motion")?;
+            let found = with(lua, |w| {
+                w.input.want_motion();
+                Ok(pads_of(w, pad.map(|p| p + 1)).into_iter().find_map(|p| p.motion))
+            })?;
+            let Some(m) = found else { return Ok(None) };
+            let t = lua.create_table()?;
+            t.set("gyro", crate::convert::vv(m.gyro))?;
+            t.set("acceleration", crate::convert::vv(m.acceleration))?;
+            t.set("down", crate::convert::vv(m.down))?;
+            Ok(Some(t))
+        })?,
+    )?;
     type State = fn(&Gamepad, PadButton) -> bool;
     let states: [(&str, State); 3] = [("pad_down", Gamepad::down), ("pad_pressed", Gamepad::pressed), ("pad_released", Gamepad::released)];
     for (name, f) in states {

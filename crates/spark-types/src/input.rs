@@ -202,6 +202,8 @@ pub struct Gamepad {
     pressed: [bool; PAD_BUTTONS],
     released: [bool; PAD_BUTTONS],
     axes: [f32; PAD_AXES],
+    /// `None` without motion sensors, or until [`Input::want_motion`].
+    pub motion: Option<crate::pad_motion::Motion>,
 }
 
 impl Default for Gamepad {
@@ -214,6 +216,7 @@ impl Default for Gamepad {
             pressed: [false; PAD_BUTTONS],
             released: [false; PAD_BUTTONS],
             axes: [0.0; PAD_AXES],
+            motion: None,
         }
     }
 }
@@ -285,6 +288,8 @@ pub struct Input {
     /// Named actions and what they are bound to.
     pub actions: crate::actions::Actions,
     pub(crate) motors: crate::rumble::Motors,
+    /// The game reads motion sensors: only then are they turned on.
+    motion_wanted: bool,
     /// Window input is muted while the window is inactive or its debugger is paused.
     suspended: bool,
     /// Radial dead zone applied to the sticks before bindings see them.
@@ -510,6 +515,23 @@ impl Input {
     }
 
     /// Raw axis value: sticks -1..1 (Y up = +1), triggers 0..1. Triggers also act as `lt` / `rt` buttons.
+    /// Asks the window backend for the motion sensors.
+    pub fn want_motion(&mut self) {
+        self.motion_wanted = true;
+    }
+
+    pub fn motion_wanted(&self) -> bool {
+        self.motion_wanted
+    }
+
+    pub fn pad_motion_event(&mut self, id: usize, motion: crate::pad_motion::Motion) {
+        if !self.suspended
+            && let Some(p) = self.pads.iter_mut().find(|p| p.id == id)
+        {
+            p.motion = Some(motion);
+        }
+    }
+
     pub fn pad_axis_event(&mut self, id: usize, axis: PadAxis, value: f32) {
         if !self.suspended
             && let Some(p) = self.pads.iter_mut().find(|p| p.id == id)
@@ -751,6 +773,9 @@ impl Input {
                 p.button(b, false);
             }
             p.axes = [0.0; PAD_AXES];
+            if let Some(m) = &mut p.motion {
+                m.gyro = glam::Vec3::ZERO;
+            }
         }
     }
 }

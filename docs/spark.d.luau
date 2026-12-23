@@ -4199,6 +4199,16 @@ declare screen: {
 
 -- ===================================================================== input and time
 
+-- Axes as the player holds the pad: x to the right, y up out of its face, z towards the player.
+export type PadMotion = {
+    -- turning in radians per second, counter-clockwise: x = nose up, y = to the left, z = rolling to the left
+    gyro: vector,
+    -- in g; a pad at rest reads 1 g upwards
+    acceleration: vector,
+    -- where the ground is: a steady unit vector
+    down: vector,
+}
+
 declare input: {
     down: (key: Key) -> boolean,
     pressed: (key: Key) -> boolean,
@@ -4224,6 +4234,9 @@ declare input: {
     dead_zone: (value: number) -> (),
     pads: () -> number,
     pad_name: (pad: number?) -> string?,
+    -- Motion sensors of a pad (DualShock 4, DualSense), or of the first pad that has them; nil without sensors. The first
+    -- call turns them on, so it also gives nil until they answer.
+    motion: (pad: number?) -> PadMotion?,
     any_pressed: () -> boolean,
     -- vibrates a gamepad, or all: the heavy and the light motor 0..1 (default: the same), seconds (default 0.2, at most 10).
     -- Vibrations add up; 0 stops them. False when there is no gamepad.
@@ -4287,6 +4300,8 @@ declare test: {
     pad_button: (button: PadButton, down: boolean) -> (),
     pad_axis: (axis: PadAxis, value: number) -> (),
     tap_pad: (button: PadButton) -> (),
+    -- what input.motion gives from the next frame on; acceleration defaults to a pad held flat
+    pad_motion: (gyro: vector, acceleration: vector?) -> (),
     click: (x: number?, y: number?, button: string?) -> (),
     text: (s: string) -> (),
     type: (s: string) -> (),

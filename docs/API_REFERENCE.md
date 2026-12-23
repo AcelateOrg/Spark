@@ -435,6 +435,7 @@ Generated from `docs/spark.d.luau` for Spark 1.0.2; edit it and run `SPARK_BLESS
 [Input, time and sound](api/input-audio.md) - Keyboard, mouse, gamepad and IME input; time; sound and buses.
 
 - `input` (table)
+- `PadMotion` (type) - Axes as the player holds the pad: x to the right, y up out of its face, z towards the player.
 - `time` (table)
 - `sound` (table)
 - `mic` (table) - The microphone of the player. It is closed until the game opens it, and the system may ask the player first.

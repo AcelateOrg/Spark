@@ -56,6 +56,8 @@ rapier3d = "0.36"
 kira = "0.12"
 rayon = "1"
 gilrs = "0.11"
+# Motion sensors of gamepads. No C code on Windows and Linux; on macOS it must not take the pad away from gilrs.
+hidapi = { version = "2.6", default-features = false, features = ["windows-native", "linux-native-basic-udev", "macos-shared-device"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 # Proc-macro stack for spark-reflect-derive (syn 2.x is already in Cargo.lock via serde_derive).

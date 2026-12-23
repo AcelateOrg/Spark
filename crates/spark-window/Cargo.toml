@@ -16,3 +16,4 @@ log.workspace = true
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 gilrs.workspace = true
+hidapi.workspace = true
