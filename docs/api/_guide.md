@@ -2512,6 +2512,48 @@ local cape = cloth.wear(hero:find("Cape"), { loose = 1, wind = vec3(0, 0, -5), g
 ## Soft bodies
 
 `soft.attach` makes a mesh bend, squash and spring back. It is a real body: it lies on the ground, rolls, is pushed by
+## Hair and fur
+
+`hair.grow` covers a mesh with strands. A few of them, the guides, are simulated; the graphics card places all the others
+between them. `hair.fur` is the same for a short coat that only bends.
+
+```luau
+local head = spawn(Mesh.sphere(0.12), "#c99a7a", { position = vec3(0, 1.6, 0) })
+local mane = hair.grow(head, {
+    count = 40000, guides = 200, length = 0.45,
+    density_map = "scalp.png",       -- white where hair grows
+    curl = 0.01, curl_turns = 5, clump = 0.5,
+    color = "#2b1a10", tip_color = "#6b4326",
+})
+graphics.wind = vec3(1, 0, 0)
+mane.color = "#8a1f14"               -- dyed at once
+
+local cat = spawn("models/cat.glb")
+hair.fur(cat:find("Body"), { density = 400000, length = 0.02, direction = vec3(0, -0.3, -1), lay = 0.7 })
+```
+
+- Strands grow evenly over the mesh: `count` in all, or `density` per square metre. The pictures `density_map`, `length_map`,
+  `direction_map` and `color_map` lie on it by its texture coordinates. `direction` combs in the space of the object and
+  `lay` says how flat. `clump`, `curl`, `noise` and `length_variation` give it form. The same `seed` grows the same hair.
+- Hair made in a 3D editor comes in as lines: `curves = "models/hair.glb"` reads every line of a glTF file as a strand, in the
+  space of the object. A `.blend` file gives its hair curves and hair particles (Blender has to be installed, as for any
+  `.blend`). `count = 0` draws those strands, a larger number grows more between them. `hair.strands(obj, list)` takes the
+  points from a script.
+- The hair follows the bones of a skinned mesh. Put it on the part that carries the skin (`hero:find("Head")`), not on the empty
+  object above it. It keeps out of the body by capsules fitted to the bones, or to the mesh when it has none; `collide =
+  false` ends that. `colliders = { object, { center = p, radius = r } }` adds spheres, at most 24 shapes in all. Strands do
+  not push each other.
+- `stiffness` is how well a strand keeps its form, `damping` the share of speed lost per second. `wind` multiplies
+  `graphics.wind`. `mane:reset()` puts it in order after a cut; a teleported character takes its hair along.
+- Light: `specular` and `roughness` shape the highlight, `shift` moves it along the strand, `scatter` is the light that comes
+  through, `self_shadow` darkens the inside. Hair takes and throws the shadows of the sun and of lamps. The strands are
+  thinner than a pixel, so turn on `graphics.taa = true`; without it they are drawn with a pattern that shimmers more.
+- From `lod_distance` on there are fewer and wider strands, and none beyond `distance`. Hair out of sight costs no drawing.
+- A scene file writes `[node.hair]` with the same keys, and the editor has it under "Hair and fur". `hair.of(obj)` returns the
+  handle. Points from `hair.strands` and `colliders` are not saved.
+- It is a picture: it runs once per drawn frame and moves nothing else. The mirror images of reflection probes do not
+  show it.
+
 others and pushes them, floats in water and is found by raycasts.
 
 ```luau
@@ -4889,8 +4931,8 @@ print(crowd.add(2, 3))
   it needs next to it.
 - **Safety:** native code can do anything a program can. A project from somebody else does not run its libraries until you
   allow them with `spark native trust`, and again when they change. Mods can neither bring native code nor replace yours.
-- `spark build` packs the libraries of the system it runs on, without the sources. A game for three systems is built on
-  each of them, native code included. A signed macOS app refuses libraries that are not signed by you: sign them before
+- `spark build` packs the libraries of the system it builds for, without the sources. For another system (`--for`) put its
+  libraries into `native/bin/` first, like `native/bin/linux-x86_64/`. A signed macOS app refuses libraries that are not signed by you: sign them before
   the build. Not in the browser.
 
 ## Console

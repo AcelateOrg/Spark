@@ -2881,6 +2881,175 @@ declare extern type SoftBody with
     function detach(self): ()
 end
 
+-- What `hair.grow`, `hair.fur` and `hair.strands` take, and the keys of a `[node.hair]` table. Unknown keys are errors.
+export type HairSpec = {
+    -- Strands drawn near the camera. With curves from a file, 0 draws exactly those.
+    -- Default 20000; 60000 for fur.
+    count: number?,
+    -- Strands per square metre of the mesh; 0 uses `count`.
+    -- Default 0.
+    density: number?,
+    -- Strands that are simulated; the others follow them. 0 is fur: short hairs that only bend.
+    -- Default 160; 0 for fur.
+    guides: number?,
+    -- Straight pieces a strand is made of.
+    -- Default 16; 4 for fur.
+    segments: number?,
+    -- Length of the longest strands.
+    -- Default 0.3; 0.03 for fur.
+    length: number?,
+    -- How much shorter some strands are: 0 all equal, 1 down to nothing.
+    -- Default 0.25; 0.4 for fur.
+    length_variation: number?,
+    -- The way the strands are combed, in the space of the object.
+    -- Default vec3(0, -1, 0).
+    direction: vector?,
+    -- How far they lie along that way: 0 stands straight up, 1 lies flat on the skin.
+    -- Default 0; 0.5 for fur.
+    lay: number?,
+    -- Radius of the curls; 0 is straight hair.
+    -- Default 0.
+    curl: number?,
+    -- Turns of a curl along the whole strand.
+    -- Default 4.
+    curl_turns: number?,
+    -- How much strands gather into locks towards their tips.
+    -- Default 0.3; 0.35 for fur.
+    clump: number?,
+    -- How unruly every strand is.
+    -- Default 0.15; 0.3 for fur.
+    noise: number?,
+    -- Another number, another arrangement.
+    -- Default 1.
+    seed: number?,
+    -- Model whose lines are the strands (`hair.glb`, `hair.blend`); empty grows them by the settings above.
+    curves: string?,
+    -- Picture over the mesh that says where hair grows: white is everywhere, black is nowhere.
+    density_map: string?,
+    -- Picture that scales the length: white is the full one.
+    length_map: string?,
+    -- Picture of the way the strands are combed: red and green along U and V, grey is no way at all.
+    direction_map: string?,
+    -- Picture that colors the strands from the skin below them.
+    color_map: string?,
+    -- Width of a strand at its root.
+    -- Default 0.0004; 0.0008 for fur.
+    width: number?,
+    -- Width of the tip as a share of it.
+    -- Default 0.25; 0.1 for fur.
+    tip_width: number?,
+    -- Color at the root.
+    -- Default Color.rgb(0.18, 0.11, 0.07).
+    color: ColorLike?,
+    -- Color at the tip.
+    -- Default Color.rgb(0.36, 0.23, 0.14).
+    tip_color: ColorLike?,
+    -- How much the strands differ in brightness.
+    -- Default 0.2.
+    color_variation: number?,
+    -- Strength of the white highlight.
+    -- Default 1.
+    specular: number?,
+    -- How wide the highlights are: 0.1 is wet, 0.6 is dull.
+    -- Default 0.3; 0.45 for fur.
+    roughness: number?,
+    -- How far the highlights move along the strand, in degrees.
+    -- Default -3.
+    shift: number?,
+    -- Light that goes through the strands and around in them.
+    -- Default 1.
+    scatter: number?,
+    -- Color of that light.
+    -- Default "white".
+    scatter_color: ColorLike?,
+    -- How dark the hair gets inside from its own shadow.
+    -- Default 1.
+    self_shadow: number?,
+    -- Throws a shadow on everything else.
+    -- Default true.
+    cast_shadow: boolean?,
+    -- How well a strand keeps its form: 0 is wet silk, 1 is wire.
+    -- Default 0.25; 0.6 for fur.
+    stiffness: number?,
+    -- Share of the speed lost in a second.
+    -- Default 0.9.
+    damping: number?,
+    -- Weight of the strands; 0 floats.
+    -- Default 1.
+    gravity_scale: number?,
+    -- How much of the wind of the scene they feel.
+    -- Default 1.
+    wind: number?,
+    -- Keep the strands out of the body they grow on.
+    -- Default true.
+    collide: boolean?,
+    -- Distance they keep from it.
+    -- Default 0.004.
+    thickness: number?,
+    -- Distance from the camera where the strands start to get fewer and wider.
+    -- Default 4.
+    lod_distance: number?,
+    -- Distance where they are gone.
+    -- Default 60.
+    distance: number?,
+    -- What the strands keep out of besides their own body: objects (their radius comes from their mesh) or
+    -- `{ center = vector, radius = number }`. Only for scripts; a scene does not keep it.
+    colliders: { Object | { center: vector, radius: number } }?,
+}
+
+-- Hair of an object, returned by the `hair` table. Every key of `HairSpec` but `colliders` can be read and written: the look
+-- and the way it moves change at once, the ones that shape the strands grow them anew.
+declare extern type Hair with
+    count: number
+    density: number
+    guides: number
+    segments: number
+    length: number
+    length_variation: number
+    direction: vector
+    lay: number
+    curl: number
+    curl_turns: number
+    clump: number
+    noise: number
+    seed: number
+    curves: string
+    density_map: string
+    length_map: string
+    direction_map: string
+    color_map: string
+    width: number
+    tip_width: number
+    color: Color
+    tip_color: Color
+    color_variation: number
+    specular: number
+    roughness: number
+    shift: number
+    scatter: number
+    scatter_color: Color
+    self_shadow: number
+    cast_shadow: boolean
+    stiffness: number
+    damping: number
+    gravity_scale: number
+    wind: number
+    collide: boolean
+    thickness: number
+    lod_distance: number
+    distance: number
+    -- Strands there are now. 0 before the first frame.
+    read strands: number
+    -- Points of the simulated strands in the world, strand after strand, each from root to tip. A copy; empty for fur.
+    read points: { vector }
+    -- Replaces the `colliders`.
+    function collide_with(self, colliders: { Object | { center: vector, radius: number } }): ()
+    -- Puts the strands back into the form they were grown in.
+    function reset(self): ()
+    -- Takes the hair off. False if there was none any more.
+    function remove(self): boolean
+end
+
 -- A cloth returned by `cloth.attach`. `wind` and `gust` are writable; the particles and the grid belong to the solver.
 declare extern type Cloth with
     -- World-space wind in m/s; NaN and infinity are errors.
@@ -3981,6 +4150,19 @@ declare soft: {
     attach: (obj: Object, spec: SoftSpec?) -> SoftBody,
     -- The handle of an object that is soft already: authored as [node.soft_body] or attached earlier. Errors if it is not.
     of: (obj: Object) -> SoftBody,
+}
+
+-- Hair and fur: strands that grow on a mesh, swing, and catch the light.
+declare hair: {
+    -- Grows hair on `obj` (one coat per object; a second call replaces it) and returns its handle.
+    grow: (obj: Object, spec: HairSpec?) -> Hair,
+    -- The same with the defaults of a short dense coat that is not simulated strand by strand.
+    fur: (obj: Object, spec: HairSpec?) -> Hair,
+    -- Hair of your own: every strand is a list of points from its root to its tip, in the space of the object. With `count`
+    -- more strands grow between them. Only for scripts; a scene does not keep the points.
+    strands: (obj: Object, strands: { { vector } }, spec: HairSpec?) -> Hair,
+    -- The handle of the hair an object has already. Errors if it has none.
+    of: (obj: Object) -> Hair,
 }
 
 -- CPU height grid drawn as chunked LOD meshes with per-pixel layers and a rapier heightfield collider.

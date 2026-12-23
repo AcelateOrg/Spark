@@ -188,6 +188,8 @@ pub struct Object {
     pub water: Option<crate::scenery::WaterComponent>,
     /// Plants growing on the terrain of the object or of one above it.
     pub foliage: Option<crate::scenery::FoliageComponent>,
+    /// Hair or fur growing on the mesh (`None` = none): the `hair` component, see [`crate::hair`].
+    pub hair: Option<Box<crate::hair::HairComponent>>,
     /// Authored camera rig component.
     pub camera_rig: Option<CameraRigComponent>,
     /// Authored destructible fracture component.
@@ -262,6 +264,7 @@ impl Object {
             && self.reflection_probe.is_none()
             && self.water.is_none()
             && self.foliage.is_none()
+            && self.hair.is_none()
             && self.camera_rig.is_none()
             && self.camera.is_none()
             && self.nav_agent.is_none()
@@ -303,6 +306,7 @@ impl Object {
             reflection_probe: None,
             water: None,
             foliage: None,
+            hair: None,
             camera_rig: None,
             destructible: None,
             terrain_spec: None,

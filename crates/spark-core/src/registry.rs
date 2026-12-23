@@ -37,6 +37,7 @@ use crate::camera_rig::CameraRigComponent;
 use crate::cloth::{Cloth, ClothMeta};
 use crate::decal::DecalComponent;
 use crate::destruction::DestructibleOptions;
+use crate::hair::HairComponent;
 use crate::material::Material;
 use crate::mesh::Aabb;
 use crate::nav::{NavAgent, NavObstacle};
@@ -128,6 +129,7 @@ pub fn registry() -> &'static Registry {
             component::<ReflectionProbeComponent>(),
             component::<WaterComponent>(),
             component::<FoliageComponent>(),
+            component::<HairComponent>(),
             component::<Blocks>(),
             component::<Solid>(),
             component::<CameraRigComponent>(),
@@ -324,6 +326,7 @@ pub const OBJECT_FIELDS: &[(&str, FieldDecision)] = &[
     ("reflection_probe", FieldDecision::Component("reflection_probe")),
     ("water", FieldDecision::Component("water")),
     ("foliage", FieldDecision::Component("foliage")),
+    ("hair", FieldDecision::Component("hair")),
     ("camera_rig", FieldDecision::Component("camera_rig")),
     ("destructible", FieldDecision::Component("destructible")),
     ("terrain_spec", FieldDecision::Component("terrain")),
@@ -1016,6 +1019,25 @@ impl_optional_component!(DecalComponent, "decal", decal);
 impl_optional_component!(ReflectionProbeComponent, "reflection_probe", reflection_probe);
 impl_optional_component!(WaterComponent, "water", water);
 impl_optional_component!(FoliageComponent, "foliage", foliage);
+impl Component for HairComponent {
+    const NAME: &'static str = "hair";
+    const REQUIRED: bool = false;
+    // Scripts reach it through `hair.grow`, whose handle edits the component.
+    const LUA: LuaScope = LuaScope::Handle("hair");
+    fn load(o: &Object) -> Option<Self> {
+        o.hair.as_deref().cloned()
+    }
+    fn store(self, o: &mut Object) {
+        o.hair = Some(Box::new(self));
+    }
+    fn clear(o: &mut Object) -> bool {
+        o.hair.take().is_some()
+    }
+    fn create() -> Option<Self> {
+        Some(Self::default())
+    }
+}
+
 impl_optional_component!(CameraRigComponent, "camera_rig", camera_rig);
 impl_optional_component!(DestructibleOptions, "destructible", destructible);
 impl_optional_component!(TerrainComponent, "terrain", terrain_spec);

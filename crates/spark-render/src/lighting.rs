@@ -300,6 +300,7 @@ impl Renderer {
             let copies = sets.cascades.get(cascade).map_or(&[][..], |&(start, end)| &sets.sun[start..end]);
             pass.set_bind_group(0, &self.shadow_bind_group, &[(cascade as u64 * self.light_shadow_stride) as u32]);
             self.draw_shadow_batches(&mut pass, shadow_batches[start..end].iter().chain(copies), nearest);
+            self.draw_hair_sun(&mut pass, cascade);
         }
     }
 
@@ -375,6 +376,7 @@ impl Renderer {
                     .zip(light_owner.iter().zip(light_faces))
                     .filter_map(|(batch, (&owner, &faces))| (owner == tile.owner && faces & bit != 0).then_some(batch));
                 self.draw_shadow_batches(&mut pass, casters, nearest);
+                self.draw_hair_lamp(&mut pass, tile.view);
             }
         }
     }

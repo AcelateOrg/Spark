@@ -28,6 +28,7 @@ pub(super) fn describe(name: &'static str) -> Description {
         "reflection_probe" => (8, t("inspect_ui.graphics"), t("inspect_ui.name_reflection_probe"), t("inspect_ui.about_reflection_probe")),
         "water" => (9, t("inspect_ui.graphics"), t("inspect_ui.name_water"), t("inspect_ui.about_water")),
         "foliage" => (10, t("inspect_ui.graphics"), t("inspect_ui.name_foliage"), t("inspect_ui.about_foliage")),
+        "hair" => (10, t("inspect_ui.graphics"), t("inspect_ui.name_hair"), t("inspect_ui.about_hair")),
         "terrain" => (11, t("inspect_ui.graphics"), t("inspect_ui.name_terrain"), t("inspect_ui.about_terrain")),
         "body" => (12, t("inspect_ui.physics"), t("inspect_ui.name_body"), t("inspect_ui.about_body")),
         "body2d" => (13, t("inspect_ui.physics"), t("inspect_ui.name_body2d"), t("inspect_ui.about_body2d")),

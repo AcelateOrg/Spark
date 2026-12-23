@@ -226,6 +226,7 @@ fn node_to_json(n: &NodeDoc) -> Json {
     o.reflection_probe = n.reflection_probe;
     o.water = n.water;
     o.foliage = n.foliage.clone();
+    o.hair = n.hair.clone();
     o.camera_rig = n.camera_rig;
     o.destructible = n.destructible.clone();
     o.terrain_spec = n.terrain_spec.clone();
@@ -378,6 +379,7 @@ fn node_from_json(j: &Json, at: &str) -> Res<NodeDoc> {
     n.reflection_probe = o.reflection_probe;
     n.water = o.water;
     n.foliage = o.foliage.clone();
+    n.hair = o.hair.clone();
     n.camera_rig = o.camera_rig;
     n.destructible = o.destructible;
     n.terrain_spec = o.terrain_spec;

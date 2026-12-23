@@ -46,6 +46,7 @@ mod exposure;
 mod gi_probes;
 mod gpu_cull;
 mod gpu_util;
+mod hair;
 mod hdr;
 mod ibl;
 mod images;

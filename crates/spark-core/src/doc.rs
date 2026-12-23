@@ -1393,6 +1393,7 @@ fn node_doc(n: &FileNode, world: &mut World, warnings: &mut Vec<String>) -> Resu
     d.reflection_probe = o.reflection_probe;
     d.water = o.water;
     d.foliage = o.foliage;
+    d.hair = o.hair;
     d.camera_rig = o.camera_rig;
     d.destructible = o.destructible;
     d.terrain_spec = o.terrain_spec;

@@ -863,6 +863,7 @@ impl Renderer {
             mip_gen,
             skinning: None,
             particle_compute: None,
+            hair: None,
             cubemaps: Vec::new(),
             frame_group_key: Default::default(),
             light_shadow_dummy,

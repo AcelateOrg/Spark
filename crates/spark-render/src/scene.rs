@@ -1019,6 +1019,8 @@ impl Renderer {
             stats.culled += part.culled;
             stats.occluded += part.occluded;
         }
+        let hair_view = crate::hair::HairCamera { camera: cam, view_proj, proj, height: internal.1 as f32, samples, taa, extra, geometry };
+        lamp_casters.append(&mut self.hair_prepare(encoder, world, &mats, &vis, &hair_view));
         self.world_matrices = mats;
         self.world_visible = vis;
         // Which lamp tiles change this frame. An object that is only here for a lamp whose picture stays needs no draw.
@@ -1039,6 +1041,7 @@ impl Renderer {
             });
         }
         let light_tiles = self.lamp_tiles(&light_plan);
+        let hair_drawn = self.hair_views(world, &hair_view, if shadows { &cascades } else { &[] }, &light_plan);
 
         if let Err(err) = self
             .prepare_edges(world, &cands, diagnostic == VARIANT_WIREFRAME)
@@ -1270,7 +1273,8 @@ impl Renderer {
         stats.triangles += set_batches.triangles;
         stats.residency.copies_upload_bytes = copy_bytes;
         stats.residency.copies_buffer_bytes = self.instance_store.bytes();
-        stats.draw_calls = (color_batches + set_batches.color.len()) as u32;
+        stats.draw_calls = (color_batches + set_batches.color.len()) as u32 + hair_drawn.0;
+        stats.triangles += hair_drawn.1;
         self.set_batches = set_batches;
         self.candidates = cands;
         self.order = order;
@@ -1564,7 +1568,15 @@ impl Renderer {
                 .chain(set_batches.color.iter().filter(|b| !blended(b)))
                 .chain(&batches[solid..])
                 .chain(set_batches.color.iter().filter(|b| blended(b)));
+            let mut hair = opaque;
             for b in list.filter(|b| !split || blended(b) != opaque) {
+                // Hair is solid: it goes before the first thing that blends.
+                if hair && blended(b) {
+                    hair = false;
+                    if self.draw_hair(&mut pass, samples, diagnostic != 0) {
+                        (last_pipe, last_shader, last_mesh, last_texture) = (None, None, usize::MAX, None);
+                    }
+                }
                 let pipe_key = (self.scene_format, b.variant | diagnostic, samples);
                 if last_pipe != Some((b.shader, b.variant)) {
                     let Some(pipe) = self.try_pipeline(b.shader, pipe_key).or_else(|| self.try_pipeline(ShaderRef::Default, pipe_key))
@@ -1636,6 +1648,9 @@ impl Renderer {
                 } else {
                     pass.draw_indexed(0..count, 0, b.first..b.first + b.count);
                 }
+            }
+            if hair {
+                self.draw_hair(&mut pass, samples, diagnostic != 0);
             }
         }
         self.batches = batches;

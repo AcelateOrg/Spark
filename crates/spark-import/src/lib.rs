@@ -3,6 +3,7 @@
 
 pub mod blend;
 pub mod clips;
+pub mod curves;
 pub mod fbx;
 pub mod model;
 pub mod model_import;

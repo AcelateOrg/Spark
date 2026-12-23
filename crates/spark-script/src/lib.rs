@@ -39,6 +39,7 @@ mod draw;
 pub mod error_screen;
 mod flow;
 mod foliage;
+mod hair;
 mod http;
 mod label;
 mod light;

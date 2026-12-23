@@ -23,6 +23,47 @@ def bake_modifiers(bpy):
             modifier.show_viewport = shown
 
 
+def hair_to_lines(bpy):
+    """The exporter knows no hair. Curves of hair and strands of particles become meshes of edges, which it writes as lines."""
+    scene = bpy.context.scene
+    graph = bpy.context.evaluated_depsgraph_get()
+    made = []
+
+    def add(name, strands, place):
+        points = [p for s in strands for p in s]
+        edges = []
+        at = 0
+        for s in strands:
+            edges.extend((i, i + 1) for i in range(at, at + len(s) - 1))
+            at += len(s)
+        if edges:
+            made.append((name, points, edges, place))
+
+    for obj in list(scene.objects):
+        if obj.type == "CURVES":
+            data = obj.evaluated_get(graph).data
+            where = data.attributes["position"].data
+            strands = [
+                [tuple(where[i].vector) for i in range(c.first_point_index, c.first_point_index + c.points_length)]
+                for c in data.curves
+            ]
+            add(obj.name, strands, obj.matrix_world.copy())
+        elif obj.type == "MESH":
+            evaluated = obj.evaluated_get(graph)
+            for system in evaluated.particle_systems:
+                if system.settings.type != "HAIR":
+                    continue
+                strands = [[tuple(k.co) for k in p.hair_keys] for p in system.particles if len(p.hair_keys) > 1]
+                add(obj.name + "." + system.name, strands, obj.matrix_world.copy())
+    for name, points, edges, place in made:
+        mesh = bpy.data.meshes.new(name)
+        mesh.from_pydata(points, edges, [])
+        lines = bpy.data.objects.new(name + ".lines", mesh)
+        lines.matrix_world = place
+        scene.collection.objects.link(lines)
+    return bool(made)
+
+
 def main():
     import addon_utils
     import bpy
@@ -34,7 +75,14 @@ def main():
     morphs = any(o.type == "MESH" and o.data.shape_keys for o in bpy.context.scene.objects)
     if morphs:
         bake_modifiers(bpy)
+    try:
+        lines = hair_to_lines(bpy)
+    except Exception as error:
+        # Hair is extra: a version of Blender that keeps it another way still exports the model.
+        print("SPARK: hair left out:", error, flush=True)
+        lines = False
     wanted = dict(
+        use_mesh_edges=lines,
         export_format="GLB",
         export_apply=not morphs,
         export_animations=True,

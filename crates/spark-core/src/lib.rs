@@ -47,6 +47,7 @@ pub mod file_tx;
 pub mod game;
 pub mod garment;
 pub mod gi_bake;
+pub mod hair;
 pub mod history;
 pub mod lightmap;
 pub use spark_types::input;

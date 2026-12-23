@@ -491,6 +491,13 @@ pub const PAGES: &[Page] = &[
         items: &["table:cloth", "class:Cloth", "type:ClothSpec", "class:Garment", "type:GarmentOptions"],
     },
     Page {
+        id: "hair",
+        title: "Hair and fur",
+        summary: "Strands that grow on a mesh or come from a file: simulated guides, wind, curls, fur, colors and highlights.",
+        sections: &[section("Hair and fur", "`hair.grow` covers a mesh with strands, `hair.fur` with a short coat.")],
+        items: &["table:hair", "class:Hair", "type:HairSpec"],
+    },
+    Page {
         id: "soft-bodies",
         title: "Soft bodies",
         summary: "Jelly, rubber, clay and balloons: meshes that bend, squash and spring back, with pins, pushes and pressure.",
