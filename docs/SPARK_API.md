@@ -474,6 +474,12 @@ Fullscreen, title, size, resize and minimum size.
 
 [Read Saving, window and platform](api/save-misc.md#window).
 
+## Achievements and leaderboards
+
+Goals the player reached and tables of the best results, on this computer or on a server.
+
+[Read Saving, window and platform](api/save-misc.md#achievements-and-leaderboards).
+
 ## Mods
 
 What players add to a finished game: folders and `.sparkmod` files.

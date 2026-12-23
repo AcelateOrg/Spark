@@ -1045,6 +1045,28 @@ declare extern type Noise with
     function __call(self, x: number | vector, y: number?, z: number?): number
 end
 
+-- A table of results on this computer (`leaderboard.open`).
+declare extern type Leaderboard with
+    name: string
+    -- adds a result; returns its place, or nil when it is below the last line kept. Of equal results the first one stands higher
+    function submit(self, player: string, score: number, data: any?): number?
+    -- the best lines (default 10)
+    function top(self, count: number?): { Score }
+    -- lines around a player (default 5); empty when the player is not there
+    function around(self, player: string, count: number?): { Score }
+    function place(self, player: string): number?
+    function clear(self): ()
+end
+
+-- A table of results on a server (`leaderboard.online`). Every method returns a Loading: `:get()` gives the answer.
+declare extern type OnlineLeaderboard with
+    -- answers { place: number, score: number, best: boolean }: the player's place and best score, and whether it is this one
+    function submit(self, player: string, score: number, data: any?): Loading
+    -- both answer { Score }
+    function top(self, count: number?): Loading
+    function around(self, player: string, count: number?): Loading
+end
+
 -- A WebSocket from http.socket. What is sent before it is open waits.
 declare extern type Socket with
     state: "connecting" | "open" | "closed"
@@ -4833,6 +4855,51 @@ declare mods: {
     enable: (id: string, on: boolean?) -> boolean,
     -- where the player puts mods on this computer
     folder: () -> string?,
+}
+
+export type AchievementOptions = {
+    -- default: the id
+    title: string?,
+    description: string?,
+    -- how much progress unlocks it (default 1)
+    goal: number?,
+    -- for your list: do not say what it is before it is unlocked
+    hidden: boolean?,
+    -- place in achievements.list(); without it after the others, by id
+    order: number?,
+    -- anything the game keeps with it: a picture, points
+    data: any?,
+}
+export type Achievement = {
+    id: string, title: string, description: string, goal: number, progress: number, hidden: boolean, unlocked: boolean,
+    -- when it was unlocked, as os.time()
+    time: number?,
+    data: any?,
+}
+
+-- What the player reached. Kept in a file of its own: `save.clear` and other save slots do not touch it.
+declare achievements: {
+    -- adds achievements by id; again with the same id changes its texts and goal, not the progress
+    define: (list: { [string]: AchievementOptions }) -> (),
+    -- each of the three returns true when the achievement was unlocked by this very call; progress never goes back
+    unlock: (id: string) -> boolean,
+    add: (id: string, by: number?) -> boolean,
+    set: (id: string, progress: number) -> boolean,
+    get: (id: string) -> Achievement,
+    list: () -> { Achievement },
+    on_unlock: (f: (achievement: Achievement) -> ()) -> (),
+    -- forgets the progress of one or of all
+    reset: (id: string?) -> (),
+}
+
+export type Score = { place: number, player: string, score: number, time: number, data: any? }
+
+declare leaderboard: {
+    -- a table of results on this computer. order: "high" (default) or "low" puts the best first; size: lines kept (default 100);
+    -- best = true keeps one line for a player
+    open: (name: string, opts: { order: ("high" | "low")?, size: number?, best: boolean? }?) -> Leaderboard,
+    -- a table on your server (`spark scores`), one line for a player. Its host must be in http_hosts of game.toml
+    online: (url: string, name: string) -> OnlineLeaderboard,
 }
 
 -- A video (.avi) of what the game shows and plays, in the folder of its files on this computer. Not in the browser.

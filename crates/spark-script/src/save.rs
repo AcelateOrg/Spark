@@ -42,7 +42,7 @@ pub(crate) fn sibling(path: &Path, suffix: &str) -> PathBuf {
     name.into()
 }
 
-struct Store {
+pub(crate) struct Store {
     path: Option<PathBuf>,
     data: RefCell<Map<String, Json>>,
     migrating: Rc<Cell<bool>>,
@@ -176,6 +176,37 @@ fn write_loop(shared: &(Mutex<Shared>, Condvar)) {
 }
 
 impl Store {
+    /// `memory` is what the store holds without a file.
+    pub(crate) fn open(path: Option<PathBuf>, memory: Map<String, Json>) -> Self {
+        let (data, revision, unreadable) = match path.as_deref().map(load_slot) {
+            Some(Err(e)) => {
+                log::error!("{e}");
+                (Map::new(), None, Some(e))
+            }
+            Some(Ok((m, revision))) => (m, revision, None),
+            None => (memory, None, None),
+        };
+        let writer = Writer::default();
+        lock(&writer.shared.0).revision = revision;
+        Self {
+            path,
+            data: RefCell::new(data),
+            migrating: Default::default(),
+            unreadable: RefCell::new(unreadable),
+            dirty: Default::default(),
+            retry_at: Default::default(),
+            writer,
+        }
+    }
+
+    pub(crate) fn data(&self, what: &str) -> LuaResult<std::cell::RefMut<'_, Map<String, Json>>> {
+        crate::convert::try_mut(&self.data, what)
+    }
+
+    pub(crate) fn changed(&self) {
+        self.dirty.set(true);
+    }
+
     fn writer_error(&self) -> Option<String> {
         let mut s = lock(&self.writer.shared.0);
         if let Some(SaveError::Conflict { path, .. }) = &s.failed {
@@ -188,7 +219,7 @@ impl Store {
 
     /// End of frame: transient failures (disk full, file locked by an antivirus...) are retried
     /// after [`RETRY`]. A conflict never retries against another instance's progress.
-    fn flush_frame(&mut self) {
+    pub(crate) fn flush_frame(&mut self) {
         if self.unreadable.borrow().is_some() {
             return;
         }
@@ -218,7 +249,7 @@ impl Store {
     }
 
     /// Writes the changed data now and waits for the disk. A failed write is an error (and the data stays changed).
-    fn flush_now(&mut self) -> Result<(), String> {
+    pub(crate) fn flush_now(&mut self) -> Result<(), String> {
         if let Some((path, text)) = prepare(self)? {
             self.writer.send(path, text);
         }
@@ -614,25 +645,8 @@ fn writable(lua: &Lua) -> LuaResult<mlua::AppDataRef<'_, Store>> {
 
 pub(crate) fn install(lua: &Lua, g: &Table) -> LuaResult<()> {
     let path = lua.app_data_ref::<SavePath>().map(|p| p.0.clone()).unwrap_or_default();
-    let (data, revision, unreadable) = match path.as_deref().map(load_slot) {
-        Some(Err(e)) => {
-            log::error!("{e}");
-            (Map::new(), None, Some(e))
-        }
-        Some(Ok((m, revision))) => (m, revision, None),
-        None => (lua.remove_app_data::<MemorySave>().unwrap_or_default().0, None, None),
-    };
-    let writer = Writer::default();
-    lock(&writer.shared.0).revision = revision;
-    lua.set_app_data(Store {
-        path,
-        data: RefCell::new(data),
-        migrating: Default::default(),
-        unreadable: RefCell::new(unreadable),
-        dirty: Default::default(),
-        retry_at: Default::default(),
-        writer,
-    });
+    let memory = lua.remove_app_data::<MemorySave>().unwrap_or_default().0;
+    lua.set_app_data(Store::open(path, memory));
 
     let save = lua.create_table()?;
     save.set(

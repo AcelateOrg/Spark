@@ -4477,6 +4477,7 @@ dependencies = [
  "image",
  "meshopt",
  "mlua",
+ "ring",
  "serde_json",
  "spark",
  "spark-api",

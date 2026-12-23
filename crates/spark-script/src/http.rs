@@ -270,6 +270,28 @@ fn request(lua: &Lua, url: &str, method: &str, opts: Option<Table>, content: Val
     loading::service(lua, "https", move |_| send(call))
 }
 
+/// One question to a server that answers with JSON; the loading gives what it said, or fails with its `error`.
+pub(crate) fn json(lua: &Lua, url: &str, body: Option<Json>, what: &str) -> LuaResult<loading::LuaLoading> {
+    let mut call = Call {
+        place: place(lua, url, ["https", "http"], what)?,
+        method: if body.is_some() { Method::POST } else { Method::GET },
+        headers: HeaderMap::new(),
+        body: body.map(|b| b.to_string().into_bytes()),
+        timeout: Duration::from_secs(10),
+        limit: FETCH_LIMIT,
+    };
+    if call.body.is_some() {
+        call.headers.insert("content-type", HeaderValue::from_static("application/json"));
+    }
+    loading::service(lua, "https", move |_| {
+        let mut answer = send(call)?;
+        if answer["ok"] == true {
+            return Ok(answer["json"].take());
+        }
+        Err(answer["json"]["error"].as_str().map_or_else(|| format!("the server answered {}", answer["status"]), str::to_string))
+    })
+}
+
 /// `jobs.fetch(url)`.
 pub(crate) fn fetch(lua: &Lua, url: String) -> LuaResult<loading::LuaLoading> {
     let call = Call {

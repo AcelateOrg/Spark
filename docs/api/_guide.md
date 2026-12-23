@@ -4536,6 +4536,53 @@ desktop-only.
 - For a settings menu: `window.vsync`, `window.max_fps` (nil = no limit), `graphics.quality = "low" | "medium" | "high" | "ultra"`
 - `window.cursor = "crosshair"` (`"none"` hides it), `window:cursor_image("ui/hand.png", 32, 0.2, 0)`
 
+## Achievements and leaderboards
+
+```lua
+achievements.define({
+    first_blood = { title = "First blood", description = "Win a fight", data = { icon = "icons/sword.png" } },
+    hunter = { title = "Hunter", description = "Hunt down 100 wolves", goal = 100 },
+})
+achievements.on_unlock(function(a) toast(a.title) end)      -- draw it your way
+
+achievements.unlock("first_blood")
+achievements.add("hunter")                                  -- one more; unlocked at 100
+```
+
+`achievements.list()` gives all of them with `progress`, `unlocked` and `time` for a page of the menu. The progress is in
+`progress.json` next to the save file: a new game or `save.clear()` does not take it away.
+
+```lua
+local board = leaderboard.open("race", { order = "low", size = 20 })     -- the lowest time is the best
+local place = board:submit("Ann", 61.4, { car = "red" })                  -- 1, or nil when the time is not in the best 20
+for _, line in board:top(10) do print(line.place, line.player, line.score) end
+```
+
+One table for all players needs a server of yours. `spark scores` is a small one:
+
+```
+spark scores scores.json --board race:low --board points --port 8090
+```
+
+```lua
+local board = leaderboard.online("https://scores.example.com", "race")   -- the host is in http_hosts of game.toml
+local answer = board:submit("Ann", 61.4)                                  -- a Loading
+local top = board:top(10)
+function update()
+    if top.ready then lines = top:get() end
+end
+```
+
+- It keeps the best result of every player. The first result under a name binds the name to that copy of the game: nobody
+  else can change it. Only the boards named with `--board` exist
+- It listens on this computer only (`--listen 0.0.0.0` opens it) and speaks plain HTTP: put it behind a web server with a
+  certificate (Caddy, nginx), the game accepts only `https://` outside of localhost
+- The score is what the game says, and a changed game can say anything. Where that matters, let your game server count and
+  submit the results
+- Any server can take its place: `GET /boards/<name>?limit=10[&around=<player>]` answers a list of
+  `{ place, player, score, time, data }`, `POST /boards/<name>` with `{ player, score, data, key }` answers `{ place, score, best }`,
+  an error is another status with `{ error }`
+
 ## Mods
 
 With `mods = true` in `game.toml` a finished game takes files that were not there when it was built: mods of players, or

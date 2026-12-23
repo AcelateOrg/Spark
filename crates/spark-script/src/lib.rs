@@ -57,6 +57,7 @@ mod particles;
 mod particles2d;
 mod physics;
 mod physics2d;
+mod progress;
 mod recording;
 mod reflect_bind;
 mod reflection_probe;
@@ -527,7 +528,7 @@ impl ScriptGame {
             d.forget();
         }
         if let Some(old) = self.lua.take() {
-            if let Err(e) = save::flush(&old) {
+            if let Err(e) = save::flush(&old).and_then(|()| progress::flush(&old)) {
                 log::error!("{e}");
                 if self.isolated_save {
                     self.replaced_save_error.get_or_insert_with(|| e.to_string());
@@ -988,7 +989,7 @@ impl Game for ScriptGame {
         if self.isolated_save {
             // Always finish the live VM's write, even if a previous one failed before restart().
             if let Some(lua) = &self.lua {
-                save::flush(lua).map_err(|error| error.to_string())?;
+                save::flush(lua).and_then(|()| progress::flush(lua)).map_err(|error| error.to_string())?;
             }
             if let Some(error) = &self.replaced_save_error {
                 return Err(error.clone());
@@ -1115,6 +1116,7 @@ impl Game for ScriptGame {
             }
             console::draw(lua)?;
             save::flush_frame(lua);
+            progress::flush_frame(lua);
             Ok(())
         });
         if let Some(test) = &self.test

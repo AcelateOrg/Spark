@@ -149,6 +149,53 @@ Kinds: `text`, `number`, `integer`, `switch`, `choice` (with `options`), `color`
 holds several in a cell. An empty cell has the `default` of its column. Rows are read-only. A file saved while the game runs changes
 the rows a script already holds, and the event `data_changed` names it.
 
+## Achievements and leaderboards
+
+```lua
+achievements.define({
+    first_blood = { title = "First blood", description = "Win a fight", data = { icon = "icons/sword.png" } },
+    hunter = { title = "Hunter", description = "Hunt down 100 wolves", goal = 100 },
+})
+achievements.on_unlock(function(a) toast(a.title) end)      -- draw it your way
+
+achievements.unlock("first_blood")
+achievements.add("hunter")                                  -- one more; unlocked at 100
+```
+
+`achievements.list()` gives all of them with `progress`, `unlocked` and `time` for a page of the menu. The progress is in
+`progress.json` next to the save file: a new game or `save.clear()` does not take it away.
+
+```lua
+local board = leaderboard.open("race", { order = "low", size = 20 })     -- the lowest time is the best
+local place = board:submit("Ann", 61.4, { car = "red" })                  -- 1, or nil when the time is not in the best 20
+for _, line in board:top(10) do print(line.place, line.player, line.score) end
+```
+
+One table for all players needs a server of yours. `spark scores` is a small one:
+
+```
+spark scores scores.json --board race:low --board points --port 8090
+```
+
+```lua
+local board = leaderboard.online("https://scores.example.com", "race")   -- the host is in http_hosts of game.toml
+local answer = board:submit("Ann", 61.4)                                  -- a Loading
+local top = board:top(10)
+function update()
+    if top.ready then lines = top:get() end
+end
+```
+
+- It keeps the best result of every player. The first result under a name binds the name to that copy of the game: nobody
+  else can change it. Only the boards named with `--board` exist
+- It listens on this computer only (`--listen 0.0.0.0` opens it) and speaks plain HTTP: put it behind a web server with a
+  certificate (Caddy, nginx), the game accepts only `https://` outside of localhost
+- The score is what the game says, and a changed game can say anything. Where that matters, let your game server count and
+  submit the results
+- Any server can take its place: `GET /boards/<name>?limit=10[&around=<player>]` answers a list of
+  `{ place, player, score, time, data }`, `POST /boards/<name>` with `{ player, score, data, key }` answers `{ place, score, best }`,
+  an error is another status with `{ error }`
+
 ## Mods
 
 With `mods = true` in `game.toml` a finished game takes files that were not there when it was built: mods of players, or
@@ -388,6 +435,106 @@ recording.error: string?
 - `path`: the file being written
 - `time`: seconds in it
 - `error`: why the last one ended early or could not begin
+
+### `achievements` (table)
+
+What the player reached. Kept in a file of its own: `save.clear` and other save slots do not touch it.
+
+```luau
+achievements.define(list: { [string]: AchievementOptions })
+achievements.unlock(id: string) -> boolean
+achievements.add(id: string, by: number?) -> boolean
+achievements.set(id: string, progress: number) -> boolean
+achievements.get(id: string) -> Achievement
+achievements.list() -> { Achievement }
+achievements.on_unlock(f: (achievement: Achievement) -> ())
+achievements.reset(id: string?)
+```
+
+- `define`: adds achievements by id; again with the same id changes its texts and goal, not the progress
+- `unlock`: each of the three returns true when the achievement was unlocked by this very call; progress never goes back
+- `reset`: forgets the progress of one or of all
+
+### `AchievementOptions` (type)
+
+```luau
+type AchievementOptions = { title: string?, description: string?, goal: number?, hidden: boolean?, order: number?, data: any?, }
+```
+
+- `title`: `string?` - default: the id
+- `description`: `string?`
+- `goal`: `number?` - how much progress unlocks it (default 1)
+- `hidden`: `boolean?` - for your list: do not say what it is before it is unlocked
+- `order`: `number?` - place in achievements.list(); without it after the others, by id
+- `data`: `any?` - anything the game keeps with it: a picture, points
+
+### `Achievement` (type)
+
+```luau
+type Achievement = { id: string, title: string, description: string, goal: number, progress: number, hidden: boolean, unlocked: boolean, time: number?, data: any?, }
+```
+
+- `id`: `string`
+- `title`: `string`
+- `description`: `string`
+- `goal`: `number`
+- `progress`: `number`
+- `hidden`: `boolean`
+- `unlocked`: `boolean`
+- `time`: `number?` - when it was unlocked, as os.time()
+- `data`: `any?`
+
+### `leaderboard` (table)
+
+```luau
+leaderboard.open(name: string, opts: { order: ("high" | "low")?, size: number?, best: boolean? }?) -> Leaderboard
+leaderboard.online(url: string, name: string) -> OnlineLeaderboard
+```
+
+- `open`: a table of results on this computer. order: "high" (default) or "low" puts the best first; size: lines kept (default 100); best = true keeps one line for a player
+- `online`: a table on your server (`spark scores`), one line for a player. Its host must be in http_hosts of game.toml
+
+### `Score` (type)
+
+```luau
+type Score = { place: number, player: string, score: number, time: number, data: any? }
+```
+
+- `place`: `number`
+- `player`: `string`
+- `score`: `number`
+- `time`: `number`
+- `data`: `any?`
+
+### `Leaderboard` (class)
+
+A table of results on this computer (`leaderboard.open`).
+
+```luau
+leaderboard.name: string
+leaderboard:submit(player: string, score: number, data: any?) -> number?
+leaderboard:top(count: number?) -> { Score }
+leaderboard:around(player: string, count: number?) -> { Score }
+leaderboard:place(player: string) -> number?
+leaderboard:clear()
+```
+
+- `submit`: adds a result; returns its place, or nil when it is below the last line kept. Of equal results the first one stands higher
+- `top`: the best lines (default 10)
+- `around`: lines around a player (default 5); empty when the player is not there
+
+### `OnlineLeaderboard` (class)
+
+A table of results on a server (`leaderboard.online`). Every method returns a Loading: `:get()` gives the answer.
+
+```luau
+onlineLeaderboard:submit(player: string, score: number, data: any?) -> Loading
+onlineLeaderboard:top(count: number?) -> Loading
+onlineLeaderboard:around(player: string, count: number?) -> Loading
+```
+
+- `submit`: answers { place: number, score: number, best: boolean }: the player's place and best score, and whether it is this one
+- `top`: both answer { Score }
 
 ### `mods` (table)
 

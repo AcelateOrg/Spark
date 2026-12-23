@@ -51,6 +51,7 @@ mod profile;
 mod replay;
 mod report;
 mod schema_cmd;
+mod scores_cmd;
 mod state_diff;
 mod test;
 mod update;
@@ -106,6 +107,7 @@ const USAGE: &str = "Usage:
                           [--replay FILE]  use the frames, viewport, seed and input of a recorded replay file
   spark diagnose path/to/game             explain why objects are invisible, still or broken (stable SPK- codes)
                           [--frames N] [--seed N] [--input FILE] [--size WxH] [--object NAME] [--json]
+  spark scores file.json --board NAME[:low] ...   a small server for leaderboard.online [--listen ADDRESS] [--port N]
   spark logs path/to/game                 what the last run wrote: error.log and other *.log files, newest first
                           [--tail N]      the last N lines (default 100)   [--json]
   spark bench path/to/game                frame times over many frames, p50 / p95 / p99 / max [--frames N] [--size WxH] [--json]
@@ -236,6 +238,7 @@ fn main() {
         Some("screenshot") => std::process::exit(visual::screenshot(rest)),
         Some("inspect") => std::process::exit(visual::inspect(rest)),
         Some("diagnose") => std::process::exit(visual::diagnose(rest)),
+        Some("scores") => std::process::exit(scores_cmd::run(rest)),
         Some("logs") => std::process::exit(logs_cmd::run(rest)),
         Some("diff") => std::process::exit(visual::diff(rest)),
         Some("state-diff") => std::process::exit(state_diff::run(rest)),

@@ -6366,6 +6366,127 @@
           "doc": "why an enabled mod is not loaded"
         }
       ]
+    },
+    {
+      "name": "AchievementOptions",
+      "def": "{ title: string?, description: string?, goal: number?, hidden: boolean?, order: number?, data: any?, }",
+      "doc": "",
+      "fields": [
+        {
+          "name": "title",
+          "ty": "string?",
+          "doc": "default: the id"
+        },
+        {
+          "name": "description",
+          "ty": "string?",
+          "doc": ""
+        },
+        {
+          "name": "goal",
+          "ty": "number?",
+          "doc": "how much progress unlocks it (default 1)"
+        },
+        {
+          "name": "hidden",
+          "ty": "boolean?",
+          "doc": "for your list: do not say what it is before it is unlocked"
+        },
+        {
+          "name": "order",
+          "ty": "number?",
+          "doc": "place in achievements.list(); without it after the others, by id"
+        },
+        {
+          "name": "data",
+          "ty": "any?",
+          "doc": "anything the game keeps with it: a picture, points"
+        }
+      ]
+    },
+    {
+      "name": "Achievement",
+      "def": "{ id: string, title: string, description: string, goal: number, progress: number, hidden: boolean, unlocked: boolean, time: number?, data: any?, }",
+      "doc": "",
+      "fields": [
+        {
+          "name": "id",
+          "ty": "string",
+          "doc": ""
+        },
+        {
+          "name": "title",
+          "ty": "string",
+          "doc": ""
+        },
+        {
+          "name": "description",
+          "ty": "string",
+          "doc": ""
+        },
+        {
+          "name": "goal",
+          "ty": "number",
+          "doc": ""
+        },
+        {
+          "name": "progress",
+          "ty": "number",
+          "doc": ""
+        },
+        {
+          "name": "hidden",
+          "ty": "boolean",
+          "doc": ""
+        },
+        {
+          "name": "unlocked",
+          "ty": "boolean",
+          "doc": ""
+        },
+        {
+          "name": "time",
+          "ty": "number?",
+          "doc": "when it was unlocked, as os.time()"
+        },
+        {
+          "name": "data",
+          "ty": "any?",
+          "doc": ""
+        }
+      ]
+    },
+    {
+      "name": "Score",
+      "def": "{ place: number, player: string, score: number, time: number, data: any? }",
+      "doc": "",
+      "fields": [
+        {
+          "name": "place",
+          "ty": "number",
+          "doc": ""
+        },
+        {
+          "name": "player",
+          "ty": "string",
+          "doc": ""
+        },
+        {
+          "name": "score",
+          "ty": "number",
+          "doc": ""
+        },
+        {
+          "name": "time",
+          "ty": "number",
+          "doc": ""
+        },
+        {
+          "name": "data",
+          "ty": "any?",
+          "doc": ""
+        }
+      ]
     }
   ],
   "classes": [
@@ -6779,6 +6900,154 @@
         }
       ],
       "doc": "Noise made by a rule, the same on every machine. `noise(x, y)` is the same as `noise:at(x, y)`."
+    },
+    {
+      "name": "Leaderboard",
+      "fields": [
+        {
+          "name": "name",
+          "ty": "string",
+          "doc": ""
+        }
+      ],
+      "methods": [
+        {
+          "name": "submit",
+          "generics": "",
+          "params": [
+            {
+              "name": "player",
+              "ty": "string",
+              "optional": false
+            },
+            {
+              "name": "score",
+              "ty": "number",
+              "optional": false
+            },
+            {
+              "name": "data",
+              "ty": "any?",
+              "optional": true
+            }
+          ],
+          "ret": "number?",
+          "doc": "adds a result; returns its place, or nil when it is below the last line kept. Of equal results the first one stands higher"
+        },
+        {
+          "name": "top",
+          "generics": "",
+          "params": [
+            {
+              "name": "count",
+              "ty": "number?",
+              "optional": true
+            }
+          ],
+          "ret": "{ Score }",
+          "doc": "the best lines (default 10)"
+        },
+        {
+          "name": "around",
+          "generics": "",
+          "params": [
+            {
+              "name": "player",
+              "ty": "string",
+              "optional": false
+            },
+            {
+              "name": "count",
+              "ty": "number?",
+              "optional": true
+            }
+          ],
+          "ret": "{ Score }",
+          "doc": "lines around a player (default 5); empty when the player is not there"
+        },
+        {
+          "name": "place",
+          "generics": "",
+          "params": [
+            {
+              "name": "player",
+              "ty": "string",
+              "optional": false
+            }
+          ],
+          "ret": "number?",
+          "doc": ""
+        },
+        {
+          "name": "clear",
+          "generics": "",
+          "params": [],
+          "ret": "()",
+          "doc": ""
+        }
+      ],
+      "doc": "A table of results on this computer (`leaderboard.open`)."
+    },
+    {
+      "name": "OnlineLeaderboard",
+      "fields": [],
+      "methods": [
+        {
+          "name": "submit",
+          "generics": "",
+          "params": [
+            {
+              "name": "player",
+              "ty": "string",
+              "optional": false
+            },
+            {
+              "name": "score",
+              "ty": "number",
+              "optional": false
+            },
+            {
+              "name": "data",
+              "ty": "any?",
+              "optional": true
+            }
+          ],
+          "ret": "Loading",
+          "doc": "answers { place: number, score: number, best: boolean }: the player's place and best score, and whether it is this one"
+        },
+        {
+          "name": "top",
+          "generics": "",
+          "params": [
+            {
+              "name": "count",
+              "ty": "number?",
+              "optional": true
+            }
+          ],
+          "ret": "Loading",
+          "doc": "both answer { Score }"
+        },
+        {
+          "name": "around",
+          "generics": "",
+          "params": [
+            {
+              "name": "player",
+              "ty": "string",
+              "optional": false
+            },
+            {
+              "name": "count",
+              "ty": "number?",
+              "optional": true
+            }
+          ],
+          "ret": "Loading",
+          "doc": ""
+        }
+      ],
+      "doc": "A table of results on a server (`leaderboard.online`). Every method returns a Loading: `:get()` gives the answer."
     },
     {
       "name": "Socket",
@@ -22117,6 +22386,182 @@
         }
       ],
       "doc": "Mods the player added (mods = true in game.toml)."
+    },
+    {
+      "name": "achievements",
+      "members": [
+        {
+          "Function": {
+            "name": "define",
+            "generics": "",
+            "params": [
+              {
+                "name": "list",
+                "ty": "{ [string]: AchievementOptions }",
+                "optional": false
+              }
+            ],
+            "ret": "()",
+            "doc": "adds achievements by id; again with the same id changes its texts and goal, not the progress"
+          }
+        },
+        {
+          "Function": {
+            "name": "unlock",
+            "generics": "",
+            "params": [
+              {
+                "name": "id",
+                "ty": "string",
+                "optional": false
+              }
+            ],
+            "ret": "boolean",
+            "doc": "each of the three returns true when the achievement was unlocked by this very call; progress never goes back"
+          }
+        },
+        {
+          "Function": {
+            "name": "add",
+            "generics": "",
+            "params": [
+              {
+                "name": "id",
+                "ty": "string",
+                "optional": false
+              },
+              {
+                "name": "by",
+                "ty": "number?",
+                "optional": true
+              }
+            ],
+            "ret": "boolean",
+            "doc": ""
+          }
+        },
+        {
+          "Function": {
+            "name": "set",
+            "generics": "",
+            "params": [
+              {
+                "name": "id",
+                "ty": "string",
+                "optional": false
+              },
+              {
+                "name": "progress",
+                "ty": "number",
+                "optional": false
+              }
+            ],
+            "ret": "boolean",
+            "doc": ""
+          }
+        },
+        {
+          "Function": {
+            "name": "get",
+            "generics": "",
+            "params": [
+              {
+                "name": "id",
+                "ty": "string",
+                "optional": false
+              }
+            ],
+            "ret": "Achievement",
+            "doc": ""
+          }
+        },
+        {
+          "Function": {
+            "name": "list",
+            "generics": "",
+            "params": [],
+            "ret": "{ Achievement }",
+            "doc": ""
+          }
+        },
+        {
+          "Function": {
+            "name": "on_unlock",
+            "generics": "",
+            "params": [
+              {
+                "name": "f",
+                "ty": "(achievement: Achievement) -> ()",
+                "optional": false
+              }
+            ],
+            "ret": "()",
+            "doc": ""
+          }
+        },
+        {
+          "Function": {
+            "name": "reset",
+            "generics": "",
+            "params": [
+              {
+                "name": "id",
+                "ty": "string?",
+                "optional": true
+              }
+            ],
+            "ret": "()",
+            "doc": "forgets the progress of one or of all"
+          }
+        }
+      ],
+      "doc": "What the player reached. Kept in a file of its own: `save.clear` and other save slots do not touch it."
+    },
+    {
+      "name": "leaderboard",
+      "members": [
+        {
+          "Function": {
+            "name": "open",
+            "generics": "",
+            "params": [
+              {
+                "name": "name",
+                "ty": "string",
+                "optional": false
+              },
+              {
+                "name": "opts",
+                "ty": "{ order: (\"high\" | \"low\")?, size: number?, best: boolean? }?",
+                "optional": true
+              }
+            ],
+            "ret": "Leaderboard",
+            "doc": "a table of results on this computer. order: \"high\" (default) or \"low\" puts the best first; size: lines kept (default 100);\nbest = true keeps one line for a player"
+          }
+        },
+        {
+          "Function": {
+            "name": "online",
+            "generics": "",
+            "params": [
+              {
+                "name": "url",
+                "ty": "string",
+                "optional": false
+              },
+              {
+                "name": "name",
+                "ty": "string",
+                "optional": false
+              }
+            ],
+            "ret": "OnlineLeaderboard",
+            "doc": "a table on your server (`spark scores`), one line for a player. Its host must be in http_hosts of game.toml"
+          }
+        }
+      ],
+      "doc": ""
     },
     {
       "name": "recording",
