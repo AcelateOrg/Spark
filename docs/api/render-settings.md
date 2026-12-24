@@ -45,7 +45,7 @@ graphics.post = { vhs }                            -- chain of full-screen passe
   0.67, while a scene where the post chain dominates pays about 0.2 ms more than native.
 - `graphics.msaa` = 1 / 2 / 4 (default) / 8 or true/false - anti-aliasing of the 3D scene (falls back to what the GPU supports)
 - `graphics.meshlet_lod = true` (default false): on GPUs with indirect culling, the color pass can mix detail
-  levels within one draw. Terrain uses 8×8-cell tiles with stitched edges. On Windows and Linux, run
+  levels within one draw. Terrain uses 8×8-cell tiles with stitched edges. Outside the browser, run
   `spark import . --lod` to bake whole-mesh levels for static glTF/GLB models. For levels of at least 256
   triangles, Spark can then prepare smaller patches in the background. The GPU culls individual patches and
   chooses detail by projected error. Both versions use the same boundary vertices. The first interactive
@@ -56,6 +56,35 @@ graphics.post = { vhs }                            -- chain of full-screen passe
   In `spark bench --json`, see `meshlet_lod.imports` for active imported draws and `preparing` for those still
   waiting. Compare stationary frames: `gpu_coarse` is part of `gpu_visible`; both and `gpu_triangles` are
   asynchronous and can lag the CPU reference by a frame. Fewer triangles need not mean a faster frame.
+- Virtual geometry draws meshes of millions of triangles, thousands of times: a mesh is cut into clusters of at most 128
+  triangles in many levels of detail, and the GPU picks a level for every part of every copy by its size on the screen.
+  The number of triangles follows the pixels, not the scene, and there are no visible steps or cracks between levels.
+  Get it for a model with `spark import . --virtual` or `virtual = true` in `spark.import.toml`, and for a mesh made in
+  code with `mesh:virtualize()`; nothing else in the scene changes:
+
+  ```lua
+  local rock = Mesh.custom(vertices, triangles)     -- say, half a million triangles
+  local job = rock:virtualize()                     -- a Loading; the mesh changes over when it is ready
+  for i = 1, 5000 do
+      spawn { mesh = rock, position = vec3(i % 70 * 4, 0, i // 70 * 4) }
+  end
+  ```
+
+  - `graphics.virtual_error` (default 1) is how many pixels a surface may be off. 2 or 3 is hard to see in motion and
+    saves many triangles. `graphics.virtual_geometry = false` draws the coarse stand-ins instead, `mesh.virtual_geometry`
+    does it for one mesh.
+  - `graphics.virtual_memory` (default 512 MB) is for the clusters on the GPU. They come in pages of about 128 KB, the most
+    needed first; imported models read them from the import cache or the pack. The coarsest level is always there, so a
+    scene that needs more than the budget is drawn coarser, never with holes.
+  - Built-in materials, custom shaders, normal maps, `alpha_cutoff`, all shadows, outlines, TAA, split screen and moving
+    or scaled objects work as with any mesh, and traced shadows, reflections and light fall on every detail. The coarse
+    stand-in is used for physics shapes, ray casts, what traced rays hit (a virtual mesh in a mirror is the coarse one),
+    blended materials, baked light, reflection probes, skinned and cloth meshes, and on devices that cannot do it (the
+    browser, GPUs without enough storage buffers). `virtualize({ fallback = n })` sets its triangles (default 32768).
+    A game in the browser cannot build clusters: `mesh:virtualize()` is ready at once there and the mesh stays as it is.
+  - `graphics.debug_view = "clusters"` or `"cluster_levels"` shows the choice, `graphics.virtual_stats` and the debug
+    overlay count it, `spark bench --json` has it under `virtual_geometry`.
+  - It pays off for dense meshes. Below 1024 triangles `virtualize` refuses, and a scene of simple meshes is faster without.
 - `graphics.shadows` (default true), `graphics.shadow_distance` (meters around the camera, default 40),
   `graphics.shadow_size` (shadow map pixels, default 2048), `graphics.shadow_cascades` (1..4 maps that share the distance, near
   ones sharper; default 1, use 3 or 4 with a distance of 100 m and more) - sun shadows; `obj.cast_shadow = false` per object
@@ -79,6 +108,35 @@ graphics.post = { vhs }                            -- chain of full-screen passe
   floor next to it, creases the sky cannot reach get darker. `graphics.ssgi_distance` (meters, default 3) is how far a
   bounce ray looks. Gathered at half resolution and blurred along depth edges, one frame behind the image (like
   `graphics.ssr`). Only what is on screen bounces; pair it with `graphics.taa` for a steady image.
+- Ray tracing: `graphics.ray_tracing` (read-only) tells whether the graphics card and its driver offer ray queries (NVIDIA RTX,
+  AMD RX 6000, Intel Arc and newer, through Vulkan; on DirectX 12 also `dxcompiler.dll` has to be found; not in the browser).
+  The settings below may be set anywhere: a device without ray queries ignores them with one line in the log and
+  keeps `ssr`, `ssgi`, `ssao` and the shadow maps, so set those too as the fallback.
+  - `graphics.rt_reflections` (0..1, default 0 = off): reflections of the scene itself, also of what is behind the camera or
+    off screen, blurred by roughness (up to 0.75). What a ray hits is lit by the sun, the lamps and the sky with its color,
+    texture, emissive and metallic-roughness maps. Where it hits nothing the reflection probes and the sky are seen, as without rays.
+  - `graphics.rt_shadows` (default false): shadows of the sun (needs `graphics.shadows`) and of the 7 nearest lamps with
+    `shadows = true`, sharp at the contact and soft far from it. `graphics.rt_sun_size` (degrees, 0..45, default 1; the real
+    sun is 0.5) and `graphics.rt_light_size` (meters, 0..5, default 0.05) are the sizes of the lights; a `rect` light
+    has its own. More lamps, lamps limited to some render layers and what is farther than `rt_distance` keep their shadow maps.
+  - `graphics.rt_ao` (0..1, default 0 = off) and `graphics.rt_ao_distance` (meters, default 1.5): creases and contacts get
+    darker. `graphics.rt_gi` (0..1, default 0 = off): light that bounced once off the scene, so a red wall tints the
+    floor and a room without windows is dark. Both share their rays and stand in for `ssao`, `ssgi` and `gi_probes`; with probes on, rays read them
+    for the further bounces. Baked surfaces keep their lightmap.
+  - `graphics.rt_distance` (meters around the camera, default 100) is how far rays find anything.
+    `graphics.rt_half_resolution` (default true) shoots one ray for four pixels; false is sharper and about four times the work.
+  - The result is averaged over up to 48 pictures: a cut or a fast change starts grainy. Pair it with `graphics.taa`.
+    `spark screenshot` draws until the average has settled.
+  - Cost: `SPARK_PASS_TIMINGS=1 spark report <game> --json` lists the `ray_*` passes. Smoothing alone was measured on a GTX 1660 SUPER in
+    1920x1080 at half resolution: 0.2 ms, plus 1.1 for reflections, 1.3 for `rt_gi` or `rt_ao`, 0.8 for shadows (1.7 with more
+    than 3 lamps); about four times that at full resolution. The rays themselves depend on the card and the scene.
+  - Rays see solid objects at the level of detail the camera would, copies of instance sets, skinned models in their
+    current pose, and cutouts through their texture. They do not see transparent objects, crowds (`skin`) and what
+    a shader or the wind does to vertices or colors. They do not see hair either. Crowds and hair still cast their shadow-map shadows. Terrain has the average color of its layers.
+  - Limits: 32,768 objects and copies (the nearest), 768 MB of vertices and indices, 512 different textures (more are seen as plain colors),
+    64 lamps lighting what a ray hits. New meshes are taken in at 1.5 million triangles per frame, moving skinned models at 300,000:
+    past that, the ones that waited longest come first and the others keep their pose for some frames.
+  - Mirrors (`mat:with_mirror()`), other cameras, reflection probes, see-through surfaces and fog are drawn without rays.
 - `graphics.gi_probes` (`nil` / `false` = off, `true` = defaults, or a table): diffuse irradiance probes, the bounce light
   of the whole scene rather than only the screen. The engine voxelizes nearby opaque geometry and traces up to 64 probes
   per frame. Once the grid reflects the current scene and sunlight, tracing and uploads stop until something changes.
@@ -206,6 +264,8 @@ graphics.post = { vhs }                            -- chain of full-screen passe
   - `"wireframe"`: cyan triangle edges on black, including hidden edges and the diagonals inside a quad.
     This is an X-ray view of mesh topology, not a silhouette. It does not need a polygon-line GPU feature.
     Example: `spark screenshot . --debug-view wireframe --out edges.png`.
+  - `"clusters"`: every cluster of virtual geometry in a color of its own; `"cluster_levels"`: red is full detail, then
+    yellow, green and blue for coarser levels. Other meshes are gray.
   - `"overdraw"`: mesh coverage before depth rejection, including opaque surfaces behind other objects.
     Each surviving fragment contributes the same amount, even on blended objects. Normal material back-face
     culling and alpha cutoffs apply; custom fragment discards do not. Black means no mesh. Linear red, green
@@ -342,6 +402,10 @@ graphics.sharpness: number
 graphics.filter: "linear" | "nearest"
 graphics.msaa: number
 graphics.meshlet_lod: boolean
+graphics.virtual_geometry: boolean
+graphics.virtual_error: number
+graphics.virtual_memory: number
+graphics.virtual_stats: VirtualStats
 graphics.shadows: boolean
 graphics.shadow_distance: number
 graphics.shadow_size: number
@@ -355,6 +419,16 @@ graphics.ssr: number
 graphics.ssr_distance: number
 graphics.ssgi: number
 graphics.ssgi_distance: number
+graphics.ray_tracing: boolean
+graphics.rt_reflections: number
+graphics.rt_shadows: boolean
+graphics.rt_ao: number
+graphics.rt_ao_distance: number
+graphics.rt_gi: number
+graphics.rt_distance: number
+graphics.rt_sun_size: number
+graphics.rt_light_size: number
+graphics.rt_half_resolution: boolean
 graphics.gi_probes: GiProbesSettings?
 graphics.hdr: HdrSettings?
 graphics.clouds: CloudsSettings?
@@ -402,11 +476,25 @@ graphics.dynamic_resolution: DynamicResolutionSettings?
 - `upscale`: how a smaller 3D image is stretched to the window ("fsr" = along its edges, then sharpened)
 - `sharpness`: of upscale = "fsr" and render_scale, 0..1 (0.5)
 - `meshlet_lod`: GPU culling and mixed detail within terrain and static glTF meshes (default false; falls back to whole meshes).
+- `virtual_geometry`: draw meshes that have clusters as virtual geometry (default true; false = their coarse stand-ins)
+- `virtual_error`: pixels a simplified surface may be off (default 1; larger = fewer triangles)
+- `virtual_memory`: megabytes of the GPU for clusters (default 512); what does not fit is drawn coarser
+- `virtual_stats`: read-only counters of the last frame
 - `volumetric_light`: Fog scattering (0 = off, 0.3 light haze, 1 strong shafts; use fog() and graphics.taa). Sun shafts need sun shadows. Point and spot lights cast shadows in fog when allocated a shadow cube.
 - `ssr`: screen-space reflections on glossy surfaces (0 = off, 1 = full); reflects last frame's screen, the sky elsewhere
 - `ssr_distance`: how far (meters) a reflection ray marches (default 30)
 - `ssgi`: screen-space global illumination: light bouncing off nearby on-screen surfaces (0 = off, 1 = full)
 - `ssgi_distance`: how far (meters) a bounce ray looks for a surface (default 3)
+- `ray_tracing`: read-only: whether this device can trace rays. Where it cannot, the rt_* settings do nothing and ssr, ssgi, ssao and the shadow maps stay in force
+- `rt_reflections`: ray traced reflections of the scene, off screen too (0 = off, 1 = full); instead of ssr
+- `rt_shadows`: ray traced shadows of the sun and of the 7 nearest lamps with shadows, softer the farther the caster (default false)
+- `rt_ao`: ray traced ambient occlusion (0 = off, 1 = full); instead of ssao
+- `rt_ao_distance`: how far (meters) one surface darkens another (default 1.5)
+- `rt_gi`: ray traced light that bounced once off the scene (0 = off, 1 = full); instead of ssgi and gi_probes
+- `rt_distance`: how far from the camera (meters) rays find the scene (default 100)
+- `rt_sun_size`: width of the sun in degrees: softness of its traced shadows (default 1; the real one is 0.5)
+- `rt_light_size`: radius of point and spot lights in meters for traced shadows (default 0.05); a rect light has its own size
+- `rt_half_resolution`: one ray for four pixels (default true); false is sharper and about four times the work
 - `gi_probes`: light bounced by nearby geometry, including off screen: nil / false = off, true = defaults, table = settings
 - `hdr`: highlights brighter than white on a monitor in HDR mode; nil = off
 - `clouds`: clouds with volume; nil = off
@@ -427,12 +515,35 @@ graphics.dynamic_resolution: DynamicResolutionSettings?
 - `transparent_layers`: see-through surfaces put in the right order for every pixel, on average (default 0 = whole objects are sorted by distance; 0..16, 4 suits most scenes); each takes 16 bytes of GPU memory per pixel
 - `mirrors`: flat mirrors drawn per frame, 0 to 4 (default 2); each draws the scene once more
 - `mirror_resolution`: size of the picture in a mirror as a share of the 3D image, 0.1 to 1 (default 0.5)
-- `debug_view`: "off" | "albedo" | "normals" | "roughness" | "metallic" | "lighting" | "reflections" | "probes" | "probe_coverage" | "light_complexity" | "wireframe" | "overdraw" probe_coverage: effective diffuse GI weight (red = none, green = full), independent of the gathered color light_complexity: local light overlap before shadows; 0 black, 1 blue, 2–3 cyan, 4–7 green, 8–15 yellow, 16+ red
+- `debug_view`: "off" | "albedo" | "normals" | "roughness" | "metallic" | "lighting" | "reflections" | "probes" | "probe_coverage" | "light_complexity" | "wireframe" | "overdraw" | "clusters" | "cluster_levels" probe_coverage: effective diffuse GI weight (red = none, green = full), independent of the gathered color clusters: every cluster of virtual geometry in its own color; cluster_levels: red = full detail ... blue = coarsest light_complexity: local light overlap before shadows; 0 black, 1 blue, 2–3 cyan, 4–7 green, 8–15 yellow, 16+ red
 - `post`: Shader, list of Shaders / { shader = s, size = "screen" | "scene" }, or nil
 - `tonemap`: built-in post effects: nil / false = off, true = defaults, table = settings
 - `dither`: dither the final image by one 8-bit step so gradients do not band (default true; off for exact pixel-art colours)
 - `taa`: temporal antialiasing: steadier edges over several frames (no trails behind moving objects, they stay a bit sharper)
 - `dynamic_resolution`: works in a window; screenshots and `spark bench` keep the full size
+
+### `VirtualStats` (type)
+
+```luau
+type VirtualStats = { meshes: number, objects: number, full_triangles: number, clusters: number, triangles: number, shadow_clusters: number, shadow_triangles: number, pages: number, resident_pages: number, wanted_pages: number, missing_pages: number, memory: number, budget: number, pixel_error: number, }
+```
+
+What virtual geometry did in the last drawn frame (`graphics.virtual_stats`). The GPU counts arrive a few frames late.
+
+- `meshes`: `number` - meshes with clusters, copies the camera could see and the triangles they have in full detail
+- `objects`: `number`
+- `full_triangles`: `number`
+- `clusters`: `number`
+- `triangles`: `number`
+- `shadow_clusters`: `number` - what the camera drew, and all shadow maps together
+- `shadow_triangles`: `number`
+- `pages`: `number` - pages of clusters: all, on the GPU, asked for lately, asked for and not there yet
+- `resident_pages`: `number`
+- `wanted_pages`: `number`
+- `missing_pages`: `number`
+- `memory`: `number` - bytes the pages take, and `graphics.virtual_memory` in bytes
+- `budget`: `number`
+- `pixel_error`: `number` - the error in use: `graphics.virtual_error`, larger only when a frame would not fit the largest buffers
 
 ### `SkySpec` (type)
 

@@ -72,8 +72,11 @@ exclude = ["notes"]      # extra files / folders `spark build` leaves out
 mods = false             # players may add mods (see "Mods")
 splash = false           # show the "POWERED BY SPARK" splash before start() (default: off)
 
-[dependencies]           # packages (see "Packages"); the only table of game.toml
+[dependencies]           # packages (see "Packages")
 ui-kit = { path = "../shared/ui-kit" }
+
+[middleware]             # FMOD Studio or Wwise (see "FMOD and Wwise")
+engine = "fmod"
 ```
 
 Unknown keys are errors (typos do not pass silently).

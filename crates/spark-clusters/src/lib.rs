@@ -50,9 +50,6 @@ pub struct Built {
 
 /// What the import and the runtime both refuse, with the reason.
 pub fn check(mesh: &MeshData) -> Result<(), String> {
-    if !AVAILABLE {
-        return Err("this build of Spark cannot make virtual geometry; import the model with virtual = true".into());
-    }
     if mesh.triangle_count() < MIN_TRIANGLES {
         return Err(format!(
             "a mesh needs at least {MIN_TRIANGLES} triangles for virtual geometry, this one has {}",

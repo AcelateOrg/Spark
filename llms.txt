@@ -38,6 +38,7 @@
 - [Terrain](docs/api/terrain.md): Scene heightmaps and `terrain.create`: chunked LOD, height sampling, sculpting and collision.
 - [Vehicles](docs/api/vehicles.md): Raycast-wheel cars: wheels and springs, engine and gearbox, tyres, grip and per-wheel telemetry.
 - [Cloth](docs/api/cloth.md): Deterministic Verlet flags, capes and curtains: pins, wind, gusts, sphere colliders and particle readback.
+- [Hair and fur](docs/api/hair.md): Strands that grow on a mesh or come from a file: simulated guides, wind, curls, fur, colors and highlights.
 - [Soft bodies](docs/api/soft-bodies.md): Jelly, rubber, clay and balloons: meshes that bend, squash and spring back, with pins, pushes and pressure.
 - [Trails, lines and splines](docs/api/trails.md): Camera-facing and ground ribbons, standalone polylines, smooth splines, path following and extruded meshes.
 - [2D physics](docs/api/physics-2d.md): The XY solver: Y-down gravity, bodies, joints and queries.
@@ -52,6 +53,7 @@
 - [Saving, window and platform](docs/api/save-misc.md): Save slots, concurrent writes, `--save-file`, platforms, the window, the debug overlay and remaining globals.
 - [Diagnosis and scenario tests](docs/api/tooling.md): Diagnosis codes, the scene map and headless scenario tests.
 - [Editor extensions](docs/api/editor-extensions.md): Scripts that extend the editor: commands, panels, inspector sections, marks and handles in the scene view.
+- [Editing a project together](docs/api/collaborate.md): Several editors in one project at the same time: a host, an invite, shared scenes and files.
 - [Lint (spark lint)](docs/api/lint.md): Static warnings for code that compiles but does nothing: key/action mix-ups, use after destroy, noisy light without TAA and more.
 - [Benchmarks and render counters](docs/api/bench-report.md): Frame times, resources and what the 3D pass and the 2D canvas drew.
 

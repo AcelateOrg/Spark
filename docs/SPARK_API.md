@@ -31,6 +31,7 @@ defaults and units. `spark check . --json` after an edit, `spark test . --json` 
 - [Terrain](api/terrain.md) - Scene heightmaps and `terrain.create`: chunked LOD, height sampling, sculpting and collision.
 - [Vehicles](api/vehicles.md) - Raycast-wheel cars: wheels and springs, engine and gearbox, tyres, grip and per-wheel telemetry.
 - [Cloth](api/cloth.md) - Deterministic Verlet flags, capes and curtains: pins, wind, gusts, sphere colliders and particle readback.
+- [Hair and fur](api/hair.md) - Strands that grow on a mesh or come from a file: simulated guides, wind, curls, fur, colors and highlights.
 - [Soft bodies](api/soft-bodies.md) - Jelly, rubber, clay and balloons: meshes that bend, squash and spring back, with pins, pushes and pressure.
 - [Trails, lines and splines](api/trails.md) - Camera-facing and ground ribbons, standalone polylines, smooth splines, path following and extruded meshes.
 - [2D physics](api/physics-2d.md) - The XY solver: Y-down gravity, bodies, joints and queries.
@@ -45,6 +46,7 @@ defaults and units. `spark check . --json` after an edit, `spark test . --json` 
 - [Saving, window and platform](api/save-misc.md) - Save slots, concurrent writes, `--save-file`, platforms, the window, the debug overlay and remaining globals.
 - [Diagnosis and scenario tests](api/tooling.md) - Diagnosis codes, the scene map and headless scenario tests.
 - [Editor extensions](api/editor-extensions.md) - Scripts that extend the editor: commands, panels, inspector sections, marks and handles in the scene view.
+- [Editing a project together](api/collaborate.md) - Several editors in one project at the same time: a host, an invite, shared scenes and files.
 - [Lint (spark lint)](api/lint.md) - Static warnings for code that compiles but does nothing: key/action mix-ups, use after destroy, noisy light without TAA and more.
 - [Benchmarks and render counters](api/bench-report.md) - Frame times, resources and what the 3D pass and the 2D canvas drew.
 
@@ -300,6 +302,12 @@ Thousands of animated people that walk past each other, bent by the graphics car
 
 [Read Cloth](api/cloth.md#clothes-on-a-character).
 
+## Hair and fur
+
+`hair.grow` covers a mesh with strands, `hair.fur` with a short coat.
+
+[Read Hair and fur](api/hair.md#hair-and-fur).
+
 ## Soft bodies
 
 `soft.attach` makes the mesh of an object bend and spring back, and returns its handle.
@@ -426,6 +434,12 @@ Drive keyboard, mouse or gamepad; check state, drawn text and sound requests in 
 
 [Read Editor extensions](api/editor-extensions.md#editor-extensions).
 
+## Editing a project together
+
+Host or join a session, what is shared, own undo, locks, merging, lost connections and leaving.
+
+[Read Editing a project together](api/collaborate.md#editing-a-project-together).
+
 ## Merging scenes (spark merge)
 
 Git merges scenes and prefabs object by object; what is left as a conflict and how to choose.
@@ -515,6 +529,12 @@ What players add to a finished game: folders and `.sparkmod` files.
 Modules of a game in C, C++ or Rust.
 
 [Read Saving, window and platform](api/save-misc.md#native-code).
+
+## FMOD and Wwise
+
+Banks and events of FMOD Studio or Wwise, with your own libraries.
+
+[Read Saving, window and platform](api/save-misc.md#fmod-and-wwise).
 
 ## Console
 

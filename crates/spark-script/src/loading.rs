@@ -220,6 +220,12 @@ pub(crate) fn service(
 
 /// Builds the clusters of a mesh on a worker; the mesh changes over between two frames.
 pub(crate) fn virtualize(lua: &Lua, clusters: ClusterJob, name: String) -> mlua::Result<LuaLoading> {
+    if !ClusterJob::is_possible() {
+        // The same game goes on with the mesh as it is.
+        log::info!("{name}: virtual geometry cannot be made here, the mesh is drawn as it is");
+        let state = JobState { progress: 1.0, done: true, mesh: Some(clusters.mesh()), ..JobState::default() };
+        return Ok(LuaLoading { state: Rc::new(RefCell::new(state)), kind: Kind::Clusters, path: name, cancel: Arc::default() });
+    }
     let loading = queue(lua, Kind::Clusters, name, PathBuf::new(), PathBuf::new(), None)?;
     let loader = lua.app_data_ref::<SharedLoader>().ok_or_else(|| rt("virtualize: not available here"))?;
     if let Some(job) = crate::convert::try_mut(&loader, "loader")?.jobs.last_mut() {

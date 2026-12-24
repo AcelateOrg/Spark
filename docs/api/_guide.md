@@ -1521,6 +1521,7 @@ graphics.post = { vhs }                            -- chain of full-screen passe
     stand-in is used for physics shapes, ray casts, what traced rays hit (a virtual mesh in a mirror is the coarse one),
     blended materials, baked light, reflection probes, skinned and cloth meshes, and on devices that cannot do it (the
     browser, GPUs without enough storage buffers). `virtualize({ fallback = n })` sets its triangles (default 32768).
+    A game in the browser cannot build clusters: `mesh:virtualize()` is ready at once there and the mesh stays as it is.
   - `graphics.debug_view = "clusters"` or `"cluster_levels"` shows the choice, `graphics.virtual_stats` and the debug
     overlay count it, `spark bench --json` has it under `virtual_geometry`.
   - It pays off for dense meshes. Below 1024 triangles `virtualize` refuses, and a scene of simple meshes is faster without.

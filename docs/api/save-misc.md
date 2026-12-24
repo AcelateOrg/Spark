@@ -70,7 +70,7 @@ reconnect event handlers after a restore or a replacing load.
 - **Mouse lock** (`input.lock_mouse`) uses the OS "locked" mode and falls back to "confined" where the platform has no
   locked mode; `input.mouse_delta` works either way. Test it on the OS you ship to.
 - **No GPU needed** for `spark check` and `spark test`. `--headless --screenshot` needs an adapter (DirectX 12 / Vulkan /
-  Metal); on Linux CI install software Vulkan (`mesa-vulkan-drivers`) or force one with `WGPU_BACKEND=vulkan|dx12|metal|gl`.
+  Metal); on Linux CI install software Vulkan (`mesa-vulkan-drivers`) or force one with `WGPU_BACKEND=vulkan|dx12|metal|gl`; `WGPU_ADAPTER_NAME` (a part of the name) picks one of several.
 - **API versions.** The 1.x Luau compatibility guarantee starts with the first published stable 1.x release,
   not the 1.0 previews. After that, a breaking change requires a new major version. `spark check` reports a version
   mismatch or missing `spark` key under `notes`. Even if versions match, back up the game and compare its old
@@ -314,9 +314,59 @@ print(crowd.add(2, 3))
   it needs next to it.
 - **Safety:** native code can do anything a program can. A project from somebody else does not run its libraries until you
   allow them with `spark native trust`, and again when they change. Mods can neither bring native code nor replace yours.
-- `spark build` packs the libraries of the system it runs on, without the sources. A game for three systems is built on
-  each of them, native code included. A signed macOS app refuses libraries that are not signed by you: sign them before
+- `spark build` packs the libraries of the system it builds for, without the sources. For another system (`--for`) put its
+  libraries into `native/bin/` first, like `native/bin/linux-x86_64/`. A signed macOS app refuses libraries that are not signed by you: sign them before
   the build. Not in the browser.
+
+## FMOD and Wwise
+
+A game can play the banks of FMOD Studio 2.02 / 2.03 or Wwise beside Spark's own sound. Both are licensed products: Spark
+has nothing of them, you bring the libraries from your own copy and answer for its licence.
+
+```toml
+[middleware]
+engine = "fmod"          # or "wwise"
+banks = "banks"          # folder of the banks in the game
+version = "2.02.20"      # FMOD: the exact version of the libraries; left out, Spark finds it out
+channels = 256           # voices at most
+live_update = false      # FMOD Studio may connect to the running game; never in a built one
+```
+
+**FMOD.** Put the two libraries of the FMOD Engine into `native/bin/<system>/`: `fmod.dll` and `fmodstudio.dll` for
+`windows-x86_64`, `libfmod.so` and `libfmodstudio.so` for `linux-x86_64`, the two `.dylib` for `macos-aarch64`. Export the banks
+into the folder of banks, `Master.strings.bank` with them: it holds the names.
+
+**Wwise.** It has only a C++ interface, so a small bridge is compiled against your SDK. `spark native new --wwise` puts its source into
+`native/spark_wwise/`. Set the variable `WWISESDK` to the SDK folder, look through `flags-<system>.txt` (paths, plug-ins of your
+project) and run `spark native build`. Load `Init` before the other banks.
+
+Then allow the libraries once with `spark native trust`, as any native code.
+
+```lua
+middleware.load("Master"); middleware.load("Master.strings"); middleware.load("Cars")
+local engine = middleware.start("event:/Cars/Engine", { at = car, parameters = { rpm = 800 } })
+function update(dt) engine:set("rpm", 800 + car_speed * 90) end
+
+middleware.set("surface", "gravel", car)          -- everything on the car, now and later
+middleware.set("weather", 0.7)                    -- the whole game
+middleware.bus("vca:/Music"):set_volume(0.5)
+middleware.listeners({ player1, player2 })        -- split screen
+on("middleware_ended", function(event) if event == engine then print("silence") end end)
+on("middleware_marker", function(event, name, seconds) print(name) end)
+```
+
+- An event `at` an object follows it with its place, direction and speed. If the object is destroyed the sound goes on where it
+  was; stop it yourself. The camera hears, unless `middleware.listeners` names others.
+- `event:stop()` lets it fade as it was made, `event:stop(true)` cuts it. All others end when the game restarts.
+- Events stand still while the game is paused (`time.scale = 0`), except those with `always = true`. The editor's pause and the debugger stop all sound.
+- Strings are labels in FMOD. In Wwise `middleware.set(group, name)` is a state, with an object it is a switch, numbers are game
+  parameters. An event of Wwise has no `volume` and `pitch`, and a bus is changed by a game parameter, as Wwise wants it.
+- `middleware.ready()` says whether it can start, so a game can go on without: `local ok, why = middleware.ready()`.
+- `spark build` ships the libraries of the system it builds for, and the banks. Banks are read into memory. What Wwise streams
+  from separate `.wem` files needs files on the disk: build with `--loose`, or keep it in the banks.
+- With `--headless` and `--mute` FMOD runs without a device, Wwise with its volume at zero.
+- Spark's own `sound` works as before; the two do not share buses, effects or occlusion.
+- Not in the browser: `middleware.ready()` is false there, and `spark build --web` stops with a message.
 
 ## Console
 
@@ -365,6 +415,84 @@ Unknown fields and writes to read-only ones are errors.
 
 Signatures, field names, defaults and units for the items on this page. The full declarations are in
 [`spark.d.luau`](../spark.d.luau); `spark api show <name>` prints one item.
+
+### `middleware` (table)
+
+FMOD Studio or Wwise with your own libraries (see "FMOD and Wwise" in the guide). The first call starts the engine that
+`[middleware]` of game.toml names, and is an error when it cannot. Events: `on("middleware_ended", fn(event))`,
+`on("middleware_marker", fn(event, name, seconds))`, `on("middleware_beat", fn(event, bar, beat, tempo))`.
+
+```luau
+middleware.ready() -> (boolean, string?)
+middleware.engine() -> (string?, string?)
+middleware.load(bank: string) -> boolean
+middleware.unload(bank: string) -> boolean
+middleware.banks() -> { string }
+middleware.start(event: string, options: SoundEventOptions?) -> SoundEvent
+middleware.set(name: string, value: number | string | boolean, object: Object?)
+middleware.bus(path: string) -> SoundEventBus
+middleware.listeners(objects: { Object }?)
+middleware.volume(volume: number?) -> number
+middleware.suspend(on: boolean?)
+```
+
+- `ready`: Starts the engine. False and the reason when that fails, instead of an error.
+- `engine`: "fmod" or "wwise" and its version; nil before it was started.
+- `load`: Loads a bank of the folder of banks: "Master", "Init", "cars/Engines". False if it was loaded already.
+- `unload`: Ends the events that need it. False if it was not loaded.
+- `banks`: Files of the loaded banks.
+- `set`: A parameter of the whole game (a string is a label; Wwise: a state), or of everything on an object, also of events that start there later (a string is a label; Wwise: a switch).
+- `listeners`: Who hears, at most 8: one for each player of a split screen. Without a list, the camera.
+- `volume`: Reads or sets the volume of all it plays.
+- `suspend`: Lets the sound device go, and time stands still; `false` goes on.
+
+### `SoundEvent` (class)
+
+An event of FMOD or Wwise that was started. When it has ended, writing to it does nothing.
+
+```luau
+soundEvent.read event: string?
+soundEvent.read playing: boolean
+soundEvent.paused: boolean
+soundEvent.volume: number
+soundEvent.pitch: number
+soundEvent.time: number
+soundEvent:set(name: string, value: number | string | boolean)
+soundEvent:stop(now: boolean?) -> boolean
+```
+
+- `read event`: Its name; nil when it has ended.
+- `volume`: FMOD only.
+- `pitch`: FMOD only.
+- `time`: Seconds from its start; writing jumps there.
+- `set`: A parameter of this event alone; a string is a label (Wwise: a switch of its object).
+- `stop`: Ends it with the fade it was made with, or at once. False if it had ended already.
+
+### `SoundEventBus` (class)
+
+A bus ("bus:/Music") or a VCA ("vca:/Voices") of FMOD. In Wwise a bus follows a parameter: use `middleware.set`.
+
+```luau
+soundEventBus:set_volume(volume: number)
+soundEventBus:pause(on: boolean?)
+soundEventBus:mute(on: boolean?)
+soundEventBus:stop(now: boolean?)
+```
+
+- `stop`: Ends every event in it.
+
+### `SoundEventOptions` (type)
+
+```luau
+type SoundEventOptions = { at: (Object | vector)?, parameters: { [string]: number | string | boolean }?, volume: number?, pitch: number?, paused: boolean?, always: boolean?, }
+```
+
+- `at`: `(Object | vector)?` - An object it follows, or a point of the world. Without it the event is heard the same everywhere.
+- `parameters`: `{ [string]: number | string | boolean }?` - Values it starts with: numbers, or labels (Wwise: switches).
+- `volume`: `number?` - FMOD only. Default 1.
+- `pitch`: `number?` - FMOD only. Default 1.
+- `paused`: `boolean?`
+- `always`: `boolean?` - Goes on while the game is paused. Default false.
 
 ### `save` (table)
 

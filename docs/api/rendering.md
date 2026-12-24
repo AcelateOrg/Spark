@@ -288,9 +288,15 @@ color:with_alpha(a: number) -> Color
 ### `Mesh` (class)
 
 ```luau
+mesh.read triangles: number
+mesh.virtual_geometry: boolean
+mesh:virtualize(options: { fallback: number? }?) -> Loading
 mesh:free()
 ```
 
+- `read triangles`: triangles in full detail; 0 after free()
+- `virtual_geometry`: true when the mesh is drawn as virtual geometry. Set false to draw its coarse stand-in instead, true to go back
+- `virtualize`: Cuts the mesh into clusters in the background, so that the GPU draws every part with the detail its size on the screen needs. For meshes with 1024 triangles and more; from then on every object with this mesh uses it. `fallback` = triangles of the coarse mesh kept for physics, blended materials and devices without support (32768)
 - `free`: drops the data of a mesh made with Mesh.custom; objects that still use it draw nothing
 
 ### `Texture` (class)

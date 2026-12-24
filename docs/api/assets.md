@@ -175,7 +175,10 @@ writes, even with `--asset`. A valid rule with an out-of-date cache instead repo
 For a `.gltf` or `.glb`, `lod = true` requests simplified levels even without `--lod`; `false` keeps the base mesh
 even with `--lod`. Models with no rule still follow the flag. This only affects eligible static meshes, not
 skinned or morph-target geometry. `--json` reports `requested_lod` and `lod_source` on each pinned model. Check `import.lod_levels`
-for the actual result: a small mesh may need no extra levels. After changing a rule, refresh just that model
+for the actual result: a small mesh may need no extra levels.
+`virtual = true` (or `--virtual` for all models) builds [virtual geometry](render-settings.md) for the static meshes with
+1024 triangles and more; `import.virtual_meshes` counts them. The clusters go to a `.spvgm` file next to the `.spmdl` in
+the import cache and into the build. Keys may be combined: `{ lod = true, virtual = true }`; a key left out means false. After changing a rule, refresh just that model
 with `spark import . --asset models/bridge.glb` and verify with the same command plus `--check`.
 
 Run `spark import .` after saving the profile. `require_on_export` defaults to false. When true, a build checks the
@@ -320,7 +323,7 @@ loading.failed: boolean
 loading.cancelled: boolean
 loading.error: string?
 loading.path: string
-loading.kind: "texture" | "model" | "text" | "compute" | "https" | "storage" | "dialog"
+loading.kind: "texture" | "model" | "virtual mesh" | "text" | "compute" | "https" | "storage" | "dialog"
 loading:cancel() -> boolean
 loading:get() -> any
 ```

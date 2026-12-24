@@ -28,6 +28,15 @@ pub struct FinishedClusters {
 }
 
 impl ClusterJob {
+    pub fn mesh(&self) -> MeshId {
+        self.id
+    }
+
+    /// Whether this build can make clusters; a mesh stays an ordinary one otherwise.
+    pub fn is_possible() -> bool {
+        spark_clusters::AVAILABLE
+    }
+
     /// Slow: seconds for millions of triangles.
     pub fn run(self, cancel: &dyn Fn() -> bool) -> Result<FinishedClusters, String> {
         let streams = Streams { uv2: self.uv2.as_deref(), sheen: self.sheen.as_deref() };

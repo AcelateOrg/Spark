@@ -149,6 +149,7 @@ Generated from `docs/spark.d.luau` for Spark 1.0.2; edit it and run `SPARK_BLESS
 [Render settings, post effects and shaders](api/render-settings.md) - Shadows, SSAO, bloom, tone mapping, post effects and custom WGSL shaders.
 
 - `graphics` (table)
+- `VirtualStats` (type) - What virtual geometry did in the last drawn frame (`graphics.virtual_stats`). The GPU counts arrive a few frames late.
 - `SkySpec` (type) - atmosphere = true bakes a physically based sky (Rayleigh + Mie scattering) from the current sun; turbidity is haze
 - `BloomSettings` (type)
 - `AutoExposureSettings` (type) - Automatic exposure (eye adaptation): meters the frame and scales linear light before tonemapping.
@@ -349,6 +350,14 @@ Generated from `docs/spark.d.luau` for Spark 1.0.2; edit it and run `SPARK_BLESS
 - `Garment` (class) - Clothes on a character, from `cloth.wear`.
 - `GarmentOptions` (type) - Options of `cloth.wear`.
 
+## Hair and fur
+
+[Hair and fur](api/hair.md) - Strands that grow on a mesh or come from a file: simulated guides, wind, curls, fur, colors and highlights.
+
+- `hair` (table) - Hair and fur: strands that grow on a mesh, swing, and catch the light.
+- `Hair` (class) - Hair of an object, returned by the `hair` table. Every key of `HairSpec` but `colliders` can be read and written: the look
+- `HairSpec` (type) - What `hair.grow`, `hair.fur` and `hair.strands` take, and the keys of a `[node.hair]` table. Unknown keys are errors.
+
 ## Soft bodies
 
 [Soft bodies](api/soft-bodies.md) - Jelly, rubber, clay and balloons: meshes that bend, squash and spring back, with pins, pushes and pressure.
@@ -518,6 +527,10 @@ Generated from `docs/spark.d.luau` for Spark 1.0.2; edit it and run `SPARK_BLESS
 
 [Saving, window and platform](api/save-misc.md) - Save slots, concurrent writes, `--save-file`, platforms, the window, the debug overlay and remaining globals.
 
+- `middleware` (table) - FMOD Studio or Wwise with your own libraries (see "FMOD and Wwise" in the guide). The first call starts the engine that
+- `SoundEvent` (class) - An event of FMOD or Wwise that was started. When it has ended, writing to it does nothing.
+- `SoundEventBus` (class) - A bus ("bus:/Music") or a VCA ("vca:/Voices") of FMOD. In Wwise a bus follows a parameter: use `middleware.set`.
+- `SoundEventOptions` (type)
 - `save` (table)
 - `data` (table) - Tables of weapons, items and levels: `*.data.toml` files, which Spark Editor shows as a table. The rows are read-only.
 - `console` (table) - The console over the running game: ` opens it. `help` lists what it knows, Tab completes, `=` before a line runs it as Luau while the
@@ -554,6 +567,10 @@ Generated from `docs/spark.d.luau` for Spark 1.0.2; edit it and run `SPARK_BLESS
 ## Editor extensions
 
 [Editor extensions](api/editor-extensions.md) - Scripts that extend the editor: commands, panels, inspector sections, marks and handles in the scene view.
+
+## Editing a project together
+
+[Editing a project together](api/collaborate.md) - Several editors in one project at the same time: a host, an invite, shared scenes and files.
 
 ## Lint (spark lint)
 

@@ -237,6 +237,7 @@ pub const PAGES: &[Page] = &[
         sections: &[section("Render settings and shaders", "Shadows, SSAO, bloom, tone mapping, post effects and custom WGSL.")],
         items: &[
             "table:graphics",
+            "type:VirtualStats",
             "type:SkySpec",
             "type:BloomSettings",
             "type:AutoExposureSettings",

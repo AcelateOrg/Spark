@@ -2571,6 +2571,83 @@
       ]
     },
     {
+      "name": "VirtualStats",
+      "def": "{ meshes: number, objects: number, full_triangles: number, clusters: number, triangles: number, shadow_clusters: number, shadow_triangles: number, pages: number, resident_pages: number, wanted_pages: number, missing_pages: number, memory: number, budget: number, pixel_error: number, }",
+      "doc": "What virtual geometry did in the last drawn frame (`graphics.virtual_stats`). The GPU counts arrive a few frames late.",
+      "fields": [
+        {
+          "name": "meshes",
+          "ty": "number",
+          "doc": "meshes with clusters, copies the camera could see and the triangles they have in full detail"
+        },
+        {
+          "name": "objects",
+          "ty": "number",
+          "doc": ""
+        },
+        {
+          "name": "full_triangles",
+          "ty": "number",
+          "doc": ""
+        },
+        {
+          "name": "clusters",
+          "ty": "number",
+          "doc": ""
+        },
+        {
+          "name": "triangles",
+          "ty": "number",
+          "doc": ""
+        },
+        {
+          "name": "shadow_clusters",
+          "ty": "number",
+          "doc": "what the camera drew, and all shadow maps together"
+        },
+        {
+          "name": "shadow_triangles",
+          "ty": "number",
+          "doc": ""
+        },
+        {
+          "name": "pages",
+          "ty": "number",
+          "doc": "pages of clusters: all, on the GPU, asked for lately, asked for and not there yet"
+        },
+        {
+          "name": "resident_pages",
+          "ty": "number",
+          "doc": ""
+        },
+        {
+          "name": "wanted_pages",
+          "ty": "number",
+          "doc": ""
+        },
+        {
+          "name": "missing_pages",
+          "ty": "number",
+          "doc": ""
+        },
+        {
+          "name": "memory",
+          "ty": "number",
+          "doc": "bytes the pages take, and `graphics.virtual_memory` in bytes"
+        },
+        {
+          "name": "budget",
+          "ty": "number",
+          "doc": ""
+        },
+        {
+          "name": "pixel_error",
+          "ty": "number",
+          "doc": "the error in use: `graphics.virtual_error`, larger only when a frame would not fit the largest buffers"
+        }
+      ]
+    },
+    {
       "name": "TileObject",
       "def": "{ id: number?, layer: string, name: string, type: string, shape: \"point\" | \"rectangle\", x: number, y: number, width: number, height: number, points: { number }?, visible: boolean, properties: { [string]: any }, }",
       "doc": "A fresh snapshot of a Tiled point or unrotated rectangle, not a Spark scene object.",
@@ -4154,6 +4231,208 @@
           "name": "pins",
           "ty": "{ SoftPin }?",
           "doc": "Held by the nearest object above it that has a body, or by the world."
+        }
+      ]
+    },
+    {
+      "name": "HairSpec",
+      "def": "{ count: number?, density: number?, guides: number?, segments: number?, length: number?, length_variation: number?, direction: vector?, lay: number?, curl: number?, curl_turns: number?, clump: number?, noise: number?, seed: number?, curves: string?, density_map: string?, length_map: string?, direction_map: string?, color_map: string?, width: number?, tip_width: number?, color: ColorLike?, tip_color: ColorLike?, color_variation: number?, specular: number?, roughness: number?, shift: number?, scatter: number?, scatter_color: ColorLike?, self_shadow: number?, cast_shadow: boolean?, stiffness: number?, damping: number?, gravity_scale: number?, wind: number?, collide: boolean?, thickness: number?, lod_distance: number?, distance: number?, colliders: { Object | { center: vector, radius: number } }?, }",
+      "doc": "What `hair.grow`, `hair.fur` and `hair.strands` take, and the keys of a `[node.hair]` table. Unknown keys are errors.",
+      "fields": [
+        {
+          "name": "count",
+          "ty": "number?",
+          "doc": "Strands drawn near the camera. With curves from a file, 0 draws exactly those.\nDefault 20000; 60000 for fur."
+        },
+        {
+          "name": "density",
+          "ty": "number?",
+          "doc": "Strands per square metre of the mesh; 0 uses `count`.\nDefault 0."
+        },
+        {
+          "name": "guides",
+          "ty": "number?",
+          "doc": "Strands that are simulated; the others follow them. 0 is fur: short hairs that only bend.\nDefault 160; 0 for fur."
+        },
+        {
+          "name": "segments",
+          "ty": "number?",
+          "doc": "Straight pieces a strand is made of.\nDefault 16; 4 for fur."
+        },
+        {
+          "name": "length",
+          "ty": "number?",
+          "doc": "Length of the longest strands.\nDefault 0.3; 0.03 for fur."
+        },
+        {
+          "name": "length_variation",
+          "ty": "number?",
+          "doc": "How much shorter some strands are: 0 all equal, 1 down to nothing.\nDefault 0.25; 0.4 for fur."
+        },
+        {
+          "name": "direction",
+          "ty": "vector?",
+          "doc": "The way the strands are combed, in the space of the object.\nDefault vec3(0, -1, 0)."
+        },
+        {
+          "name": "lay",
+          "ty": "number?",
+          "doc": "How far they lie along that way: 0 stands straight up, 1 lies flat on the skin.\nDefault 0; 0.5 for fur."
+        },
+        {
+          "name": "curl",
+          "ty": "number?",
+          "doc": "Radius of the curls; 0 is straight hair.\nDefault 0."
+        },
+        {
+          "name": "curl_turns",
+          "ty": "number?",
+          "doc": "Turns of a curl along the whole strand.\nDefault 4."
+        },
+        {
+          "name": "clump",
+          "ty": "number?",
+          "doc": "How much strands gather into locks towards their tips.\nDefault 0.3; 0.35 for fur."
+        },
+        {
+          "name": "noise",
+          "ty": "number?",
+          "doc": "How unruly every strand is.\nDefault 0.15; 0.3 for fur."
+        },
+        {
+          "name": "seed",
+          "ty": "number?",
+          "doc": "Another number, another arrangement.\nDefault 1."
+        },
+        {
+          "name": "curves",
+          "ty": "string?",
+          "doc": "Model whose lines are the strands (`hair.glb`, `hair.blend`); empty grows them by the settings above."
+        },
+        {
+          "name": "density_map",
+          "ty": "string?",
+          "doc": "Picture over the mesh that says where hair grows: white is everywhere, black is nowhere."
+        },
+        {
+          "name": "length_map",
+          "ty": "string?",
+          "doc": "Picture that scales the length: white is the full one."
+        },
+        {
+          "name": "direction_map",
+          "ty": "string?",
+          "doc": "Picture of the way the strands are combed: red and green along U and V, grey is no way at all."
+        },
+        {
+          "name": "color_map",
+          "ty": "string?",
+          "doc": "Picture that colors the strands from the skin below them."
+        },
+        {
+          "name": "width",
+          "ty": "number?",
+          "doc": "Width of a strand at its root.\nDefault 0.0004; 0.0008 for fur."
+        },
+        {
+          "name": "tip_width",
+          "ty": "number?",
+          "doc": "Width of the tip as a share of it.\nDefault 0.25; 0.1 for fur."
+        },
+        {
+          "name": "color",
+          "ty": "ColorLike?",
+          "doc": "Color at the root.\nDefault Color.rgb(0.18, 0.11, 0.07)."
+        },
+        {
+          "name": "tip_color",
+          "ty": "ColorLike?",
+          "doc": "Color at the tip.\nDefault Color.rgb(0.36, 0.23, 0.14)."
+        },
+        {
+          "name": "color_variation",
+          "ty": "number?",
+          "doc": "How much the strands differ in brightness.\nDefault 0.2."
+        },
+        {
+          "name": "specular",
+          "ty": "number?",
+          "doc": "Strength of the white highlight.\nDefault 1."
+        },
+        {
+          "name": "roughness",
+          "ty": "number?",
+          "doc": "How wide the highlights are: 0.1 is wet, 0.6 is dull.\nDefault 0.3; 0.45 for fur."
+        },
+        {
+          "name": "shift",
+          "ty": "number?",
+          "doc": "How far the highlights move along the strand, in degrees.\nDefault -3."
+        },
+        {
+          "name": "scatter",
+          "ty": "number?",
+          "doc": "Light that goes through the strands and around in them.\nDefault 1."
+        },
+        {
+          "name": "scatter_color",
+          "ty": "ColorLike?",
+          "doc": "Color of that light.\nDefault \"white\"."
+        },
+        {
+          "name": "self_shadow",
+          "ty": "number?",
+          "doc": "How dark the hair gets inside from its own shadow.\nDefault 1."
+        },
+        {
+          "name": "cast_shadow",
+          "ty": "boolean?",
+          "doc": "Throws a shadow on everything else.\nDefault true."
+        },
+        {
+          "name": "stiffness",
+          "ty": "number?",
+          "doc": "How well a strand keeps its form: 0 is wet silk, 1 is wire.\nDefault 0.25; 0.6 for fur."
+        },
+        {
+          "name": "damping",
+          "ty": "number?",
+          "doc": "Share of the speed lost in a second.\nDefault 0.9."
+        },
+        {
+          "name": "gravity_scale",
+          "ty": "number?",
+          "doc": "Weight of the strands; 0 floats.\nDefault 1."
+        },
+        {
+          "name": "wind",
+          "ty": "number?",
+          "doc": "How much of the wind of the scene they feel.\nDefault 1."
+        },
+        {
+          "name": "collide",
+          "ty": "boolean?",
+          "doc": "Keep the strands out of the body they grow on.\nDefault true."
+        },
+        {
+          "name": "thickness",
+          "ty": "number?",
+          "doc": "Distance they keep from it.\nDefault 0.004."
+        },
+        {
+          "name": "lod_distance",
+          "ty": "number?",
+          "doc": "Distance from the camera where the strands start to get fewer and wider.\nDefault 4."
+        },
+        {
+          "name": "distance",
+          "ty": "number?",
+          "doc": ""
+        },
+        {
+          "name": "colliders",
+          "ty": "{ Object | { center: vector, radius: number } }?",
+          "doc": "Distance where they are gone.\nDefault 60.\nWhat the strands keep out of besides their own body: objects (their radius comes from their mesh) or\n`{ center = vector, radius = number }`. Only for scripts; a scene does not keep it."
         }
       ]
     },
@@ -6925,6 +7204,43 @@
           "doc": ""
         }
       ]
+    },
+    {
+      "name": "SoundEventOptions",
+      "def": "{ at: (Object | vector)?, parameters: { [string]: number | string | boolean }?, volume: number?, pitch: number?, paused: boolean?, always: boolean?, }",
+      "doc": "",
+      "fields": [
+        {
+          "name": "at",
+          "ty": "(Object | vector)?",
+          "doc": "An object it follows, or a point of the world. Without it the event is heard the same everywhere."
+        },
+        {
+          "name": "parameters",
+          "ty": "{ [string]: number | string | boolean }?",
+          "doc": "Values it starts with: numbers, or labels (Wwise: switches)."
+        },
+        {
+          "name": "volume",
+          "ty": "number?",
+          "doc": "FMOD only. Default 1."
+        },
+        {
+          "name": "pitch",
+          "ty": "number?",
+          "doc": "FMOD only. Default 1."
+        },
+        {
+          "name": "paused",
+          "ty": "boolean?",
+          "doc": ""
+        },
+        {
+          "name": "always",
+          "ty": "boolean?",
+          "doc": "Goes on while the game is paused. Default false."
+        }
+      ]
     }
   ],
   "classes": [
@@ -7541,8 +7857,32 @@
     },
     {
       "name": "Mesh",
-      "fields": [],
+      "fields": [
+        {
+          "name": "read triangles",
+          "ty": "number",
+          "doc": "triangles in full detail; 0 after free()"
+        },
+        {
+          "name": "virtual_geometry",
+          "ty": "boolean",
+          "doc": "true when the mesh is drawn as virtual geometry. Set false to draw its coarse stand-in instead, true to go back"
+        }
+      ],
       "methods": [
+        {
+          "name": "virtualize",
+          "generics": "",
+          "params": [
+            {
+              "name": "options",
+              "ty": "{ fallback: number? }?",
+              "optional": true
+            }
+          ],
+          "ret": "Loading",
+          "doc": "Cuts the mesh into clusters in the background, so that the GPU draws every part with the detail its size on the\nscreen needs. For meshes with 1024 triangles and more; from then on every object with this mesh uses it.\n`fallback` = triangles of the coarse mesh kept for physics, blended materials and devices without support (32768)"
+        },
         {
           "name": "free",
           "generics": "",
@@ -7588,7 +7928,7 @@
         },
         {
           "name": "kind",
-          "ty": "\"texture\" | \"model\" | \"text\" | \"compute\" | \"https\" | \"storage\" | \"dialog\"",
+          "ty": "\"texture\" | \"model\" | \"virtual mesh\" | \"text\" | \"compute\" | \"https\" | \"storage\" | \"dialog\"",
           "doc": ""
         }
       ],
@@ -13382,6 +13722,241 @@
       "doc": "Handle of a soft body. What it does reaches the body at the next fixed step."
     },
     {
+      "name": "Hair",
+      "fields": [
+        {
+          "name": "count",
+          "ty": "number",
+          "doc": ""
+        },
+        {
+          "name": "density",
+          "ty": "number",
+          "doc": ""
+        },
+        {
+          "name": "guides",
+          "ty": "number",
+          "doc": ""
+        },
+        {
+          "name": "segments",
+          "ty": "number",
+          "doc": ""
+        },
+        {
+          "name": "length",
+          "ty": "number",
+          "doc": ""
+        },
+        {
+          "name": "length_variation",
+          "ty": "number",
+          "doc": ""
+        },
+        {
+          "name": "direction",
+          "ty": "vector",
+          "doc": ""
+        },
+        {
+          "name": "lay",
+          "ty": "number",
+          "doc": ""
+        },
+        {
+          "name": "curl",
+          "ty": "number",
+          "doc": ""
+        },
+        {
+          "name": "curl_turns",
+          "ty": "number",
+          "doc": ""
+        },
+        {
+          "name": "clump",
+          "ty": "number",
+          "doc": ""
+        },
+        {
+          "name": "noise",
+          "ty": "number",
+          "doc": ""
+        },
+        {
+          "name": "seed",
+          "ty": "number",
+          "doc": ""
+        },
+        {
+          "name": "curves",
+          "ty": "string",
+          "doc": ""
+        },
+        {
+          "name": "density_map",
+          "ty": "string",
+          "doc": ""
+        },
+        {
+          "name": "length_map",
+          "ty": "string",
+          "doc": ""
+        },
+        {
+          "name": "direction_map",
+          "ty": "string",
+          "doc": ""
+        },
+        {
+          "name": "color_map",
+          "ty": "string",
+          "doc": ""
+        },
+        {
+          "name": "width",
+          "ty": "number",
+          "doc": ""
+        },
+        {
+          "name": "tip_width",
+          "ty": "number",
+          "doc": ""
+        },
+        {
+          "name": "color",
+          "ty": "Color",
+          "doc": ""
+        },
+        {
+          "name": "tip_color",
+          "ty": "Color",
+          "doc": ""
+        },
+        {
+          "name": "color_variation",
+          "ty": "number",
+          "doc": ""
+        },
+        {
+          "name": "specular",
+          "ty": "number",
+          "doc": ""
+        },
+        {
+          "name": "roughness",
+          "ty": "number",
+          "doc": ""
+        },
+        {
+          "name": "shift",
+          "ty": "number",
+          "doc": ""
+        },
+        {
+          "name": "scatter",
+          "ty": "number",
+          "doc": ""
+        },
+        {
+          "name": "scatter_color",
+          "ty": "Color",
+          "doc": ""
+        },
+        {
+          "name": "self_shadow",
+          "ty": "number",
+          "doc": ""
+        },
+        {
+          "name": "cast_shadow",
+          "ty": "boolean",
+          "doc": ""
+        },
+        {
+          "name": "stiffness",
+          "ty": "number",
+          "doc": ""
+        },
+        {
+          "name": "damping",
+          "ty": "number",
+          "doc": ""
+        },
+        {
+          "name": "gravity_scale",
+          "ty": "number",
+          "doc": ""
+        },
+        {
+          "name": "wind",
+          "ty": "number",
+          "doc": ""
+        },
+        {
+          "name": "collide",
+          "ty": "boolean",
+          "doc": ""
+        },
+        {
+          "name": "thickness",
+          "ty": "number",
+          "doc": ""
+        },
+        {
+          "name": "lod_distance",
+          "ty": "number",
+          "doc": ""
+        },
+        {
+          "name": "distance",
+          "ty": "number",
+          "doc": ""
+        },
+        {
+          "name": "read strands",
+          "ty": "number",
+          "doc": "Strands there are now. 0 before the first frame."
+        },
+        {
+          "name": "read points",
+          "ty": "{ vector }",
+          "doc": "Points of the simulated strands in the world, strand after strand, each from root to tip. A copy; empty for fur."
+        }
+      ],
+      "methods": [
+        {
+          "name": "collide_with",
+          "generics": "",
+          "params": [
+            {
+              "name": "colliders",
+              "ty": "{ Object | { center: vector, radius: number } }",
+              "optional": false
+            }
+          ],
+          "ret": "()",
+          "doc": "Replaces the `colliders`."
+        },
+        {
+          "name": "reset",
+          "generics": "",
+          "params": [],
+          "ret": "()",
+          "doc": "Puts the strands back into the form they were grown in."
+        },
+        {
+          "name": "remove",
+          "generics": "",
+          "params": [],
+          "ret": "boolean",
+          "doc": "Takes the hair off. False if there was none any more."
+        }
+      ],
+      "doc": "Hair of an object, returned by the `hair` table. Every key of `HairSpec` but `colliders` can be read and written: the look\nand the way it moves change at once, the ones that shape the strands grow them anew."
+    },
+    {
       "name": "Cloth",
       "fields": [
         {
@@ -15020,6 +15595,134 @@
         }
       ],
       "doc": "One more window of the system. It shows its texture: give the window to a camera as `target` or to `ui.surface`.\nOnce it is closed, changes to it do nothing. Keys come through `input`, whichever window of the game has the focus."
+    },
+    {
+      "name": "SoundEvent",
+      "fields": [
+        {
+          "name": "read event",
+          "ty": "string?",
+          "doc": "Its name; nil when it has ended."
+        },
+        {
+          "name": "read playing",
+          "ty": "boolean",
+          "doc": ""
+        },
+        {
+          "name": "paused",
+          "ty": "boolean",
+          "doc": ""
+        },
+        {
+          "name": "volume",
+          "ty": "number",
+          "doc": "FMOD only."
+        },
+        {
+          "name": "pitch",
+          "ty": "number",
+          "doc": "FMOD only."
+        },
+        {
+          "name": "time",
+          "ty": "number",
+          "doc": "Seconds from its start; writing jumps there."
+        }
+      ],
+      "methods": [
+        {
+          "name": "set",
+          "generics": "",
+          "params": [
+            {
+              "name": "name",
+              "ty": "string",
+              "optional": false
+            },
+            {
+              "name": "value",
+              "ty": "number | string | boolean",
+              "optional": false
+            }
+          ],
+          "ret": "()",
+          "doc": "A parameter of this event alone; a string is a label (Wwise: a switch of its object)."
+        },
+        {
+          "name": "stop",
+          "generics": "",
+          "params": [
+            {
+              "name": "now",
+              "ty": "boolean?",
+              "optional": true
+            }
+          ],
+          "ret": "boolean",
+          "doc": "Ends it with the fade it was made with, or at once. False if it had ended already."
+        }
+      ],
+      "doc": "An event of FMOD or Wwise that was started. When it has ended, writing to it does nothing."
+    },
+    {
+      "name": "SoundEventBus",
+      "fields": [],
+      "methods": [
+        {
+          "name": "set_volume",
+          "generics": "",
+          "params": [
+            {
+              "name": "volume",
+              "ty": "number",
+              "optional": false
+            }
+          ],
+          "ret": "()",
+          "doc": ""
+        },
+        {
+          "name": "pause",
+          "generics": "",
+          "params": [
+            {
+              "name": "on",
+              "ty": "boolean?",
+              "optional": true
+            }
+          ],
+          "ret": "()",
+          "doc": ""
+        },
+        {
+          "name": "mute",
+          "generics": "",
+          "params": [
+            {
+              "name": "on",
+              "ty": "boolean?",
+              "optional": true
+            }
+          ],
+          "ret": "()",
+          "doc": ""
+        },
+        {
+          "name": "stop",
+          "generics": "",
+          "params": [
+            {
+              "name": "now",
+              "ty": "boolean?",
+              "optional": true
+            }
+          ],
+          "ret": "()",
+          "doc": "Ends every event in it."
+        }
+      ],
+      "doc": "A bus (\"bus:/Music\") or a VCA (\"vca:/Voices\") of FMOD. In Wwise a bus follows a parameter: use `middleware.set`."
     }
   ],
   "namespaces": [
@@ -16662,6 +17365,34 @@
         },
         {
           "Field": {
+            "name": "virtual_geometry",
+            "ty": "boolean",
+            "doc": "draw meshes that have clusters as virtual geometry (default true; false = their coarse stand-ins)"
+          }
+        },
+        {
+          "Field": {
+            "name": "virtual_error",
+            "ty": "number",
+            "doc": "pixels a simplified surface may be off (default 1; larger = fewer triangles)"
+          }
+        },
+        {
+          "Field": {
+            "name": "virtual_memory",
+            "ty": "number",
+            "doc": "megabytes of the GPU for clusters (default 512); what does not fit is drawn coarser"
+          }
+        },
+        {
+          "Field": {
+            "name": "virtual_stats",
+            "ty": "VirtualStats",
+            "doc": "read-only counters of the last frame"
+          }
+        },
+        {
+          "Field": {
             "name": "shadows",
             "ty": "boolean",
             "doc": ""
@@ -16749,6 +17480,76 @@
             "name": "ssgi_distance",
             "ty": "number",
             "doc": "how far (meters) a bounce ray looks for a surface (default 3)"
+          }
+        },
+        {
+          "Field": {
+            "name": "ray_tracing",
+            "ty": "boolean",
+            "doc": "read-only: whether this device can trace rays. Where it cannot, the rt_* settings do nothing and ssr, ssgi, ssao and\nthe shadow maps stay in force"
+          }
+        },
+        {
+          "Field": {
+            "name": "rt_reflections",
+            "ty": "number",
+            "doc": "ray traced reflections of the scene, off screen too (0 = off, 1 = full); instead of ssr"
+          }
+        },
+        {
+          "Field": {
+            "name": "rt_shadows",
+            "ty": "boolean",
+            "doc": "ray traced shadows of the sun and of the 7 nearest lamps with shadows, softer the farther the caster (default false)"
+          }
+        },
+        {
+          "Field": {
+            "name": "rt_ao",
+            "ty": "number",
+            "doc": "ray traced ambient occlusion (0 = off, 1 = full); instead of ssao"
+          }
+        },
+        {
+          "Field": {
+            "name": "rt_ao_distance",
+            "ty": "number",
+            "doc": "how far (meters) one surface darkens another (default 1.5)"
+          }
+        },
+        {
+          "Field": {
+            "name": "rt_gi",
+            "ty": "number",
+            "doc": "ray traced light that bounced once off the scene (0 = off, 1 = full); instead of ssgi and gi_probes"
+          }
+        },
+        {
+          "Field": {
+            "name": "rt_distance",
+            "ty": "number",
+            "doc": "how far from the camera (meters) rays find the scene (default 100)"
+          }
+        },
+        {
+          "Field": {
+            "name": "rt_sun_size",
+            "ty": "number",
+            "doc": "width of the sun in degrees: softness of its traced shadows (default 1; the real one is 0.5)"
+          }
+        },
+        {
+          "Field": {
+            "name": "rt_light_size",
+            "ty": "number",
+            "doc": "radius of point and spot lights in meters for traced shadows (default 0.05); a rect light has its own size"
+          }
+        },
+        {
+          "Field": {
+            "name": "rt_half_resolution",
+            "ty": "boolean",
+            "doc": "one ray for four pixels (default true); false is sharper and about four times the work"
           }
         },
         {
@@ -16895,7 +17696,7 @@
           "Field": {
             "name": "debug_view",
             "ty": "string",
-            "doc": "\"off\" | \"albedo\" | \"normals\" | \"roughness\" | \"metallic\" | \"lighting\" | \"reflections\" | \"probes\" | \"probe_coverage\" | \"light_complexity\" | \"wireframe\" | \"overdraw\"\nprobe_coverage: effective diffuse GI weight (red = none, green = full), independent of the gathered color\nlight_complexity: local light overlap before shadows; 0 black, 1 blue, 2–3 cyan, 4–7 green, 8–15 yellow, 16+ red"
+            "doc": "\"off\" | \"albedo\" | \"normals\" | \"roughness\" | \"metallic\" | \"lighting\" | \"reflections\" | \"probes\" | \"probe_coverage\" | \"light_complexity\" | \"wireframe\" | \"overdraw\" | \"clusters\" | \"cluster_levels\"\nprobe_coverage: effective diffuse GI weight (red = none, green = full), independent of the gathered color\nclusters: every cluster of virtual geometry in its own color; cluster_levels: red = full detail ... blue = coarsest\nlight_complexity: local light overlap before shadows; 0 black, 1 blue, 2–3 cyan, 4–7 green, 8–15 yellow, 16+ red"
           }
         },
         {
@@ -17860,6 +18661,92 @@
         }
       ],
       "doc": "Meshes that bend, squash and spring back: jelly, rubber, clay, balloons."
+    },
+    {
+      "name": "hair",
+      "members": [
+        {
+          "Function": {
+            "name": "grow",
+            "generics": "",
+            "params": [
+              {
+                "name": "obj",
+                "ty": "Object",
+                "optional": false
+              },
+              {
+                "name": "spec",
+                "ty": "HairSpec?",
+                "optional": true
+              }
+            ],
+            "ret": "Hair",
+            "doc": "Grows hair on `obj` (one coat per object; a second call replaces it) and returns its handle."
+          }
+        },
+        {
+          "Function": {
+            "name": "fur",
+            "generics": "",
+            "params": [
+              {
+                "name": "obj",
+                "ty": "Object",
+                "optional": false
+              },
+              {
+                "name": "spec",
+                "ty": "HairSpec?",
+                "optional": true
+              }
+            ],
+            "ret": "Hair",
+            "doc": "The same with the defaults of a short dense coat that is not simulated strand by strand."
+          }
+        },
+        {
+          "Function": {
+            "name": "strands",
+            "generics": "",
+            "params": [
+              {
+                "name": "obj",
+                "ty": "Object",
+                "optional": false
+              },
+              {
+                "name": "strands",
+                "ty": "{ { vector } }",
+                "optional": false
+              },
+              {
+                "name": "spec",
+                "ty": "HairSpec?",
+                "optional": true
+              }
+            ],
+            "ret": "Hair",
+            "doc": "Hair of your own: every strand is a list of points from its root to its tip, in the space of the object. With `count`\nmore strands grow between them. Only for scripts; a scene does not keep the points."
+          }
+        },
+        {
+          "Function": {
+            "name": "of",
+            "generics": "",
+            "params": [
+              {
+                "name": "obj",
+                "ty": "Object",
+                "optional": false
+              }
+            ],
+            "ret": "Hair",
+            "doc": "The handle of the hair an object has already. Errors if it has none."
+          }
+        }
+      ],
+      "doc": "Hair and fur: strands that grow on a mesh, swing, and catch the light."
     },
     {
       "name": "terrain",
@@ -24695,6 +25582,174 @@
       "doc": ""
     },
     {
+      "name": "middleware",
+      "members": [
+        {
+          "Function": {
+            "name": "ready",
+            "generics": "",
+            "params": [],
+            "ret": "(boolean, string?)",
+            "doc": "Starts the engine. False and the reason when that fails, instead of an error."
+          }
+        },
+        {
+          "Function": {
+            "name": "engine",
+            "generics": "",
+            "params": [],
+            "ret": "(string?, string?)",
+            "doc": "\"fmod\" or \"wwise\" and its version; nil before it was started."
+          }
+        },
+        {
+          "Function": {
+            "name": "load",
+            "generics": "",
+            "params": [
+              {
+                "name": "bank",
+                "ty": "string",
+                "optional": false
+              }
+            ],
+            "ret": "boolean",
+            "doc": "Loads a bank of the folder of banks: \"Master\", \"Init\", \"cars/Engines\". False if it was loaded already."
+          }
+        },
+        {
+          "Function": {
+            "name": "unload",
+            "generics": "",
+            "params": [
+              {
+                "name": "bank",
+                "ty": "string",
+                "optional": false
+              }
+            ],
+            "ret": "boolean",
+            "doc": "Ends the events that need it. False if it was not loaded."
+          }
+        },
+        {
+          "Function": {
+            "name": "banks",
+            "generics": "",
+            "params": [],
+            "ret": "{ string }",
+            "doc": "Files of the loaded banks."
+          }
+        },
+        {
+          "Function": {
+            "name": "start",
+            "generics": "",
+            "params": [
+              {
+                "name": "event",
+                "ty": "string",
+                "optional": false
+              },
+              {
+                "name": "options",
+                "ty": "SoundEventOptions?",
+                "optional": true
+              }
+            ],
+            "ret": "SoundEvent",
+            "doc": ""
+          }
+        },
+        {
+          "Function": {
+            "name": "set",
+            "generics": "",
+            "params": [
+              {
+                "name": "name",
+                "ty": "string",
+                "optional": false
+              },
+              {
+                "name": "value",
+                "ty": "number | string | boolean",
+                "optional": false
+              },
+              {
+                "name": "object",
+                "ty": "Object?",
+                "optional": true
+              }
+            ],
+            "ret": "()",
+            "doc": "A parameter of the whole game (a string is a label; Wwise: a state), or of everything on an object, also of events that\nstart there later (a string is a label; Wwise: a switch)."
+          }
+        },
+        {
+          "Function": {
+            "name": "bus",
+            "generics": "",
+            "params": [
+              {
+                "name": "path",
+                "ty": "string",
+                "optional": false
+              }
+            ],
+            "ret": "SoundEventBus",
+            "doc": ""
+          }
+        },
+        {
+          "Function": {
+            "name": "listeners",
+            "generics": "",
+            "params": [
+              {
+                "name": "objects",
+                "ty": "{ Object }?",
+                "optional": true
+              }
+            ],
+            "ret": "()",
+            "doc": "Who hears, at most 8: one for each player of a split screen. Without a list, the camera."
+          }
+        },
+        {
+          "Function": {
+            "name": "volume",
+            "generics": "",
+            "params": [
+              {
+                "name": "volume",
+                "ty": "number?",
+                "optional": true
+              }
+            ],
+            "ret": "number",
+            "doc": "Reads or sets the volume of all it plays."
+          }
+        },
+        {
+          "Function": {
+            "name": "suspend",
+            "generics": "",
+            "params": [
+              {
+                "name": "on",
+                "ty": "boolean?",
+                "optional": true
+              }
+            ],
+            "ret": "()",
+            "doc": "Lets the sound device go, and time stands still; `false` goes on."
+          }
+        }
+      ],
+      "doc": "FMOD Studio or Wwise with your own libraries (see \"FMOD and Wwise\" in the guide). The first call starts the engine that\n`[middleware]` of game.toml names, and is an error when it cannot. Events: `on(\"middleware_ended\", fn(event))`,\n`on(\"middleware_marker\", fn(event, name, seconds))`, `on(\"middleware_beat\", fn(event, bar, beat, tempo))`."
+    },
+    {
       "name": "native",
       "members": [
         {
@@ -29350,6 +30405,549 @@
             "luau_type": "boolean",
             "doc": "Bodies run into the trunks.",
             "default": false,
+            "read_only": false,
+            "hidden": false,
+            "transient": false
+          }
+        ]
+      },
+      {
+        "name": "hair",
+        "doc": "Strands of hair or fur that grow on the mesh of the object.",
+        "required": false,
+        "lua_scope": "handle:hair",
+        "fields": [
+          {
+            "name": "count",
+            "kind": "int",
+            "luau_type": "number",
+            "doc": "Strands drawn near the camera. With curves from a file, 0 draws exactly those.",
+            "default": 20000,
+            "range": {
+              "min": 0.0,
+              "max": 400000.0,
+              "clamp": false
+            },
+            "read_only": false,
+            "hidden": false,
+            "transient": false
+          },
+          {
+            "name": "density",
+            "kind": "float",
+            "luau_type": "number",
+            "doc": "Strands per square metre of the mesh; 0 uses `count`.",
+            "default": 0.0,
+            "range": {
+              "min": 0.0,
+              "max": 20000000.0,
+              "clamp": false
+            },
+            "read_only": false,
+            "hidden": false,
+            "transient": false
+          },
+          {
+            "name": "guides",
+            "kind": "int",
+            "luau_type": "number",
+            "doc": "Strands that are simulated; the others follow them. 0 is fur: short hairs that only bend.",
+            "default": 160,
+            "range": {
+              "min": 0.0,
+              "max": 4096.0,
+              "clamp": false
+            },
+            "read_only": false,
+            "hidden": false,
+            "transient": false
+          },
+          {
+            "name": "segments",
+            "kind": "int",
+            "luau_type": "number",
+            "doc": "Straight pieces a strand is made of.",
+            "default": 16,
+            "range": {
+              "min": 1.0,
+              "max": 32.0,
+              "clamp": false
+            },
+            "read_only": false,
+            "hidden": false,
+            "transient": false
+          },
+          {
+            "name": "length",
+            "kind": "float",
+            "luau_type": "number",
+            "doc": "Length of the longest strands.",
+            "default": 0.3,
+            "range": {
+              "min": 0.0005,
+              "max": 20.0,
+              "clamp": false
+            },
+            "unit": "m",
+            "read_only": false,
+            "hidden": false,
+            "transient": false
+          },
+          {
+            "name": "length_variation",
+            "kind": "float",
+            "luau_type": "number",
+            "doc": "How much shorter some strands are: 0 all equal, 1 down to nothing.",
+            "default": 0.25,
+            "range": {
+              "min": 0.0,
+              "max": 1.0,
+              "clamp": false
+            },
+            "read_only": false,
+            "hidden": false,
+            "transient": false
+          },
+          {
+            "name": "direction",
+            "kind": "vec3",
+            "luau_type": "vector",
+            "doc": "The way the strands are combed, in the space of the object.",
+            "default": [
+              0.0,
+              -1.0,
+              0.0
+            ],
+            "read_only": false,
+            "hidden": false,
+            "transient": false
+          },
+          {
+            "name": "lay",
+            "kind": "float",
+            "luau_type": "number",
+            "doc": "How far they lie along that way: 0 stands straight up, 1 lies flat on the skin.",
+            "default": 0.0,
+            "range": {
+              "min": 0.0,
+              "max": 1.0,
+              "clamp": false
+            },
+            "read_only": false,
+            "hidden": false,
+            "transient": false
+          },
+          {
+            "name": "curl",
+            "kind": "float",
+            "luau_type": "number",
+            "doc": "Radius of the curls; 0 is straight hair.",
+            "default": 0.0,
+            "range": {
+              "min": 0.0,
+              "max": 1.0,
+              "clamp": false
+            },
+            "unit": "m",
+            "read_only": false,
+            "hidden": false,
+            "transient": false
+          },
+          {
+            "name": "curl_turns",
+            "kind": "float",
+            "luau_type": "number",
+            "doc": "Turns of a curl along the whole strand.",
+            "default": 4.0,
+            "range": {
+              "min": 0.0,
+              "max": 60.0,
+              "clamp": false
+            },
+            "read_only": false,
+            "hidden": false,
+            "transient": false
+          },
+          {
+            "name": "clump",
+            "kind": "float",
+            "luau_type": "number",
+            "doc": "How much strands gather into locks towards their tips.",
+            "default": 0.3,
+            "range": {
+              "min": 0.0,
+              "max": 1.0,
+              "clamp": false
+            },
+            "read_only": false,
+            "hidden": false,
+            "transient": false
+          },
+          {
+            "name": "noise",
+            "kind": "float",
+            "luau_type": "number",
+            "doc": "How unruly every strand is.",
+            "default": 0.15,
+            "range": {
+              "min": 0.0,
+              "max": 1.0,
+              "clamp": false
+            },
+            "read_only": false,
+            "hidden": false,
+            "transient": false
+          },
+          {
+            "name": "seed",
+            "kind": "int",
+            "luau_type": "number",
+            "doc": "Another number, another arrangement.",
+            "default": 1,
+            "read_only": false,
+            "hidden": false,
+            "transient": false
+          },
+          {
+            "name": "curves",
+            "kind": "string",
+            "luau_type": "string",
+            "doc": "Model whose lines are the strands (`hair.glb`, `hair.blend`); empty grows them by the settings above.",
+            "default": "",
+            "read_only": false,
+            "hidden": false,
+            "transient": false
+          },
+          {
+            "name": "density_map",
+            "kind": "string",
+            "luau_type": "string",
+            "doc": "Picture over the mesh that says where hair grows: white is everywhere, black is nowhere.",
+            "default": "",
+            "read_only": false,
+            "hidden": false,
+            "transient": false
+          },
+          {
+            "name": "length_map",
+            "kind": "string",
+            "luau_type": "string",
+            "doc": "Picture that scales the length: white is the full one.",
+            "default": "",
+            "read_only": false,
+            "hidden": false,
+            "transient": false
+          },
+          {
+            "name": "direction_map",
+            "kind": "string",
+            "luau_type": "string",
+            "doc": "Picture of the way the strands are combed: red and green along U and V, grey is no way at all.",
+            "default": "",
+            "read_only": false,
+            "hidden": false,
+            "transient": false
+          },
+          {
+            "name": "color_map",
+            "kind": "string",
+            "luau_type": "string",
+            "doc": "Picture that colors the strands from the skin below them.",
+            "default": "",
+            "read_only": false,
+            "hidden": false,
+            "transient": false
+          },
+          {
+            "name": "width",
+            "kind": "float",
+            "luau_type": "number",
+            "doc": "Width of a strand at its root.",
+            "default": 0.0004,
+            "range": {
+              "min": 0.00001,
+              "max": 0.1,
+              "clamp": false
+            },
+            "unit": "m",
+            "read_only": false,
+            "hidden": false,
+            "transient": false
+          },
+          {
+            "name": "tip_width",
+            "kind": "float",
+            "luau_type": "number",
+            "doc": "Width of the tip as a share of it.",
+            "default": 0.25,
+            "range": {
+              "min": 0.0,
+              "max": 1.0,
+              "clamp": false
+            },
+            "read_only": false,
+            "hidden": false,
+            "transient": false
+          },
+          {
+            "name": "color",
+            "kind": "color",
+            "luau_type": "Color",
+            "doc": "Color at the root.",
+            "default": [
+              0.18,
+              0.11,
+              0.07,
+              1.0
+            ],
+            "read_only": false,
+            "hidden": false,
+            "transient": false
+          },
+          {
+            "name": "tip_color",
+            "kind": "color",
+            "luau_type": "Color",
+            "doc": "Color at the tip.",
+            "default": [
+              0.36,
+              0.23,
+              0.14,
+              1.0
+            ],
+            "read_only": false,
+            "hidden": false,
+            "transient": false
+          },
+          {
+            "name": "color_variation",
+            "kind": "float",
+            "luau_type": "number",
+            "doc": "How much the strands differ in brightness.",
+            "default": 0.2,
+            "range": {
+              "min": 0.0,
+              "max": 1.0,
+              "clamp": false
+            },
+            "read_only": false,
+            "hidden": false,
+            "transient": false
+          },
+          {
+            "name": "specular",
+            "kind": "float",
+            "luau_type": "number",
+            "doc": "Strength of the white highlight.",
+            "default": 1.0,
+            "range": {
+              "min": 0.0,
+              "max": 4.0,
+              "clamp": false
+            },
+            "read_only": false,
+            "hidden": false,
+            "transient": false
+          },
+          {
+            "name": "roughness",
+            "kind": "float",
+            "luau_type": "number",
+            "doc": "How wide the highlights are: 0.1 is wet, 0.6 is dull.",
+            "default": 0.3,
+            "range": {
+              "min": 0.05,
+              "max": 1.0,
+              "clamp": false
+            },
+            "read_only": false,
+            "hidden": false,
+            "transient": false
+          },
+          {
+            "name": "shift",
+            "kind": "float",
+            "luau_type": "number",
+            "doc": "How far the highlights move along the strand, in degrees.",
+            "default": -3.0,
+            "range": {
+              "min": -15.0,
+              "max": 15.0,
+              "clamp": false
+            },
+            "read_only": false,
+            "hidden": false,
+            "transient": false
+          },
+          {
+            "name": "scatter",
+            "kind": "float",
+            "luau_type": "number",
+            "doc": "Light that goes through the strands and around in them.",
+            "default": 1.0,
+            "range": {
+              "min": 0.0,
+              "max": 2.0,
+              "clamp": false
+            },
+            "read_only": false,
+            "hidden": false,
+            "transient": false
+          },
+          {
+            "name": "scatter_color",
+            "kind": "color",
+            "luau_type": "Color",
+            "doc": "Color of that light.",
+            "default": [
+              1.0,
+              1.0,
+              1.0,
+              1.0
+            ],
+            "read_only": false,
+            "hidden": false,
+            "transient": false
+          },
+          {
+            "name": "self_shadow",
+            "kind": "float",
+            "luau_type": "number",
+            "doc": "How dark the hair gets inside from its own shadow.",
+            "default": 1.0,
+            "range": {
+              "min": 0.0,
+              "max": 4.0,
+              "clamp": false
+            },
+            "read_only": false,
+            "hidden": false,
+            "transient": false
+          },
+          {
+            "name": "cast_shadow",
+            "kind": "bool",
+            "luau_type": "boolean",
+            "doc": "Throws a shadow on everything else.",
+            "default": true,
+            "read_only": false,
+            "hidden": false,
+            "transient": false
+          },
+          {
+            "name": "stiffness",
+            "kind": "float",
+            "luau_type": "number",
+            "doc": "How well a strand keeps its form: 0 is wet silk, 1 is wire.",
+            "default": 0.25,
+            "range": {
+              "min": 0.0,
+              "max": 1.0,
+              "clamp": false
+            },
+            "read_only": false,
+            "hidden": false,
+            "transient": false
+          },
+          {
+            "name": "damping",
+            "kind": "float",
+            "luau_type": "number",
+            "doc": "Share of the speed lost in a second.",
+            "default": 0.9,
+            "range": {
+              "min": 0.0,
+              "max": 1.0,
+              "clamp": false
+            },
+            "read_only": false,
+            "hidden": false,
+            "transient": false
+          },
+          {
+            "name": "gravity_scale",
+            "kind": "float",
+            "luau_type": "number",
+            "doc": "Weight of the strands; 0 floats.",
+            "default": 1.0,
+            "range": {
+              "min": -4.0,
+              "max": 4.0,
+              "clamp": false
+            },
+            "read_only": false,
+            "hidden": false,
+            "transient": false
+          },
+          {
+            "name": "wind",
+            "kind": "float",
+            "luau_type": "number",
+            "doc": "How much of the wind of the scene they feel.",
+            "default": 1.0,
+            "range": {
+              "min": 0.0,
+              "max": 20.0,
+              "clamp": false
+            },
+            "read_only": false,
+            "hidden": false,
+            "transient": false
+          },
+          {
+            "name": "collide",
+            "kind": "bool",
+            "luau_type": "boolean",
+            "doc": "Keep the strands out of the body they grow on.",
+            "default": true,
+            "read_only": false,
+            "hidden": false,
+            "transient": false
+          },
+          {
+            "name": "thickness",
+            "kind": "float",
+            "luau_type": "number",
+            "doc": "Distance they keep from it.",
+            "default": 0.004,
+            "range": {
+              "min": 0.0,
+              "max": 1.0,
+              "clamp": false
+            },
+            "unit": "m",
+            "read_only": false,
+            "hidden": false,
+            "transient": false
+          },
+          {
+            "name": "lod_distance",
+            "kind": "float",
+            "luau_type": "number",
+            "doc": "Distance from the camera where the strands start to get fewer and wider.",
+            "default": 4.0,
+            "range": {
+              "min": 0.01,
+              "max": 1000.0,
+              "clamp": false
+            },
+            "unit": "m",
+            "read_only": false,
+            "hidden": false,
+            "transient": false
+          },
+          {
+            "name": "distance",
+            "kind": "float",
+            "luau_type": "number",
+            "doc": "Distance where they are gone.",
+            "default": 60.0,
+            "range": {
+              "min": 0.1,
+              "max": 10000.0,
+              "clamp": false
+            },
+            "unit": "m",
             "read_only": false,
             "hidden": false,
             "transient": false
