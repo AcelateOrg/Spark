@@ -26,7 +26,7 @@ spark-ui, spark-nav → spark-types → spark-reflect → spark-reflect-derive
 |---|---|
 | `spark-types` | Shared foundational types: handles (`ObjectId`, `MeshId`, `TextureId`, `ShaderId`, `ModelId`), `Color`, `MeshData`, `Material`, `Input`/`Actions`, `VFS` |
 | `spark-codecs` | BC7 compression and SHA-256 without external dependencies |
-| `spark-web` | Experimental browser host, not a desktop release target |
+| `spark-web` | the engine in a browser page: wasm32 and WebGPU |
 | `spark-nav` | Navigation grids, polygon navmeshes, A*/funnel pathfinding, carving, area painting, and local avoidance |
 | `spark-ui` | 2D canvas batching, HarfRust text shaping, fontdue glyph rasterization and immediate-mode UI layout/widgets |
 | `spark-clusters` | Builds the cluster hierarchies of virtual geometry and their coarse stand-ins (meshoptimizer) |
@@ -38,6 +38,7 @@ spark-ui, spark-nav → spark-types → spark-reflect → spark-reflect-derive
 | `spark-luau-debug` | the only access to the debugger hooks of the Luau VM: a small safe API over `mlua::ffi`, used by `spark-script/src/debugger.rs` |
 | `spark-rayquery` | one function: the unsafe promise wgpu wants for experimental ray queries, so `spark-render` can keep forbidding unsafe code |
 | `spark-native` | the only place that loads native libraries of a game: the C interface of `sdk/spark_native.h` behind a safe API, used by `spark-script/src/native.rs` |
+| `spark-middleware` | the bridge to FMOD Studio and Wwise: loads their libraries, which the user brings, while the game runs ([ADR 0017](adr/0017-sound-middleware.md)) |
 | `spark-render`, `spark-window`, `spark-audio`, `spark-physics` | device and platform backends |
 | `spark-video` | `.spv` container, pure-Rust decoder/encoder and the playback clock used by `spark-core` |
 | `spark-collab` | several editors on one project ([ADR 0018](adr/0018-collaborative-editing.md)): shared scene documents, files and the session, without GUI |
@@ -51,7 +52,7 @@ Source line counts are deliberately not recorded here because they become stale 
 
 Rules: `spark-core` knows no GPU, window or sound device; those plug in through `PhysicsBackend` and `AudioBackend` or read the world (renderer).
 The core and backend crates do not depend on Luau; spark-script is the scripting integration. Everything a game reads goes through `spark_core::vfs` (path jail, packed games).
-1.0 targets desktop GPUs only. A device that cannot grant the 3D pass its storage buffers is refused at init instead of falling back ([ADR 0011](adr/0011-desktop-only-render-target.md)). An experimental browser target exists for testing (`spark build --web`, `crates/spark-web`): wasm32 + WebGPU, async device creation, the game fetched over HTTP into the VFS; it is not a release channel and the desktop gate stays desktop-only ([ADR 0016](adr/0016-experimental-web-target.md)).
+Spark runs on desktop GPUs and in browsers with WebGPU; there is no WebGL 2 path. A device that cannot grant the 3D pass its storage buffers is refused at init instead of falling back ([ADR 0011](adr/0011-desktop-only-render-target.md)). A web build (`spark build --web`, `crates/spark-web`) is wasm32 + WebGPU with async device creation, the game fetched over HTTP into the VFS; what differs in a browser sits behind small interfaces ([ADR 0016](adr/0016-experimental-web-target.md)).
 
 ## Runtime guide
 

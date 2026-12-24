@@ -20,7 +20,7 @@ pub enum GpuProfile {
     Desktop,
     /// The minimum / limited profile: the conservative WebGL2 baseline, used only when the adapter cannot accept
     /// the desktop request (a GL / ANGLE adapter, or one whose reported limits are below that baseline). It is not a
-    /// web target: Spark 1.0 has no web export, and a device that cannot grant the three storage buffers of the
+    /// fallback for old browsers: a device that cannot grant the storage buffers of the
     /// 3D pass (`init::STORAGE_BUFFERS`) is refused by `init::check_storage` whatever profile it was opened with. GPU skinning is still enabled
     /// when the adapter happens to offer storage buffers and compute.
     Downlevel,

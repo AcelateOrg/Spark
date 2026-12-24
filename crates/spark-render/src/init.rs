@@ -1167,8 +1167,7 @@ pub(crate) const STORAGE_BUFFERS: u32 = 6;
 /// adapter's limits.
 pub(crate) const SAMPLED_TEXTURES: u32 = 26;
 
-/// Bytes one storage binding must reach: the cluster block is the widest of the three and dominates both the 16 KiB
-/// light list and one 256-byte instance record.
+/// Bytes one storage binding must reach: the cluster block is the widest of them.
 pub(crate) fn storage_requirement() -> u64 {
     LIGHTS_BUFFER_SIZE.max(crate::clusters::CLUSTER_BUFFER_SIZE).max(size_of::<ObjectUniform>() as u64)
 }
@@ -1191,11 +1190,10 @@ fn check_device(backend: wgpu::Backend, limits: &wgpu::Limits) -> Result<(), Str
     check_storage(limits)
 }
 
-/// The scene needs three storage bindings per stage and a binding size large enough for the cluster block.
-/// Its draw list is consumed by the vertex shader, so no fourth fragment-stage binding is required.
+/// The scene needs [`STORAGE_BUFFERS`] storage bindings per stage and a binding size large enough for the cluster block.
 ///
-/// Spark 1.0 targets desktop GPUs and has no web / WebGL2 target, so a device below this (the WebGL2 baseline grants
-/// 0 storage buffers) is refused with [`SPK_DEVICE_REFUSED`] and an actionable message instead of panicking in a
+/// There is no WebGL 2 path, on the desktop or in a browser: a device below this (that baseline grants 0 storage
+/// buffers) is refused with [`SPK_DEVICE_REFUSED`] and an actionable message instead of panicking in a
 /// constructor or failing pipeline validation on the first frame.
 pub(crate) fn check_storage(limits: &wgpu::Limits) -> Result<(), String> {
     let buffers = limits.max_storage_buffers_per_shader_stage;
@@ -1203,13 +1201,13 @@ pub(crate) fn check_storage(limits: &wgpu::Limits) -> Result<(), String> {
     let required = storage_requirement();
     if buffers < STORAGE_BUFFERS || binding < required {
         return Err(format!(
-            "{SPK_DEVICE_REFUSED}: this GPU cannot run Spark. Spark 1.0 targets desktop GPUs and has no WebGL2 or web \
-             fallback: the 3D pass binds six storage buffers (the scene instance records, the light list, the \
-             clustered light grid and the lamp and decal records and two of the game's own), which this device does not grant.\n  \
+            "{SPK_DEVICE_REFUSED}: this GPU cannot run Spark. The 3D pass binds six storage buffers (the instance \
+             records, the light list, the clustered light grid, the lamp and decal records and two of the game's own), \
+             which this device does not grant. There is no WebGL 2 fallback.\n  \
              granted:  {buffers} storage buffer(s) per shader stage, {binding} bytes per storage binding\n  \
              required: {STORAGE_BUFFERS} storage buffers per shader stage, at least {required} bytes per storage binding\n  \
-             fix: update the GPU driver, use a desktop GPU (Windows with DirectX 12 or Vulkan), or run `spark doctor` \
-             to see what this machine offers."
+             fix: update the GPU driver, use a GPU with DirectX 12, Vulkan or Metal (in a browser: one with WebGPU), or \
+             run `spark doctor` to see what this machine offers."
         ));
     }
     let textures = limits.max_sampled_textures_per_shader_stage;

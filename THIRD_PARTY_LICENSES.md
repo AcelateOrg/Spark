@@ -5,7 +5,7 @@ Spark’s own source code is licensed under MPL-2.0 (see [LICENSE](LICENSE)). Th
 
 Use the component index below, the [shared license texts](#license-texts) and the [component-specific notices](#component-specific-notices) together. The original component terms govern. For an SPDX choice (`A OR B`), the generator lists shared terms for an available permissive option; all parts of an `A AND B` expression are kept.
 
-## Components (536)
+## Components (537)
 
 - ab_glyph 0.2.33 — Apache-2.0 — https://github.com/alexheretic/ab-glyph — © Alex Butler
 - ab_glyph_rasterizer 0.1.10 — Apache-2.0 — https://github.com/alexheretic/ab-glyph — © Alex Butler
@@ -234,9 +234,10 @@ Use the component index below, the [shared license texts](#license-texts) and th
 - litrs 1.0.0 — MIT OR Apache-2.0 — https://github.com/LukasKalbertodt/litrs — © 2020 Project Developers
 - lock_api 0.4.14 — MIT OR Apache-2.0 — https://github.com/Amanieu/parking_lot — © 2016 The Rust Project Developers
 - log 0.4.34 — MIT OR Apache-2.0 — https://github.com/rust-lang/log — © 2014 The Rust Project Developers
-- luau0-src 0.22.0+luau740 — MIT — https://github.com/mlua-rs/luau-src-rs — © 2022-2025 Aleksandr Orlenko (luau-src crate); 2019-2024 Roblox Corporation; 1994–2019 Lua.org, PUC-Rio.
+- luau0-src 0.24.1+luau748 — MIT — https://github.com/mlua-rs/luau-src-rs — © 2022-2025 Aleksandr Orlenko (luau-src crate); 2019-2024 Roblox Corporation; 1994–2019 Lua.org, PUC-Rio.
 - mach2 0.4.3, 0.6.0 — BSD-2-Clause OR MIT OR Apache-2.0 — https://github.com/JohnTitor/mach2 — © 2019 Nick Fitzgerald, 2021 Yuki Okushi
 - matrixmultiply 0.3.11 — MIT/Apache-2.0 — https://github.com/bluss/matrixmultiply/ — © 2016 - 2023 Ulrik Sverdrup "bluss"
+- maybe-dangling 0.1.2 — Zlib OR MIT OR Apache-2.0 — https://github.com/danielhenrymantilla/maybe-dangling.rs — © 2023 Daniel Henry-Mantilla <daniel.henry.mantilla@gmail.com>
 - memchr 2.8.3 — Unlicense OR MIT — https://github.com/BurntSushi/memchr — © 2015 Andrew Gallant
 - memmap2 0.9.11 — MIT OR Apache-2.0 — https://github.com/RazrFalcon/memmap2-rs — © 2020 Yevhenii Reizner; 2015 Dan Burkert
 - memoffset 0.9.1 — MIT — https://github.com/Gilnaa/memoffset — © 2017 Gilad Naaman
@@ -244,8 +245,8 @@ Use the component index below, the [shared license texts](#license-texts) and th
 - miniz_oxide 0.8.9, 0.9.1 — MIT OR Zlib OR Apache-2.0 — https://github.com/Frommi/miniz_oxide/tree/master/miniz_oxide — © 2013-2014 RAD Game Tools and Valve Software; 2010-2014 Rich Geldreich and Tenacious Software LLC; 2017 Frommi; 2017-2024 oyvindln; 2020 Frommi
 - mint 0.5.9 — MIT — https://github.com/kvark/mint — © 2017 Dzmitry Malyshau
 - mio 1.2.4 — MIT — https://github.com/tokio-rs/mio — © 2014 Carl Lerche and other MIO contributors
-- mlua 0.12.2 — MIT — https://github.com/mlua-rs/mlua — © 2019-2021 A. Orlenko; 2017 rlua
-- mlua-sys 0.13.0 — MIT — https://github.com/mlua-rs/mlua — © 2019-2021 A. Orlenko; 2017 rlua
+- mlua 0.12.3 — MIT — https://github.com/mlua-rs/mlua — © 2019-2021 A. Orlenko; 2017 rlua
+- mlua-sys 0.14.0 — MIT — https://github.com/mlua-rs/mlua — © 2019-2021 A. Orlenko; 2017 rlua
 - moxcms 0.7.11 — BSD-3-Clause OR Apache-2.0 — https://github.com/awxkee/moxcms.git — © 2024 Radzivon Bartoshyk; Radzivon Bartoshyk. All rights reserved.
 - multiversion 0.8.1 — MIT OR Apache-2.0 — https://github.com/calebzulawski/multiversion — © 2019 Caleb Zulawski
 - multiversion-macros 0.8.1 — MIT OR Apache-2.0 — https://github.com/calebzulawski/multiversion — © 2019 Caleb Zulawski
@@ -1799,7 +1800,7 @@ is licensed under:
 at your option.
 ```
 
-**luau0-src 0.22.0+luau740, `LICENSE`**
+**luau0-src 0.24.1+luau748, `LICENSE`**
 
 ```text
 MIT License

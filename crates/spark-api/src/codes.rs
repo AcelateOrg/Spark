@@ -311,8 +311,8 @@ define_codes! {
 
     DeviceRefused => "SPK-1501", Render,
         "GPU cannot run Spark",
-        "The 3D pass needs 6 storage buffers per shader stage, a 1797152-byte storage binding and 25 sampled textures per stage. The current wgpu OpenGL backend exposes only 16 sampled textures.",
-        "Clear WGPU_BACKEND, update the GPU driver and run `spark doctor`. Use Vulkan on Linux, DirectX 12 or Vulkan on Windows. A host opening its own GPU device must request sufficient limits.";
+        "The 3D pass needs 6 storage buffers per shader stage, a 2709536-byte storage binding and 26 sampled textures per stage. The current wgpu OpenGL backend exposes only 16 sampled textures.",
+        "Clear WGPU_BACKEND, update the GPU driver and run `spark doctor`. Use Vulkan on Linux, DirectX 12 or Vulkan on Windows, Metal on macOS, a browser with WebGPU for a web build. A host opening its own GPU device must request sufficient limits.";
 
     InstanceBudget => "SPK-1502", Render,
         "Frame exceeds the instance binding",
