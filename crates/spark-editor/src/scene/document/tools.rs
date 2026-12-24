@@ -40,14 +40,14 @@ impl Step {
 }
 
 /// The commands of a step without the batches around them.
-fn leaves<'a>(cmd: &'a Command, out: &mut Vec<&'a Command>) {
+pub(super) fn leaves<'a>(cmd: &'a Command, out: &mut Vec<&'a Command>) {
     match cmd {
         Command::Batch(list) => list.iter().for_each(|c| leaves(c, out)),
         other => out.push(other),
     }
 }
 
-fn subject(cmd: &Command) -> Option<&NodeId> {
+pub(super) fn subject(cmd: &Command) -> Option<&NodeId> {
     match cmd {
         Command::Spawn { subtree, .. } => subtree.root.id.as_ref(),
         Command::Delete { node }
@@ -232,12 +232,35 @@ impl SceneDocument {
 
     /// The one gate every edit passes, whoever asks for it (a panel, a gizmo, the assistant).
     pub(super) fn check_locks(&self, cmd: &Command) -> Result<(), String> {
-        if self.locked.is_empty() {
+        if self.is_shared() {
+            // The file cannot hold it, so the others would never see it.
+            let mut list = Vec::new();
+            leaves(cmd, &mut list);
+            let stays = |cmd: &&Command| match cmd {
+                Command::Reparent { node, parent, .. } => spark_collab::can_hang(&self.world, node, parent.as_ref()),
+                _ => true,
+            };
+            if !list.iter().all(stays) {
+                return Err(t("collab.prefab_part").to_owned());
+            }
+        }
+        let shared = self.has_shared_locks();
+        if self.locked.is_empty() && !shared {
             return Ok(());
         }
         let mut list = Vec::new();
         leaves(cmd, &mut list);
         for cmd in list {
+            if shared {
+                let named = match cmd {
+                    Command::Spawn { .. } => Vec::new(),
+                    Command::Delete { node } => self.branch(std::slice::from_ref(node)),
+                    other => subject(other).cloned().into_iter().collect(),
+                };
+                if let Some(why) = named.iter().find_map(|id| self.shared_lock(id)) {
+                    return Err(why);
+                }
+            }
             let hit = match cmd {
                 Command::Spawn { .. } => None,
                 Command::Delete { node } => self.branch(std::slice::from_ref(node)).into_iter().find(|id| self.locked.contains(id)),

@@ -118,6 +118,9 @@ they report, then raise `spark = "..."` in `game.toml`. Moving from an early pre
 
 **Spark Editor**
 
+- Editing a project together: one person starts a session in **View > Collaborate**, the others join with its invite.
+  Everyone sees the edits, selections and cameras of the others at once, undo takes back only your own steps, files are sent
+  and merged, objects can be locked, and there is a chat. Edits made without a connection are kept and sent later.
 - A new welcome screen: a list of projects and one page for a new one, with an optional Git repository.
 - A Git panel (Ctrl+Alt+G): changed files, differences, commits, branches, pull and push, and conflicts in scenes solved
   field by field.
@@ -141,6 +144,7 @@ they report, then raise `spark = "..."` in `game.toml`. Moving from an early pre
 
 ### Fixed
 
+- Moving an object to the end of its siblings (a `Reparent` without an index) did nothing when the parent stayed the same.
 - Skies and textures with light above white (`.hdr`, `.exr`) lost their smaller copies: rough reflections and distant
   surfaces read empty ones.
 - Normal and height maps on meshes without tangents were mirrored.

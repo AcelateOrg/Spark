@@ -1,0 +1,18 @@
+[package]
+name = "spark-collab"
+description = "Several people editing one Spark project at the same time: shared scenes, files and presence over spark-net (ADR 0018)."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+homepage.workspace = true
+repository.workspace = true
+
+[dependencies]
+log.workspace = true
+serde_json.workspace = true
+spark-core.workspace = true
+spark-net.workspace = true
+spark-reflect.workspace = true
+spark-scene.workspace = true

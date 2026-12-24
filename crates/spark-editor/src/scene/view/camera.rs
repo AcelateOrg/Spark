@@ -118,7 +118,7 @@ impl Fly {
         self.roll = roll;
     }
 
-    fn same_pose(&self, other: &Fly) -> bool {
+    pub(super) fn same_pose(&self, other: &Fly) -> bool {
         self.pos == other.pos && self.yaw == other.yaw && self.pitch == other.pitch && self.roll == other.roll
     }
 }

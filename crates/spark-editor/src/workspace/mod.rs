@@ -8,6 +8,7 @@ mod actions;
 mod assets;
 mod assistant;
 mod chrome;
+mod collab;
 mod commands;
 mod console;
 mod debugger;
@@ -100,6 +101,8 @@ pub enum Action {
     Git(git::run::Task),
     /// Opens a file by its path in the repository.
     GitOpen(String),
+    /// Something about the session with other people.
+    Collab(crate::collab::Deed),
     OpenFile(PathBuf),
     /// A command of the shared registry.
     Cmd(crate::keys::Cmd),
@@ -278,6 +281,8 @@ pub enum Tab {
     Debug,
     /// Changes, commits, branches and conflicts of the project.
     Git,
+    /// Other people in this project.
+    Collab,
     /// Code and assets from the package index.
     Packages,
     /// The script debugger: call stack, values, watches and breakpoints.
@@ -312,6 +317,8 @@ pub enum Tab {
 }
 
 enum Dialog {
+    /// Whose version of a file or an edit stays.
+    Collab(crate::collab::Question),
     Launch(LaunchReview),
     ImportAssets(Box<intake::Batch>),
     Transfer(Box<transfer::Transfer>),
@@ -387,7 +394,8 @@ enum Dialog {
 /// Whether Escape or a click outside may close the dialog. The draft question must be answered: closed without a choice,
 /// the next edit would overwrite the only copy of the draft.
 fn dismissable(d: &Dialog) -> bool {
-    !matches!(d, Dialog::TerrainBrush(brush) if brush.pending())
+    !matches!(d, Dialog::Collab(_))
+        && !matches!(d, Dialog::TerrainBrush(brush) if brush.pending())
         && !matches!(d, Dialog::SceneDraft { .. })
         && !matches!(d, Dialog::ImportAssets(batch) if batch.running())
         && !matches!(d, Dialog::Transfer(job) if job.running())
@@ -411,6 +419,12 @@ pub struct Workspace {
     problems: Problems,
     profiler: ProfilerPanel,
     git: git::GitPanel,
+    collab: crate::collab::Collab,
+    /// The scene a followed person went to.
+    follow_to: Option<PathBuf>,
+    /// Screenshot steps that wait for the session.
+    collab_steps: std::collections::VecDeque<String>,
+    collab_since: Option<std::time::Instant>,
     packages: packages::PackagesPanel,
     debugger: debugger::ScriptDebugger,
     /// Continuing goes back to the Game tab that was visible before the pause.
@@ -571,6 +585,10 @@ impl Workspace {
             extensions,
             extensions_asked: false,
             git: git::GitPanel::default(),
+            collab: Default::default(),
+            follow_to: None,
+            collab_steps: Default::default(),
+            collab_since: None,
             packages: packages::PackagesPanel::default(),
             debugger: debugger::ScriptDebugger::new(&local.state.debugger),
             debug_return: false,
@@ -665,6 +683,11 @@ impl Workspace {
 
     /// Sets the window up for a screenshot (`SPARK_EDITOR_SHOT_STATE`).
     pub(crate) fn prepare_shot(&mut self, step: &str, settings: &mut Settings, toasts: &mut Toasts) {
+        // Steps after one about the session wait for it in their turn.
+        if step.starts_with("collab") || !self.collab_steps.is_empty() {
+            self.collab_steps.push_back(step.to_owned());
+            return;
+        }
         match step {
             "start" => self.show_tab(Tab::Start),
             "new_file" => {
@@ -966,7 +989,8 @@ impl Workspace {
 
     /// The screenshot mode waits for loading, profiling warmup or an assistant response.
     pub(crate) fn shot_waiting(&self, warm_up: bool) -> bool {
-        (tab_visible(&self.dock, &Tab::Viewport) && self.viewport.is_starting_play())
+        !self.collab_steps.is_empty()
+            || (tab_visible(&self.dock, &Tab::Viewport) && self.viewport.is_starting_play())
             || (warm_up
                 && tab_visible(&self.dock, &Tab::Viewport)
                 && self.viewport.play_active()
@@ -1063,6 +1087,7 @@ impl Workspace {
                 self.drafts.remove_scene(doc.path(), SceneDraftKind::Visual);
                 let path = doc.path().to_owned();
                 self.extensions.saved(&path, Some(doc));
+                self.tell_saved();
                 true
             }
             Err(e) => {

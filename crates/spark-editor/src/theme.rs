@@ -80,6 +80,7 @@ pub mod icon {
     pub const STEP_INTO: &str = p::ARROW_LINE_DOWN;
     pub const STEP_OUT: &str = p::ARROW_LINE_UP;
     pub const GIT: &str = p::GIT_BRANCH;
+    pub const PEOPLE: &str = p::USERS_THREE;
     pub const RELOAD: &str = p::ARROWS_CLOCKWISE;
     pub const RESTART: &str = p::ARROW_COUNTER_CLOCKWISE;
     pub const CHECK: &str = p::CHECK_CIRCLE;

@@ -74,6 +74,7 @@ fn sheet(dialog: &Dialog, project: &str, root: &Path, scene: &str) -> Sheet {
     let folder = |dir: &Path| tf("dialog.in_folder", &[("path", &format!("/{}", relative(dir)))]);
     let changes = |title: &str| Sheet::new(icon::WARN, title, 480.0).warning();
     match dialog {
+        Dialog::Collab(question) => question.sheet().context(project),
         Dialog::Launch(review) => Sheet::new(icon::RUN, review.title(), 480.).context(project),
         Dialog::TerrainBrush(brush) => Sheet::new(icon::TERRAIN, t("heightmap.title"), 696.0)
             .context(brush.source().map_or_else(|| t("terrain_slot.flat").to_owned(), relative)),
@@ -154,6 +155,12 @@ impl Workspace {
         let id = egui::Id::new(("workspace-dialog", std::mem::discriminant(&*dialog)));
         let modal = sheet(dialog, &self.project.title, &self.project.root, &scene_name).show(ctx, id, |ui| {
             match dialog {
+                Dialog::Collab(question) => {
+                    if let Some(answer) = question.ui(ui) {
+                        actions.push(Action::Collab(crate::collab::Deed::Answer(answer)));
+                        close = true;
+                    }
+                }
                 Dialog::Launch(review) => close = review.ui(ui, &self.project.root, actions),
                 Dialog::TerrainBrush(brush) => {
                     let saved = brush.saved();

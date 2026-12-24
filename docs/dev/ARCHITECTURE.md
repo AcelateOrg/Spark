@@ -12,6 +12,7 @@ import the runner under the name `engine`. The experimental web host wires up it
 
 ```
 spark-cli, spark-editor ──→ spark ─────────┐
+spark-editor ──→ spark-collab ──→ spark-net, spark-scene
 spark-web ────────────────────────────────┴─→ spark-render, spark-window, spark-audio, spark-physics
                                           └─→ spark-script → spark-scene, spark-net, spark-native, spark-discord (optional)
 
@@ -39,6 +40,7 @@ spark-ui, spark-nav → spark-types → spark-reflect → spark-reflect-derive
 | `spark-native` | the only place that loads native libraries of a game: the C interface of `sdk/spark_native.h` behind a safe API, used by `spark-script/src/native.rs` |
 | `spark-render`, `spark-window`, `spark-audio`, `spark-physics` | device and platform backends |
 | `spark-video` | `.spv` container, pure-Rust decoder/encoder and the playback clock used by `spark-core` |
+| `spark-collab` | several editors on one project ([ADR 0018](adr/0018-collaborative-editing.md)): shared scene documents, files and the session, without GUI |
 | `spark-editor` | egui scene/code/project editor and live link |
 | `spark-cli` | user-facing `spark` commands and MCP server |
 | `spark-scene`, `spark-project`, `spark-api`, `spark-devtools`, `spark-net` | file formats, projects/packages, API metadata, live protocol and networking |

@@ -64,6 +64,9 @@ pub struct Settings {
     /// The assistant's OpenAI-compatible endpoint (URL, model, name of the key variable; never the key). `None` = the
     /// default (TokenRouter, or `SPARK_AI_BASE_URL` / `SPARK_AI_MODEL`).
     pub ai_endpoint: Option<crate::ai::openai::Endpoint>,
+    /// The name the others see when people edit a project together, and the port a session is hosted on.
+    pub collab_name: String,
+    pub collab_port: u16,
     /// Retain new fields when opening a newer editor's local configuration.
     #[serde(flatten)]
     pub unrecognized: toml::Table,
@@ -86,6 +89,8 @@ impl Default for Settings {
             recent: Vec::new(),
             layout_profiles: toml::Table::new(),
             ai_endpoint: None,
+            collab_name: String::new(),
+            collab_port: 7788,
             unrecognized: toml::Table::new(),
         }
     }

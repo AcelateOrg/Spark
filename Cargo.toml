@@ -39,6 +39,7 @@ spark-reflect = { path = "crates/spark-reflect" }
 spark-reflect-derive = { path = "crates/spark-reflect-derive" }
 spark-scene = { path = "crates/spark-scene" }
 spark-net = { path = "crates/spark-net" }
+spark-collab = { path = "crates/spark-collab" }
 spark-native = { path = "crates/spark-native" }
 spark-middleware = { path = "crates/spark-middleware" }
 spark-rayquery = { path = "crates/spark-rayquery" }

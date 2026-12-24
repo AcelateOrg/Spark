@@ -24,6 +24,7 @@
 mod ai;
 mod app;
 mod brand;
+mod collab;
 mod dnd;
 mod drafts;
 mod extensions;
