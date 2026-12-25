@@ -1,7 +1,7 @@
 
 fn spark_virtual_color_of(value: u32) -> vec3<f32> {
     let h = value * 2654435761u;
-    return vec3<f32>(f32(h >> 24u & 255u), f32(h >> 16u & 255u), f32(h >> 8u & 255u)) / 255.0 * 0.85 + 0.1;
+    return vec3<f32>(f32((h >> 24u) & 255u), f32((h >> 16u) & 255u), f32((h >> 8u) & 255u)) / 255.0 * 0.85 + 0.1;
 }
 
 fn spark_virtual_input(cluster: vec4<u32>, index: u32) -> VertexInput {
@@ -14,7 +14,7 @@ fn spark_virtual_input(cluster: vec4<u32>, index: u32) -> VertexInput {
     v.uv = bitcast<vec2<f32>>(second.xy);
     v.tangent = vec4<f32>(0.0);
     if (second.z != 0u) {
-        let t = vec2<f32>(f32((second.z & 0xffffu) - 1u) / 65534.0, f32(second.z >> 16u & 0x7fffu) / 32767.0) * 2.0 - 1.0;
+        let t = vec2<f32>(f32((second.z & 0xffffu) - 1u) / 65534.0, f32((second.z >> 16u) & 0x7fffu) / 32767.0) * 2.0 - 1.0;
         v.tangent = vec4<f32>(spark_unfold(t), select(1.0, -1.0, (second.z >> 31u) != 0u));
     }
     v.color = spark_virtual_color(second);
@@ -29,7 +29,7 @@ fn spark_virtual_body(cluster: vec4<u32>, index: u32) -> Fragment {
         f.vertex_color = vec4<f32>(spark_virtual_color_of(cluster.y), f.vertex_color.a);
     } else if (view == 13u) {
         // Red is full detail; every level halves the triangles.
-        let level = f32(spark_pages[cluster.y + 3u].x >> 16u & 0xffu);
+        let level = f32((spark_pages[cluster.y + 3u].x >> 16u) & 0xffu);
         let hue = min(level / 10.0, 1.0) * 4.0;
         let c = clamp(vec3<f32>(abs(hue - 3.0) - 1.0, 2.0 - abs(hue - 2.0), 2.0 - abs(hue - 4.0)), vec3<f32>(0.0), vec3<f32>(1.0));
         f.vertex_color = vec4<f32>(select(c, vec3<f32>(1.0, hue, 0.0), hue < 1.0), f.vertex_color.a);

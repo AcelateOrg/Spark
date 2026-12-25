@@ -18,6 +18,8 @@ use crate::instancing::{give, take};
 const FRESH: u64 = 12;
 /// Pages under way at once, and pages put on the GPU in one frame.
 const MOST_LOADS: usize = 64;
+/// The same where the frame thread has to unpack them itself (the browser).
+const MOST_LOADS_ALONE: usize = 6;
 /// A page only gives way to one that is wanted this much more, or two of them would push each other out for ever.
 const HYSTERESIS: f32 = 1.2;
 /// Room is given out in steps of this many records, so that what one page leaves suits the next.
@@ -429,8 +431,9 @@ impl Pool {
 
     fn start(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, requests: &[(f32, usize, usize)], frame: u64, still: bool) -> usize {
         let mut started = 0;
+        let most = if spark_core::tasks::threads() == 1 { MOST_LOADS_ALONE } else { MOST_LOADS };
         for &(rank, index, page) in requests {
-            if !still && (self.loading >= MOST_LOADS || started >= MOST_LOADS) {
+            if !still && (self.loading >= most || started >= most) {
                 break;
             }
             let Some(mesh) = self.meshes.get(&index) else { continue };
