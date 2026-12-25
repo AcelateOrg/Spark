@@ -134,6 +134,8 @@ they report, then raise `spark = "..."` in `game.toml`. Moving from an early pre
 - Curves, gradients, lists and files are edited in the inspector, and every component field has a caption in both
   languages.
 - Extensions written in Luau (`*.editor.luau`): commands, panels, inspector sections and handles in the scene.
+- FBX models have previews and can be imported from the Project panel. Render layers are picked by number.
+- If the editor itself crashes, it keeps the unsaved work, writes a report and says what happened.
 
 ### Changed
 
@@ -143,6 +145,7 @@ they report, then raise `spark = "..."` in `game.toml`. Moving from an early pre
 - Network traffic is encrypted. Versions 1.0.1 and 1.0.2 cannot play together.
 - `ReverbZone.preset` can be nil in strict Luau: a zone can now describe its own room.
 - The graphics card has to bind 26 textures at once in a shader. Cards that cannot are refused with a message.
+- Spark Editor: saved views open with Shift+B, because B shapes solids.
 - The hash of a package is made from the committed files. A hash made by 1.0.1 on a system that changes line ends can
   differ: publish the entry again.
 
@@ -161,6 +164,10 @@ they report, then raise `spark = "..."` in `game.toml`. Moving from an early pre
 - A joint or water no longer lowers the precision of physics in the whole world.
 - Looped tweens keep the rest of a frame.
 - Objects that a scene file makes destructible now break.
+- Spark Editor: selecting thousands of objects no longer slows it down, a scene deleted by another program stays open as
+  unsaved, changes made outside are noticed in projects with very long paths, and units and file sizes follow the chosen
+  language.
+- Hair from a `.blend` file is kept when other meshes in it have shape keys.
 
 ## 1.0.1 - 2026-12-22
 
