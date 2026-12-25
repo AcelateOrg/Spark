@@ -26,8 +26,11 @@ your game and its assets inside. Players don't need Spark or Rust installed.
   [2D collisions and joints](docs/api/physics-2d.md) run independently of 3D physics.
 - **Stream a 3D world.** Load [nearby cells](docs/api/world-streaming.md)
   as the camera moves. Import [animated glTF models](docs/api/animation.md)
-  with PBR materials. The wgpu renderer supports dynamic shadows and
+  with PBR materials. The wgpu renderer supports dynamic shadows, ray tracing
+  on cards with ray queries, meshes of millions of triangles and
   custom [WGSL shaders](docs/SPARK_SHADERS.md).
+- **Play together.** [Network games](docs/api/networking.md) replicate objects over
+  encrypted connections, and friends can join a host behind a home router.
 - **Change the game while it runs.** Save a shader or a Luau module that
   returns a table to [reload it in place](docs/api/game-structure.md).
   Saving `main.luau` restarts the game.
@@ -35,7 +38,7 @@ your game and its assets inside. Players don't need Spark or Rust installed.
   an API reference. Try `spark api search camera` offline, inspect a scene
   as JSON or [connect a coding agent](docs/MCP.md) to the same tools.
 
-**Spark 1.0.1 is a preview.** The desktop target is Windows 10/11 x64
+**Spark 1.0.2 is a preview.** See [what is new](CHANGELOG.md). The desktop target is Windows 10/11 x64
 (Vulkan and Direct3D 12). Linux x64 (Vulkan) and macOS on Apple Silicon (Metal) are
 built from the same sources and are for development until graphics, sound and
 input are verified on hardware. Games also run in [browsers with WebGPU](docs/api/save-misc.md#web).
@@ -77,6 +80,8 @@ To see the new `speed` in the saved project, run `spark map spin --json`.
 
 The build puts the player and archive in `spin/dist/`. Build on Windows for
 `spin.exe` and `spin.zip`, or on Linux for `spin` and `spin.tar.gz`.
+`spark build spin --for linux` makes a build for another system, and
+`spark build --web spin` makes a folder for a site.
 
 `spark new mygame` creates a scene with a cube on a ground plane. For 2D use `spark new mygame --template 2d` instead.
 Run `spark new --list-templates` to see all starters.
@@ -87,6 +92,7 @@ Download [Spark Editor](https://github.com/AcelateOrg/Spark/releases) for your s
 
 - **Windows x64** — run `Spark-Editor-x64.msi` as administrator. Launch **Spark Editor** from Start. Remove it under Installed apps.
 - **Ubuntu 22.04+ x64 (experimental)** — run `sudo apt install ./spark-editor_amd64.deb`. Launch it from Applications. Remove with `sudo apt remove spark-editor`.
+- **macOS on Apple Silicon (experimental)** — open `Spark-Editor-arm64.dmg` and drag **Spark Editor** to Applications. The app is not notarized: allow the first start under System Settings, Privacy & Security.
 
 Open a new terminal and run `spark --version`. Remove obsolete portable installations from PATH if necessary. Preview packages are unsigned.
 

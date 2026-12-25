@@ -71,8 +71,8 @@ Target: the look of a modern Unreal/Blender Eevee scene out of the box, at 60 fp
 | ID | Work |
 |---|---|
 | X-LINUX | Development CLI tested. Run the full native desktop gate on Linux x64 and verify installation, graphics, audio and input before shipping |
-| X-MAC | Postponed. Before a future release, run the full desktop gate on Apple Silicon and verify installation, Metal, audio and input |
-| X-WEB | Experimental WebGPU export: wasm32 runtime, browser VFS, `spark build --web` ([ADR 0016](adr/0016-experimental-web-target.md)). Left: browser CI gate, threads, `net.*`/`storage.*`, device recovery, mobile browsers |
+| X-MAC | Built and packaged by the workflow. Before calling it supported, run the full desktop gate on Apple Silicon and verify installation, Metal, audio and input |
+| X-WEB | Experimental WebGPU export: wasm32 runtime, browser VFS, `spark build --web` ([ADR 0016](adr/0016-experimental-web-target.md)). Browsers join network games but cannot host them. Left: browser CI gate, threads, device recovery, mobile browsers |
 | X-MOBILE | Future work, not shipped: Android, then iOS. Touch input, ASTC textures, lifecycle and mobile packaging |
 
 ## 5. Ecosystem

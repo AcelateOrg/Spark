@@ -6,7 +6,7 @@ To move a game to a newer version, back it up, run `spark docs .` and `spark che
 they report, then raise `spark = "..."` in `game.toml`. Moving from an early preview? See the
 [migration notes](docs/migration/LUAU_PREVIEW_MIGRATION.md).
 
-## 1.0.2 - unreleased
+## 1.0.2 - 2026-12-26
 
 ### Added
 
