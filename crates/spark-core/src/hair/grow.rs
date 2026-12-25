@@ -490,7 +490,10 @@ fn scattered(field: &Field) -> Result<Vec<Seedling>, String> {
             total
         })
         .collect();
-    if sums.is_empty() || total <= 0.0 || !total.is_finite() {
+    if !sums.is_empty() && !(total > 0.0 && total.is_finite()) {
+        return Err("the mesh has no surface to grow on at this scale".into());
+    }
+    if sums.is_empty() {
         return Err("the object has no mesh to grow on: give it one, or strands of your own".into());
     }
     let count = if spec.density > 0.0 { (f64::from(spec.density) * total) as u32 } else { spec.count };
