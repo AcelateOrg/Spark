@@ -18,6 +18,8 @@ use crate::consts::*;
 use crate::renderer::*;
 use crate::resources::*;
 
+mod coats;
+mod fine;
 mod scene;
 mod smooth;
 mod store;

@@ -22,24 +22,26 @@ const NEW_TRIANGLES: u64 = 1_500_000;
 const BENT_TRIANGLES: u64 = 300_000;
 /// Frames an unused mesh is kept.
 const KEPT: u64 = 180;
-const VERTEX_BYTES: u64 = size_of::<spark_core::Vertex>() as u64;
+pub(super) const VERTEX_BYTES: u64 = size_of::<spark_core::Vertex>() as u64;
 
-const SEEN: u8 = 1;
+pub(super) const SEEN: u8 = 1;
 const SHADES_SUN: u8 = 2;
 const SHADES_LAMPS: u8 = 4;
+pub(super) const SEEN_HAIR: u8 = 8;
 
 const UNLIT: u32 = 1;
 const RAW_ORM: u32 = 2;
+pub(super) const STRANDS: u32 = 4;
 
 /// Matches `struct Thing` in shaders/raytrace.wgsl.
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]
-struct Thing {
-    color: [f32; 4],
-    glow: [f32; 4],
-    uv: [f32; 4],
-    surface: [f32; 4],
-    info: [u32; 4],
+pub(super) struct Thing {
+    pub(super) color: [f32; 4],
+    pub(super) glow: [f32; 4],
+    pub(super) uv: [f32; 4],
+    pub(super) surface: [f32; 4],
+    pub(super) info: [u32; 4],
 }
 
 /// A shape to build again, how urgent it is, and what it will hold (`Shape::holds`).
@@ -54,17 +56,17 @@ struct ShapeKey {
     masked: bool,
 }
 
-struct Shape {
+pub(super) struct Shape {
     blas: wgpu::Blas,
-    size: wgpu::BlasTriangleGeometrySizeDescriptor,
-    at: u64,
+    pub(super) size: wgpu::BlasTriangleGeometrySizeDescriptor,
+    pub(super) at: u64,
     bytes: u64,
-    index_at: u64,
+    pub(super) index_at: u64,
     triangles: u64,
     /// The mesh and its version, and for a skinned model the pose.
-    holds: (u64, u64, Option<u64>),
-    used: u64,
-    built: u64,
+    pub(super) holds: (u64, u64, Option<u64>),
+    pub(super) used: u64,
+    pub(super) built: u64,
 }
 
 /// One object (or one copy) of this frame.
@@ -81,6 +83,11 @@ struct Placed {
 pub(super) struct Scene {
     pub(super) store: Store,
     shapes: HashMap<ShapeKey, Shape>,
+    /// Hair and fur by its object.
+    pub(super) coats: HashMap<ObjectId, Shape>,
+    pub(super) coat_pass: Option<super::coats::Coats>,
+    /// Virtual geometry at a detail of its own.
+    fine: super::fine::Fine,
     pub(super) tlas: wgpu::Tlas,
     room: u32,
     filled: usize,
@@ -114,6 +121,22 @@ fn tlas(device: &wgpu::Device, room: u32) -> wgpu::Tlas {
     })
 }
 
+/// The largest scale of a placed object.
+fn grow_of(m: &[f32; 12]) -> f32 {
+    (0..3).map(|i| Vec3::new(m[i], m[i + 4], m[i + 8]).length()).fold(0.0, f32::max)
+}
+
+fn triangles_of(vertices: u32, indices: u32, masked: bool) -> wgpu::BlasTriangleGeometrySizeDescriptor {
+    let opaque = wgpu::AccelerationStructureGeometryFlags::OPAQUE;
+    wgpu::BlasTriangleGeometrySizeDescriptor {
+        vertex_format: wgpu::VertexFormat::Float32x3,
+        vertex_count: vertices,
+        index_format: Some(wgpu::IndexFormat::Uint32),
+        index_count: Some(indices),
+        flags: if masked { wgpu::AccelerationStructureGeometryFlags::empty() } else { opaque },
+    }
+}
+
 /// The first three rows, as the graphics card wants them.
 fn rows(m: &Mat4) -> [f32; 12] {
     let r = m.transpose().to_cols_array();
@@ -126,6 +149,9 @@ impl Scene {
         Self {
             store: Store::new(device, MOST_GEOMETRY),
             shapes: HashMap::new(),
+            coats: HashMap::new(),
+            coat_pass: None,
+            fine: Default::default(),
             tlas: tlas(device, room),
             room,
             filled: 0,
@@ -142,7 +168,8 @@ impl Scene {
 
     /// Meshes held, their triangles, bytes of geometry.
     pub(super) fn weight(&self) -> (usize, u64, u64) {
-        (self.shapes.len(), self.shapes.values().map(|s| s.triangles).sum(), self.store.bytes())
+        let all = || self.shapes.values().chain(self.coats.values());
+        (all().count(), all().map(|s| s.triangles).sum(), self.store.bytes())
     }
 
     pub(super) fn pictures(&self) -> &[wgpu::TextureView] {
@@ -152,6 +179,9 @@ impl Scene {
     fn drop_shape(&mut self, key: &ShapeKey) {
         if let Some(shape) = self.shapes.remove(key) {
             self.store.give(shape.at, shape.bytes);
+            if key.owner.is_none() {
+                self.fine.lost(key.mesh);
+            }
         }
     }
 
@@ -160,7 +190,66 @@ impl Scene {
         for key in &old {
             self.drop_shape(key);
         }
+        let old: Vec<ObjectId> = self.coats.iter().filter(|(_, s)| s.used + KEPT < frame).map(|(id, _)| *id).collect();
+        for id in old {
+            self.drop_coat(id);
+        }
     }
+
+    pub(super) fn drop_coat(&mut self, id: ObjectId) {
+        if let Some(shape) = self.coats.remove(&id) {
+            self.store.give(shape.at, shape.bytes);
+        }
+    }
+
+    /// Room for a shape and its empty structure. `None` = no room.
+    pub(super) fn make_shape(
+        &mut self,
+        device: &wgpu::Device,
+        encoder: &mut wgpu::CommandEncoder,
+        size: wgpu::BlasTriangleGeometrySizeDescriptor,
+        bends: bool,
+        frame: u64,
+    ) -> Option<Shape> {
+        let vertex_bytes = u64::from(size.vertex_count) * VERTEX_BYTES;
+        let indices = size.index_count.unwrap_or(0);
+        let bytes = vertex_bytes + u64::from(indices) * 4;
+        let before = self.store.bytes();
+        let at = self.store.take(device, encoder, bytes)?;
+        if before != self.store.bytes() {
+            self.generation += 1;
+        }
+        let blas = device.create_blas(
+            &wgpu::CreateBlasDescriptor {
+                label: Some("spark ray mesh"),
+                flags: if bends {
+                    wgpu::AccelerationStructureFlags::PREFER_FAST_BUILD
+                } else {
+                    wgpu::AccelerationStructureFlags::PREFER_FAST_TRACE
+                },
+                update_mode: wgpu::AccelerationStructureUpdateMode::Build,
+            },
+            wgpu::BlasGeometrySizeDescriptors::Triangles { descriptors: vec![size.clone()] },
+        );
+        Some(Shape {
+            blas,
+            size,
+            at,
+            bytes,
+            index_at: at + vertex_bytes,
+            triangles: u64::from(indices / 3),
+            holds: (0, u64::MAX, None),
+            used: frame,
+            built: 0,
+        })
+    }
+}
+
+/// What sees an object of these layers and what it keeps the light from.
+pub(super) fn mask_of(world: &World, camera: &spark_core::Camera, layers: u32, casts: bool) -> u8 {
+    let sun = casts && world.scene.sun.layers & layers != 0;
+    let seen = if layers & camera.layers != 0 { SEEN } else { 0 };
+    seen | if sun { SHADES_SUN } else { 0 } | if casts { SHADES_LAMPS } else { 0 }
 }
 
 impl Renderer {
@@ -168,8 +257,7 @@ impl Renderer {
     fn placed_things(&self, world: &World, reach: f32, camera: &spark_core::Camera) -> (Vec<Placed>, bool) {
         let (scene, assets) = (&world.scene, &world.assets);
         let mut placed = Vec::new();
-        // Rays do not meet hair: its shadow comes from the shadow maps.
-        let mut complete = !world.hairs.iter().any(|(_, h)| h.spec.cast_shadow && !h.is_empty());
+        let mut complete = true;
         for (id, obj) in scene.iter() {
             let i = id.index() as usize;
             let Some(base) = obj.mesh else { continue };
@@ -178,10 +266,7 @@ impl Renderer {
                 continue;
             }
             let model = crate::scene::face_camera(self.world_matrices[i], m.billboard, camera);
-            let sun = m.cast_shadow && scene.sun.layers & m.layers != 0;
-            let mask = if m.layers & camera.layers != 0 { SEEN } else { 0 }
-                | if sun { SHADES_SUN } else { 0 }
-                | if m.cast_shadow { SHADES_LAMPS } else { 0 };
+            let mask = mask_of(world, camera, m.layers, m.cast_shadow);
             if mask == 0 {
                 continue;
             }
@@ -248,7 +333,7 @@ impl Renderer {
             let bent = world.animator.gpu_job(id).is_some_and(|job| job.mesh.0 as usize == mesh)
                 && self.skinning.as_ref().is_some_and(|s| s.draw(id).is_some());
             // A model that disappears into itself has no inside for the structure to invert.
-            if model.determinant().abs() < 1e-18 {
+            if model.determinant().abs() < 1e-30 {
                 continue;
             }
             placed.push(Placed { key: key(mesh, bent.then_some(id)), model: rows(&model), mask, distance, source: id, tint: 0xff_ffff });
@@ -275,6 +360,9 @@ impl Renderer {
         let (mut placed, mut complete) = self.placed_things(world, reach, camera);
         placed.sort_by(|a, b| a.distance.total_cmp(&b.distance));
         scene.drop_unused(frame);
+        scene.fine.receive();
+        scene.fine.forget_unused(frame, KEPT);
+        let texel = 2.0 * (camera.fov.clamp(1.0, 179.0).to_radians() * 0.5).tan() / self.height.max(1) as f32;
 
         // What each shape should hold, nearest first.
         let mut wanted: Vec<(ShapeKey, f32)> = Vec::new();
@@ -282,6 +370,14 @@ impl Renderer {
         for p in &placed {
             if known.insert(p.key) {
                 wanted.push((p.key, p.distance));
+                let clusters = world.assets.mesh_clusters(spark_core::MeshId(p.key.mesh as u32));
+                if let Some(clusters) = clusters.filter(|_| p.key.owner.is_none()) {
+                    // The nearest copy decides for all of them.
+                    let distance = if camera.ortho.is_some() { 1.0 } else { p.distance };
+                    let texel = camera.ortho.map_or(texel, |span| span / self.height.max(1) as f32);
+                    let allowed = super::fine::allowed(distance, texel, grow_of(&p.model));
+                    scene.fine.want(p.key.mesh, self.mesh_uids[p.key.mesh], clusters, allowed, frame, all_now);
+                }
             }
         }
         let mut stale: Vec<Stale> = Vec::new();
@@ -292,7 +388,7 @@ impl Renderer {
             match scene.shapes.get_mut(&key) {
                 Some(shape) => {
                     shape.used = frame;
-                    if shape.holds != holds {
+                    if shape.holds != holds || (key.owner.is_none() && scene.fine.is_ready(key.mesh)) {
                         // The longer it waits the sooner it is its turn; near ones wait less.
                         let waited = frame.saturating_sub(shape.built) as f32;
                         stale.push((key, -waited / (1.0 + distance), holds));
@@ -307,7 +403,7 @@ impl Renderer {
         for (key, _, holds) in stale {
             let Some(mesh) = self.meshes[key.mesh].as_ref() else { continue };
             let triangles = u64::from(mesh.index_count / 3);
-            let known = scene.shapes.contains_key(&key);
+            let known = scene.shapes.contains_key(&key) && (key.owner.is_some() || !scene.fine.is_ready(key.mesh));
             let left = if known { &mut bent_left } else { &mut fresh_left };
             if !all_now {
                 if *left == 0 {
@@ -325,7 +421,9 @@ impl Renderer {
             }
         }
 
-        self.trace_things(scene, world, &placed, &mut complete);
+        let (coats, coats_to_build, all_coats) = self.trace_coats(scene, encoder, world, camera, all_now);
+        complete &= all_coats;
+        self.trace_things(scene, world, &placed, &coats, &mut complete);
         scene.incomplete = !complete;
         self.queue.write_buffer(
             &scene.lamps,
@@ -346,6 +444,7 @@ impl Renderer {
         let entries: Vec<wgpu::BlasBuildEntry> = build
             .iter()
             .filter_map(|key| scene.shapes.get(key))
+            .chain(coats_to_build.iter().filter_map(|id| scene.coats.get(id)))
             .map(|shape| wgpu::BlasBuildEntry {
                 blas: &shape.blas,
                 geometry: wgpu::BlasGeometries::TriangleGeometries(vec![wgpu::BlasTriangleGeometry {
@@ -373,6 +472,10 @@ impl Renderer {
         frame: u64,
     ) -> bool {
         let Some(mesh) = self.meshes[key.mesh].as_ref() else { return false };
+        let cut = if key.owner.is_none() { scene.fine.take(key.mesh) } else { None };
+        if let Some(cut) = cut.filter(|c| !c.indices.is_empty()) {
+            return self.trace_cut(scene, encoder, key, &cut, holds, frame);
+        }
         let vertex_bytes = mesh.vertex_count as u64 * VERTEX_BYTES;
         let index_bytes = u64::from(mesh.index_count) * 4;
         let same_mesh = scene.shapes.get(&key).is_some_and(|s| {
@@ -380,48 +483,8 @@ impl Renderer {
         });
         if !same_mesh {
             scene.drop_shape(&key);
-            let before = scene.store.bytes();
-            let Some(at) = scene.store.take(&self.device, encoder, vertex_bytes + index_bytes) else { return false };
-            if before != scene.store.bytes() {
-                scene.generation += 1;
-            }
-            let bends = key.owner.is_some();
-            let size = wgpu::BlasTriangleGeometrySizeDescriptor {
-                vertex_format: wgpu::VertexFormat::Float32x3,
-                vertex_count: mesh.vertex_count as u32,
-                index_format: Some(wgpu::IndexFormat::Uint32),
-                index_count: Some(mesh.index_count),
-                flags: if key.masked {
-                    wgpu::AccelerationStructureGeometryFlags::empty()
-                } else {
-                    wgpu::AccelerationStructureGeometryFlags::OPAQUE
-                },
-            };
-            let blas = self.device.create_blas(
-                &wgpu::CreateBlasDescriptor {
-                    label: Some("spark ray mesh"),
-                    flags: if bends {
-                        wgpu::AccelerationStructureFlags::PREFER_FAST_BUILD
-                    } else {
-                        wgpu::AccelerationStructureFlags::PREFER_FAST_TRACE
-                    },
-                    update_mode: wgpu::AccelerationStructureUpdateMode::Build,
-                },
-                wgpu::BlasGeometrySizeDescriptors::Triangles { descriptors: vec![size.clone()] },
-            );
-            let index_at = at + vertex_bytes;
-            let triangles = u64::from(mesh.index_count / 3);
-            let shape = Shape {
-                blas,
-                size,
-                at,
-                bytes: vertex_bytes + index_bytes,
-                index_at,
-                triangles,
-                holds: (0, u64::MAX, None),
-                used: frame,
-                built: 0,
-            };
+            let size = triangles_of(mesh.vertex_count as u32, mesh.index_count, key.masked);
+            let Some(shape) = scene.make_shape(&self.device, encoder, size, key.owner.is_some(), frame) else { return false };
             scene.shapes.insert(key, shape);
         }
         let Some(shape) = scene.shapes.get_mut(&key) else { return false };
@@ -436,10 +499,46 @@ impl Renderer {
         true
     }
 
+    /// Puts a cut of virtual geometry in the place of the mesh of its slot.
+    fn trace_cut(
+        &self,
+        scene: &mut Scene,
+        encoder: &mut wgpu::CommandEncoder,
+        key: ShapeKey,
+        cut: &super::fine::Cut,
+        holds: (u64, u64, Option<u64>),
+        frame: u64,
+    ) -> bool {
+        use wgpu::util::DeviceExt;
+        if let Some(old) = scene.shapes.remove(&key) {
+            scene.store.give(old.at, old.bytes);
+        }
+        let size = triangles_of(cut.vertices.len() as u32, cut.indices.len() as u32, key.masked);
+        let Some(mut shape) = scene.make_shape(&self.device, encoder, size, false, frame) else {
+            scene.fine.refuse(key.mesh);
+            return false;
+        };
+        // Copied in the order of the frame: the buffer may still move to a bigger one.
+        let mut copy = |bytes: &[u8], to: u64| {
+            let staging = self.device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                label: Some("spark ray cut"),
+                contents: bytes,
+                usage: wgpu::BufferUsages::COPY_SRC,
+            });
+            encoder.copy_buffer_to_buffer(&staging, 0, &scene.store.buffer, to, bytes.len() as u64);
+        };
+        copy(bytemuck::cast_slice(&cut.vertices), shape.at);
+        copy(bytemuck::cast_slice(&cut.indices), shape.index_at);
+        (shape.holds, shape.built) = (holds, frame);
+        scene.shapes.insert(key, shape);
+        true
+    }
+
     /// Fills the top structure, the materials and the pictures.
-    fn trace_things(&self, scene: &mut Scene, world: &World, placed: &[Placed], complete: &mut bool) {
-        if placed.len() > scene.room as usize {
-            scene.room = (placed.len() as u32).next_power_of_two();
+    fn trace_things(&self, scene: &mut Scene, world: &World, placed: &[Placed], coats: &[super::coats::Coat], complete: &mut bool) {
+        let all = placed.len() + coats.len();
+        if all > scene.room as usize {
+            scene.room = (all as u32).next_power_of_two();
             scene.tlas = tlas(&self.device, scene.room);
             scene.filled = 0;
             scene.generation += 1;
@@ -455,13 +554,26 @@ impl Renderer {
                 continue;
             };
             let record = *known.entry((p.key, p.source, p.tint)).or_insert_with(|| {
-                records.push(self.trace_record(world, p, shape, &mut pictures));
+                records.push(self.trace_record(
+                    world,
+                    p,
+                    shape,
+                    scene.fine.error(p.key.mesh).filter(|_| p.key.owner.is_none()),
+                    &mut pictures,
+                ));
                 records.len() as u32 - 1
             });
             if let Some(slot) = slots.get_mut(count) {
                 *slot = Some(wgpu::TlasInstance::new(&shape.blas, p.model, record, p.mask));
                 count += 1;
             }
+        }
+        for coat in coats {
+            let (Some(shape), Some(slot)) = (scene.coats.get(&coat.id), slots.get_mut(count)) else { continue };
+            records.push(super::coats::thing(shape, &coat));
+            // Its strands lie in the world already.
+            *slot = Some(wgpu::TlasInstance::new(&shape.blas, rows(&Mat4::IDENTITY), records.len() as u32 - 1, coat.mask));
+            count += 1;
         }
         for slot in slots.iter_mut().take(scene.filled).skip(count) {
             *slot = None;
@@ -481,7 +593,7 @@ impl Renderer {
         }
     }
 
-    fn trace_record(&self, world: &World, p: &Placed, shape: &Shape, pictures: &mut Pictures) -> Thing {
+    fn trace_record(&self, world: &World, p: &Placed, shape: &Shape, cut: Option<f32>, pictures: &mut Pictures) -> Thing {
         let obj = &world.scene[p.source];
         let m = &obj.material;
         let color = m.color.to_linear();
@@ -506,13 +618,10 @@ impl Renderer {
         let base = picture(texture(m.texture));
         let glow = picture(texture(m.emissive_map));
         let sharp = |slot: u32| sharpness(&pictures.views[slot as usize]);
-        // Rays meet the coarse stand-in of virtual geometry, but start from the exact surface: what they hit nearer than
-        // the two are apart is the surface itself.
-        let skin = world.assets.mesh_clusters(spark_core::MeshId(p.key.mesh as u32)).map_or(0.0, |c| {
-            let m = &p.model;
-            let grow = (0..3).map(|i| Vec3::new(m[i], m[i + 4], m[i + 8]).length()).fold(0.0, f32::max);
-            c.table.stand_in_error * grow
-        });
+        // Rays meet a coarser version of virtual geometry than the one they start from: what they hit nearer than the two
+        // are apart is the surface itself.
+        let clusters = world.assets.mesh_clusters(spark_core::MeshId(p.key.mesh as u32));
+        let skin = clusters.map_or(0.0, |c| cut.unwrap_or(c.table.stand_in_error) * grow_of(&p.model));
         Thing {
             color: [color[0] * tint[0], color[1] * tint[1], color[2] * tint[2], color[3]],
             glow: [emissive[0], emissive[1], emissive[2], m.alpha_cutoff],
