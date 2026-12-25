@@ -73,14 +73,15 @@ def main():
     bpy.ops.wm.open_mainfile(filepath=source, load_ui=False, use_scripts=False)
     addon_utils.enable("io_scene_gltf2")
     morphs = any(o.type == "MESH" and o.data.shape_keys for o in bpy.context.scene.objects)
-    if morphs:
-        bake_modifiers(bpy)
+    # Before the modifiers are baked: particle hair is one of them.
     try:
         lines = hair_to_lines(bpy)
     except Exception as error:
         # Hair is extra: a version of Blender that keeps it another way still exports the model.
         print("SPARK: hair left out:", error, flush=True)
         lines = False
+    if morphs:
+        bake_modifiers(bpy)
     wanted = dict(
         use_mesh_edges=lines,
         export_format="GLB",
