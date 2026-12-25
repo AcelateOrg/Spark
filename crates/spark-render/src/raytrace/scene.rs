@@ -570,7 +570,7 @@ impl Renderer {
         }
         for coat in coats {
             let (Some(shape), Some(slot)) = (scene.coats.get(&coat.id), slots.get_mut(count)) else { continue };
-            records.push(super::coats::thing(shape, &coat));
+            records.push(super::coats::thing(shape, coat));
             // Its strands lie in the world already.
             *slot = Some(wgpu::TlasInstance::new(&shape.blas, rows(&Mat4::IDENTITY), records.len() as u32 - 1, coat.mask));
             count += 1;

@@ -118,7 +118,7 @@ Each fails explicitly or is counted, never silently.
 
 | Limit | Value |
 |---|---:|
-| Lights per frame | 256 (8 shadow casters); extra lights counted in `lights_dropped`, cluster cuts in `cluster_overflow` |
+| Lights per frame | 256, every one may cast shadows (`graphics.light_shadows`); extra lights counted in `lights_dropped`, cluster cuts in `cluster_overflow` |
 | Collision layers | 32 |
 | Particles per emitter | 20,000 |
 | Navigation cells | 1,000,000 |
