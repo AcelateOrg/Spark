@@ -110,7 +110,8 @@ pub enum Event {
 }
 
 /// Settings of [`Net::host`].
-#[derive(Clone, Debug)]
+// No `Debug`: it holds the password and the secret.
+#[derive(Clone)]
 pub struct HostConfig {
     /// 0 = any free port (see [`Net::port`]).
     pub port: u16,

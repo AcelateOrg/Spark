@@ -34,7 +34,8 @@ const GOODBYE: Duration = Duration::from_millis(800);
 const ANSWER: Duration = Duration::from_millis(250);
 
 /// Starts a session for a project.
-#[derive(Clone, Debug)]
+// No `Debug`: it holds the password.
+#[derive(Clone)]
 pub struct HostOptions {
     pub root: PathBuf,
     /// The name of the project, for the others.
