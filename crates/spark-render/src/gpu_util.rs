@@ -198,8 +198,18 @@ pub(crate) fn flag(value: bool) -> f32 {
     if value { 1.0 } else { 0.0 }
 }
 
+/// Turns normals like the surface of a scaled object turns: the inverse transpose, but for its length, which no shader
+/// relies on. The cross products need no division, so tiny and flattened objects are lit right as well.
 pub(crate) fn normal_matrix(model: &Mat4) -> Mat4 {
-    if model.determinant().abs() < 1e-12 { Mat4::IDENTITY } else { model.inverse().transpose() }
+    let axes = [model.x_axis, model.y_axis, model.z_axis].map(|a| a.truncate());
+    let most = axes.iter().map(|a| a.abs().max_element()).fold(0.0, f32::max);
+    if !(most > 0.0 && most.is_finite()) {
+        return Mat4::IDENTITY;
+    }
+    let [x, y, z] = axes.map(|a| a / most);
+    let side = if x.cross(y).dot(z) < 0.0 { -1.0 } else { 1.0 };
+    let normals = [y.cross(z), z.cross(x), x.cross(y)].map(|n| (n * side).extend(0.0));
+    Mat4::from_cols(normals[0], normals[1], normals[2], spark_core::Vec4::W)
 }
 
 /// A shader module. Browsers refuse what other drivers take: a texture read whose level of detail comes from the
