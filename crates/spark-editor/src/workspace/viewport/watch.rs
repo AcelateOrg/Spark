@@ -120,7 +120,7 @@ impl Trace {
                 paint.text(
                     rect.right_bottom() - egui::vec2(5., 2.),
                     egui::Align2::RIGHT_BOTTOM,
-                    format!("#{}–{} · {:.2} s", first.frame, last.frame, last.time - first.time),
+                    format!("#{}–{} · {:.2} {}", first.frame, last.frame, last.time - first.time, crate::i18n::t("units.s")),
                     font,
                     theme::TEXT_DIM,
                 );
@@ -186,7 +186,7 @@ impl Trace {
             }
         }
         if width >= 920. {
-            ui.weak(format!("#{}  ·  {:.2} s", current.frame, current.time));
+            ui.weak(format!("#{}  ·  {:.2} {}", current.frame, current.time, crate::i18n::t("units.s")));
         }
         ui.separator();
         if ui.checkbox(&mut self.armed, t("watch.on_cross")).on_hover_text(t("watch.edge")).changed() {

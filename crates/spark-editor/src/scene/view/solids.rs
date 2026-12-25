@@ -838,8 +838,14 @@ impl SceneView {
                 }
             }
             theme::divider(ui);
-            ui.add(egui::DragValue::new(&mut self.shaper.step).range(0.0..=100.0).speed(0.05).max_decimals(3).suffix(" m"))
-                .on_hover_text(t("solids.step_hint"));
+            ui.add(
+                egui::DragValue::new(&mut self.shaper.step)
+                    .range(0.0..=100.0)
+                    .speed(0.05)
+                    .max_decimals(3)
+                    .suffix(format!(" {}", crate::i18n::t("units.m"))),
+            )
+            .on_hover_text(t("solids.step_hint"));
             match self.shaper.tool {
                 Tool::Draw if !narrow => {
                     theme::divider(ui);
@@ -928,7 +934,13 @@ impl SceneView {
         let amount = self.shaper.amount;
         ui.horizontal(|ui| {
             ui.label(t("solids.amount"));
-            ui.add(egui::DragValue::new(&mut self.shaper.amount).range(0.01..=100.0).speed(0.01).max_decimals(3).suffix(" m"));
+            ui.add(
+                egui::DragValue::new(&mut self.shaper.amount)
+                    .range(0.01..=100.0)
+                    .speed(0.01)
+                    .max_decimals(3)
+                    .suffix(format!(" {}", crate::i18n::t("units.m"))),
+            );
         });
         ui.horizontal_wrapped(|ui| {
             if ui.button(t("solids.extrude")).on_hover_text(t("solids.extrude_hint")).clicked() {

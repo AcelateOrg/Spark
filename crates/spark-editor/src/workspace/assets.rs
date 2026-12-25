@@ -1785,7 +1785,7 @@ impl ModelPreview {
             let mut time = engine::animation::time(world, root).clamp(0.0, *duration);
             ui.horizontal(|ui| {
                 ui.label(t("asset.animation_time"));
-                if ui.add(egui::Slider::new(&mut time, 0.0..=*duration).suffix(" s")).changed() {
+                if ui.add(egui::Slider::new(&mut time, 0.0..=*duration).suffix(format!(" {}", crate::i18n::t("units.s")))).changed() {
                     self.paused = true;
                     if let Err(e) = engine::animation::seek(world, root, time) {
                         log::warn!("cannot seek animation preview: {e}");

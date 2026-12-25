@@ -462,7 +462,7 @@ impl SceneView {
                     .speed(0.1)
                     .max_decimals(1)
                     .prefix(format!("{} ", t("heightmap.radius")))
-                    .suffix(" m"),
+                    .suffix(format!(" {}", crate::i18n::t("units.m"))),
             )
             .on_hover_text(t("paint.radius_hint"));
             let mut percent = self.brush.strength * 100.0;
