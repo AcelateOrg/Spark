@@ -83,7 +83,7 @@ impl Manifest {
             return Ok(Self::default());
         }
         let text = spark_core::vfs::read_string(&path)?;
-        Self::parse(&text).map_err(|e| format!("{}: {e}", path.display()))
+        Self::parse(&text).map_err(|e| format!("{}: {e}", spark_core::vfs::shown(&path)))
     }
 
     /// The decoded per-asset budget used by every game runner. An omitted limit stays unlimited.

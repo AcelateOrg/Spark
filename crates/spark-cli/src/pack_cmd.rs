@@ -12,21 +12,24 @@ pub const USAGE: &str = "usage: spark pack path/to/mod [--out FILE.sparkmod] [--
 pub fn run(args: &[String]) -> i32 {
     let mut args = args.to_vec();
     let json = util::take_flag(&mut args, "--json");
-    let mut out = None;
-    if let Some(i) = args.iter().position(|a| a == "--out") {
-        args.remove(i);
-        if i < args.len() {
-            out = Some(PathBuf::from(args.remove(i)));
+    let usage = |why: &str| {
+        if json {
+            util::print_json(&util::json_error("pack", why));
+        } else {
+            eprintln!("spark pack: {why}\n{USAGE}");
         }
-    }
-    let [dir] = args.as_slice() else {
-        eprintln!("{USAGE}");
-        return util::EXIT_USAGE;
+        util::EXIT_USAGE
     };
-    if dir.starts_with("--") {
-        eprintln!("{USAGE}");
-        return util::EXIT_USAGE;
-    }
+    let out = match util::take_value(&mut args, "--out") {
+        Ok(out) => out.map(PathBuf::from),
+        Err(e) => return usage(&e),
+    };
+    let dir = match args.as_slice() {
+        [] => return usage("pass the folder of a mod"),
+        [flag, ..] if flag.starts_with("--") => return usage(&format!("unknown option '{flag}'")),
+        [dir] => dir,
+        [_, more, ..] => return usage(&format!("unexpected argument '{more}'")),
+    };
     match pack(Path::new(dir), out) {
         Ok((m, path, files, bytes)) => {
             if json {

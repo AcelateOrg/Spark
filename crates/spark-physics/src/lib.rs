@@ -33,6 +33,7 @@ use rapier3d::prelude::{
     SpringJointBuilder,
 };
 use spark_core::physics::{AxisLimit, AxisRule, BallLimits, BallMotor, MAX_LAYERS, Pull};
+use spark_core::rope;
 use spark_core::{
     Body, BodyKind, CharacterMove, ColliderPart, Collision, Joint, JointKind, Mat3, MeshId, Object, ObjectId, PhysicsBackend, Quat,
     QueryOptions, RayHit, Scene, Shape, ShapeHint, Transform, Vec2, Vec3, Water, WaterEvent, World, layer_name,
@@ -524,7 +525,7 @@ impl RapierBackend {
             })
             .map(|(id, _)| *id)
             .collect();
-        // A rope is one articulation: remove its joints leaf first, so every removal shortens the chain instead of
+        // A chain of multibody joints is one articulation: remove its joints leaf first, so every removal shortens the chain instead of
         // splitting a subtree into its own multibody.
         for id in stale.into_iter().rev() {
             if let Some(made) = self.joints.remove(&id) {
@@ -914,7 +915,9 @@ impl RapierBackend {
                 if body.kind == BodyKind::Dynamic && pos.distance(sv(rb.translation())) > EPS && !o.is_transient() && !lifted.contains(&id)
                 {
                     let frame = world.time.frame;
-                    if !e.warned_teleport && e.last_teleport_frame.is_some_and(|last| frame > last && frame - last == 1) {
+                    // A winch moves its load a little every step, as it should.
+                    let winched = || world.physics().ropes().any(|(_, r)| r.b() == Some(id));
+                    if !e.warned_teleport && e.last_teleport_frame.is_some_and(|last| frame > last && frame - last == 1) && !winched() {
                         log::warn!(
                             "physics: dynamic object '{}' is being teleported on consecutive frames; use velocity or forces for collision-aware motion",
                             o.name
@@ -972,18 +975,27 @@ impl RapierBackend {
     }
 
     /// With one substep as the base: gives the other three back to every body that no joint holds, that is dry, and that
-    /// touches nothing of the kind (Rapier solves what touches each other with the same number of substeps).
-    fn split_precision(&mut self, split: bool) {
+    /// touches nothing of the kind (Rapier solves what touches each other with the same number of substeps). A rope
+    /// needs them: with one its links drift apart under a load.
+    fn split_precision(&mut self, world: &World, single: bool) {
         // A multibody makes Rapier solve the whole world as one group.
-        let split = split && self.world.multibody_joints.iter().next().is_none();
-        if !split && !self.split {
+        let split = single && self.world.multibody_joints.iter().next().is_none();
+        let mut roped: BTreeSet<ObjectId> = BTreeSet::new();
+        let mut own = BTreeSet::new();
+        for (_, rope) in world.physics().ropes() {
+            if rope.needs_substeps() {
+                roped.extend(rope.segments());
+                own.extend(rope.joints());
+            }
+        }
+        if !split && !self.split && roped.is_empty() {
             return;
         }
-        self.split = split;
+        self.split = split || !roped.is_empty();
         let mut calm = BTreeSet::new();
         if split {
             let mut open: Vec<ObjectId> = self.entries.iter().filter(|(_, e)| e.in_water > WATER_DRY_EPSILON).map(|(id, _)| *id).collect();
-            open.extend(self.joints.values().flat_map(|j| [j.made.a, j.made.b]));
+            open.extend(self.joints.iter().filter(|(id, _)| !own.contains(id)).flat_map(|(_, j)| [j.made.a, j.made.b]));
             while let Some(id) = open.pop() {
                 let Some(e) = self.entries.get(&id).filter(|e| e.kind == BodyKind::Dynamic) else { continue };
                 if !calm.insert(id) {
@@ -995,7 +1007,7 @@ impl RapierBackend {
             }
         }
         for (id, e) in self.entries.iter().filter(|(_, e)| e.kind == BodyKind::Dynamic) {
-            let extra = if split && !calm.contains(id) { DEFAULT_SOLVER_ITERATIONS - 1 } else { 0 };
+            let extra = if roped.contains(id) || split && !calm.contains(id) { DEFAULT_SOLVER_ITERATIONS - 1 } else { 0 };
             let want = e.config.solver_iterations.min(64) as usize + extra;
             if let Some(rb) = self.world.bodies.get_mut(e.body)
                 && rb.additional_solver_iterations() != want
@@ -1339,20 +1351,12 @@ impl PhysicsBackend for RapierBackend {
         self.world.integration_parameters.dt = dt;
         // Rapier 0.36 counts `num_solver_iterations` as substeps per step (default four), and it freezes the external
         // forces at the start of the step before integrating positions per substep. For a stiff force field like
-        // buoyancy that scheme adds energy every step: a floating body bobs harder instead of settling. Four substeps
-        // keep a rope together, so a world with a rope pays for them. In a world with only joints or water, what they
-        // hold runs one substep, which is plain symplectic Euler for the force fields and the inelastic joint assembly
-        // both want; everything else keeps its four ([`RapierBackend::split_precision`]).
-        let ropes = world.physics().ropes().next().is_some();
+        // buoyancy that scheme adds energy every step: a floating body bobs harder instead of settling. So what joints or
+        // water hold runs one substep, which is plain symplectic Euler for the force fields and the inelastic joint assembly
+        // both want; ropes and everything else keep their four ([`RapierBackend::split_precision`]).
         let joints = world.physics().joints().next().is_some();
         let water = world.physics().waters().next().is_some();
-        self.world.integration_parameters.num_solver_iterations = if ropes {
-            DEFAULT_SOLVER_ITERATIONS
-        } else if joints || water {
-            1
-        } else {
-            DEFAULT_SOLVER_ITERATIONS
-        };
+        self.world.integration_parameters.num_solver_iterations = if joints || water { 1 } else { DEFAULT_SOLVER_ITERATIONS };
         // (Relative speeds of impacts are the ones before the solver resolves them: `Entry::before`.)
         if let Err(e) = self.sync_bodies(world, true) {
             self.error = Some(e);
@@ -1368,7 +1372,7 @@ impl PhysicsBackend for RapierBackend {
             return;
         }
         self.apply_water(world, dt);
-        self.split_precision(!ropes && (joints || water));
+        self.split_precision(world, joints || water);
         self.apply_zones(world, dt);
         self.prepare_motion(world, dt);
 
@@ -1642,13 +1646,10 @@ struct CableSpring {
 
 impl CableSpring {
     fn new(span: f32, softness: f32) -> Self {
-        // At the softest setting a 5 kg hanging load stretches a light cable by about 10%.
-        const AXIAL_RIGIDITY: f32 = 500.0; // N
         const RELAXATION_TIME: f32 = 0.1; // s
-        const MAX_STRAIN: f32 = 0.5;
         let compliance_length = span * softness;
-        let stiffness = AXIAL_RIGIDITY / compliance_length.max(1.0e-5);
-        Self { stiffness, damping: RELAXATION_TIME * stiffness, travel: MAX_STRAIN * compliance_length }
+        let stiffness = rope::AXIAL_RIGIDITY / compliance_length.max(1.0e-5);
+        Self { stiffness, damping: RELAXATION_TIME * stiffness, travel: rope::MAX_STRAIN * compliance_length }
     }
 
     fn joint(self, joint: &Joint) -> GenericJoint {
@@ -1851,11 +1852,31 @@ fn make_collider(world: &World, id: ObjectId, o: &Object, body: &Body, key: &Col
     collider
 }
 
+/// A solid with a hole or a room inside that one hull closes: things that should go through it bounce off the air.
+fn warn_closed(body: &spark_core::solid::SolidBody, scale: Vec3, hull: f32, name: &str) {
+    /// A solid that fills less of its hull has a gap one can see.
+    const FILLED: f32 = 0.8;
+    static TOLD: std::sync::Mutex<BTreeSet<String>> = std::sync::Mutex::new(BTreeSet::new());
+    let point = |i: u32| body.points.get(i as usize).map_or(Vec3::ZERO, |p| *p * scale);
+    let own = body.triangles.iter().map(|t| point(t[0]).dot(point(t[1]).cross(point(t[2])))).sum::<f32>().abs() / 6.0;
+    if own < hull * FILLED && TOLD.lock().is_ok_and(|mut told| told.insert(name.to_owned())) {
+        log::warn!(
+            "solid '{name}': its dynamic body is one convex hull, which closes holes and hollows (the solid fills {:.0} % of it); \
+             for a body of several parts set shape = \"convex\", pieces = 16",
+            100.0 * own / hull
+        );
+    }
+}
+
 /// All faces of a solid, also the ones that another mesh draws.
-fn solid_collider(body: &spark_core::solid::SolidBody, kind: BodyKind, scale: Vec3) -> ColliderBuilder {
+fn solid_collider(body: &spark_core::solid::SolidBody, kind: BodyKind, scale: Vec3, name: &str) -> ColliderBuilder {
     let points: Vec<rp::Vector> = body.points.iter().map(|p| rv(*p * scale)).collect();
     let built = if kind == BodyKind::Dynamic {
-        ColliderBuilder::convex_hull(&points)
+        let hull = ColliderBuilder::convex_hull(&points);
+        if let Some(hull) = &hull {
+            warn_closed(body, scale, hull.shape.mass_properties(1.0).mass(), name);
+        }
+        hull
     } else {
         let mut triangles = body.triangles.clone();
         if scale.x * scale.y * scale.z < 0.0 {
@@ -1876,7 +1897,7 @@ fn cuboid(half: Vec3) -> ColliderBuilder {
 /// `scale` keeps its sign: a mirrored object has a mirrored mesh.
 fn auto_collider(world: &World, o: &Object, kind: BodyKind, scale: Vec3) -> ColliderBuilder {
     if let Some(body) = o.mesh.filter(|_| o.solid.is_some()).and_then(|m| world.solids.body_of(m)) {
-        return solid_collider(body, kind, scale);
+        return solid_collider(body, kind, scale, &o.name);
     }
     let s = scale.abs();
     let bounds = o.local_bounds();

@@ -662,7 +662,7 @@ impl ScriptGame {
         self.start_test(world);
         if self.error.is_none() {
             self.memory_checkpoint = None;
-            log::info!("script loaded: {}", self.path.display());
+            log::info!("script loaded: {}", spark_core::vfs::shown(&self.path));
             let lines = source.lines().count();
             let split = self.modules.as_ref().is_some_and(|m| !m.borrow().files.is_empty());
             if lines > BIG_MAIN && !split && !BIG_HINT.swap(true, std::sync::atomic::Ordering::Relaxed) {

@@ -413,6 +413,11 @@ pub fn run(mut args: Vec<String>) -> i32 {
     if args.len() > 1 {
         return usage(format!("unexpected argument '{}'", args[1]));
     }
+    if let Some(dir) = args.first()
+        && !Path::new(dir).is_dir()
+    {
+        return usage(format!("SPK-1403: game folder not found: '{dir}'"));
+    }
     if validate_only {
         return validate_corpus(Path::new(args.first().map(String::as_str).unwrap_or(".")), json, export);
     }

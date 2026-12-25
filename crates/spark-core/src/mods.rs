@@ -92,6 +92,8 @@ pub fn parse(text: &str) -> Result<Mod, String> {
     let mut m = Mod { enabled: true, ..Mod::default() };
     for (key, value) in &table {
         let string = || value.as_str().map(str::to_string).ok_or_else(|| format!("{key} must be a \"string\""));
+        // A line break in a name would write lines of its own into the log and the menu.
+        let line = || string().map(|s| s.replace(char::is_control, " ").trim().to_owned());
         let list = || {
             let bad = || format!("{key} must be a list of ids like [\"base\"]");
             let items = value.as_array().ok_or_else(bad)?;
@@ -99,9 +101,9 @@ pub fn parse(text: &str) -> Result<Mod, String> {
         };
         match key.as_str() {
             "id" => m.id = string()?,
-            "name" => m.name = string()?,
-            "version" => m.version = string()?,
-            "author" => m.author = string()?,
+            "name" => m.name = line()?,
+            "version" => m.version = line()?,
+            "author" => m.author = line()?,
             "description" => m.description = string()?,
             "requires" => m.requires = list()?,
             "load_after" => m.load_after = list()?,

@@ -47,8 +47,9 @@ pub fn run(args: &[String]) -> i32 {
     match create(args) {
         Ok(dir) => {
             println!("spark new: created {}", dir.display());
-            println!("  run it:   spark {}", dir.display());
-            println!("  ship it:  spark build {}", dir.display());
+            let path = crate::util::shell_path(&dir);
+            println!("  run it:   spark {path}");
+            println!("  ship it:  spark build {path}");
             0
         }
         Err(e) => {

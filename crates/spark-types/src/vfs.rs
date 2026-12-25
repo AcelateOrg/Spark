@@ -196,14 +196,14 @@ impl Pack {
 
     /// Reads the pack at the end of `path` (`Ok(None)` = the file has no pack).
     pub fn open(path: &Path) -> Result<Option<Pack>, String> {
-        let err = |e: std::io::Error| format!("cannot read pack '{}': {e}", path.display());
+        let err = |e: std::io::Error| format!("cannot read pack '{}': {e}", shown(path));
         let mut f = File::open(path).map_err(err)?;
         let Some((start, index)) = footer(&mut f).map_err(err)? else { return Ok(None) };
         let len = pack_end(&mut f).map_err(err)?;
         f.seek(SeekFrom::Start(index)).map_err(err)?;
         let mut buf = Vec::new();
         (&mut f).take(len - FOOTER - index).read_to_end(&mut buf).map_err(err)?;
-        let bad = || format!("'{}': damaged game pack (rebuild with spark build)", path.display());
+        let bad = || format!("'{}': damaged game pack (rebuild with spark build)", shown(path));
         let mut r = Reader(&buf);
         let count = r.u32().ok_or_else(bad)?;
         let mut entries = HashMap::new();
@@ -557,6 +557,15 @@ pub fn mounted_pack(root: &Path) -> Option<&'static Pack> {
     (root.is_absolute() == m.root.is_absolute() && key_of(root) == m.root_key).then_some(&m.pack)
 }
 
+/// A path as people read it: without the `\\?\` that Windows puts before a resolved one.
+pub fn shown(path: &Path) -> String {
+    let s = path.display().to_string();
+    if let Some(share) = s.strip_prefix(r"\\?\UNC\") {
+        return format!(r"\\{share}");
+    }
+    s.strip_prefix(r"\\?\").map(str::to_string).unwrap_or(s)
+}
+
 /// Lowercase, '/' separated, `.` / `..` resolved.
 pub(crate) fn key_of(path: &Path) -> String {
     let mut parts: Vec<String> = Vec::new();
@@ -736,10 +745,10 @@ pub fn read(path: &Path) -> Result<Vec<u8>, String> {
 }
 
 fn read_disk(path: &Path) -> Result<Vec<u8>, String> {
-    let err = |e: std::io::Error| format!("cannot read '{}': {e}", path.display());
+    let err = |e: std::io::Error| format!("cannot read '{}': {e}", shown(path));
     let len = std::fs::metadata(path).map_err(err)?.len();
     if len > MAX_FILE_BYTES {
-        return Err(format!("'{}' is {} MiB; the limit is {} MiB per file", path.display(), len >> 20, MAX_FILE_BYTES >> 20));
+        return Err(format!("'{}' is {} MiB; the limit is {} MiB per file", shown(path), len >> 20, MAX_FILE_BYTES >> 20));
     }
     std::fs::read(path).map_err(err)
 }
@@ -750,7 +759,7 @@ pub fn read_range(path: &Path, offset: u64, len: usize) -> Result<Vec<u8>, Strin
     let end = offset.checked_add(len as u64).filter(|_| len as u64 <= MAX_FILE_BYTES);
     let part = |bytes: Vec<u8>| {
         let range = offset as usize..end.unwrap_or(u64::MAX) as usize;
-        bytes.get(range).map(<[u8]>::to_vec).ok_or_else(|| format!("'{}' is shorter than expected", path.display()))
+        bytes.get(range).map(<[u8]>::to_vec).ok_or_else(|| format!("'{}' is shorter than expected", shown(path)))
     };
     if web_contains(path) {
         let written = crate::web_disk::read(path);
@@ -760,8 +769,8 @@ pub fn read_range(path: &Path, offset: u64, len: usize) -> Result<Vec<u8>, Strin
             (None, Some(bytes)) => bytes
                 .get(offset as usize..end.unwrap_or(u64::MAX) as usize)
                 .map(<[u8]>::to_vec)
-                .ok_or_else(|| format!("'{}' is shorter than expected", path.display())),
-            (None, None) => Err(format!("cannot read '{}'", path.display())),
+                .ok_or_else(|| format!("'{}' is shorter than expected", shown(path))),
+            (None, None) => Err(format!("cannot read '{}'", shown(path))),
         };
     }
     if let Some((_, m, name)) = from_mod(path) {
@@ -788,11 +797,11 @@ pub fn read_range(path: &Path, offset: u64, len: usize) -> Result<Vec<u8>, Strin
 }
 
 fn read_disk_range(path: &Path, offset: u64, len: usize) -> Result<Vec<u8>, String> {
-    let err = |e: std::io::Error| format!("cannot read '{}': {e}", path.display());
+    let err = |e: std::io::Error| format!("cannot read '{}': {e}", shown(path));
     let mut file = File::open(path).map_err(err)?;
     // The length of the file bounds the allocation, whatever a damaged table asks for.
     if offset.checked_add(len as u64).is_none_or(|end| file.metadata().is_ok_and(|m| end > m.len())) {
-        return Err(format!("'{}' is shorter than expected", path.display()));
+        return Err(format!("'{}' is shorter than expected", shown(path)));
     }
     file.seek(SeekFrom::Start(offset)).map_err(err)?;
     let mut bytes = vec![0u8; len];
@@ -803,7 +812,7 @@ fn read_disk_range(path: &Path, offset: u64, len: usize) -> Result<Vec<u8>, Stri
 /// A text file, without a UTF-8 BOM (Windows editors like to add one; Luau and TOML reject it).
 pub fn read_string(path: &Path) -> Result<String, String> {
     let bytes = read(path)?;
-    let s = String::from_utf8(bytes).map_err(|_| format!("'{}' is not UTF-8 text", path.display()))?;
+    let s = String::from_utf8(bytes).map_err(|_| format!("'{}' is not UTF-8 text", shown(path)))?;
     Ok(match s.strip_prefix('\u{feff}') {
         Some(t) => t.to_string(),
         None => s,

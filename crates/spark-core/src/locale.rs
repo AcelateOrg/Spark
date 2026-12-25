@@ -57,7 +57,9 @@ fn plural(language: &str, n: f64) -> &'static str {
             _ => "other",
         },
         "fr" | "pt" if i <= 1 => "one",
-        "ru" | "uk" | "be" | "sr" | "hr" | "bs" | "pl" | "cs" | "sk" | "fr" | "pt" => "other",
+        "cs" | "sk" | "lt" if !whole => "many",
+        "sl" if !whole => "few",
+        "ru" | "uk" | "be" | "sr" | "hr" | "bs" | "pl" | "fr" | "pt" => "other",
         "lt" if whole => match (i % 10, i % 100) {
             (1, t) if !(11..=19).contains(&t) => "one",
             (2..=9, t) if !(11..=19).contains(&t) => "few",
@@ -80,6 +82,14 @@ fn plural(language: &str, n: f64) -> &'static str {
             _ => "other",
         },
         "he" if whole && i == 2 => "two",
+        "cy" if whole => match i {
+            0 => "zero",
+            1 => "one",
+            2 => "two",
+            3 => "few",
+            6 => "many",
+            _ => "other",
+        },
         "ga" if whole => match i {
             1 => "one",
             2 => "two",

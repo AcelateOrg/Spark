@@ -22,7 +22,8 @@ fn native(lua: &Lua) -> LuaResult<Table> {
     let n = lua.create_table()?;
     n.set(
         "print",
-        lua.create_function(|lua, (text, color): (String, Value)| {
+        lua.create_function(|lua, (text, color): (mlua::LuaString, Value)| {
+            let text = String::from_utf8_lossy(&text.as_bytes()).into_owned();
             let color = if color.is_nil() { None } else { Some(to_color(&color, "console.print")?) };
             log::info!("[console] {text}");
             with(lua, |w| {
