@@ -49,6 +49,9 @@ pub(crate) fn asset_path(w: &mut World, id: &str) -> LuaResult<String> {
 /// Primitive meshes are created once per unique parameter set.
 struct MeshCache(RefCell<HashMap<String, MeshId>>);
 
+/// So many different primitives come from a script that makes a new size every frame, not from a level.
+const MANY_MESHES: usize = 5000;
+
 /// The same for textures made of colors.
 struct TextureCache(RefCell<HashMap<String, spark_core::TextureId>>);
 
@@ -86,6 +89,12 @@ fn cached_mesh(lua: &Lua, key: String, source: MeshSource) -> LuaResult<LuaMesh>
         && let Ok(mut map) = c.0.try_borrow_mut()
     {
         map.insert(key, id);
+        if map.len() == MANY_MESHES {
+            log::warn!(
+                "{MANY_MESHES} meshes of different sizes were made with Mesh.cube, Mesh.box and the like, and each stays in memory; \
+                 for a size that changes keep one mesh and set the object's scale"
+            );
+        }
     }
     Ok(LuaMesh::new(id))
 }
@@ -1024,7 +1033,12 @@ fn install_input(lua: &Lua, g: &Table) -> LuaResult<()> {
     g.set(
         "print",
         lua.create_function(|lua, args: Variadic<Value>| {
-            let parts = args.iter().map(|v| v.to_string()).collect::<LuaResult<Vec<_>>>()?;
+            // A Luau string is any bytes (`buffer.tostring`, `string.pack`): print shows what is text of it.
+            let shown = |v: &Value| match v {
+                Value::String(s) => Ok(String::from_utf8_lossy(&s.as_bytes()).into_owned()),
+                other => other.to_string(),
+            };
+            let parts = args.iter().map(shown).collect::<LuaResult<Vec<_>>>()?;
             let line = parts.join("\t");
             log::info!("[script] {line}");
             // Not from inside a call that holds the world, like a comparison given to table.sort by one.

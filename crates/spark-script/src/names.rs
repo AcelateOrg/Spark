@@ -224,7 +224,8 @@ pub fn clean_error(msg: &str) -> String {
     while out.last().is_some_and(|l| l.trim() == "stack traceback:" || l.trim().is_empty()) {
         out.pop();
     }
-    let mut message = user_arguments(out.join("\n")).replace(READONLY, READONLY_EXPLAINED);
+    let mut message =
+        plain_types(&user_arguments(out.join("\n"))).replace(READONLY, READONLY_EXPLAINED).replace(r"\\?\UNC\", r"\\").replace(r"\\?\", "");
     if let Some(tip) = receiver_hint(&message)
         && !message.contains(&tip)
         && let Some(start) = message.find(BAD_SELF)
@@ -234,6 +235,54 @@ pub fn clean_error(msg: &str) -> String {
     }
     message
 }
+
+/// mlua words a wrong argument with Rust types ("error converting Lua string to Vec<Value> (expected table)"); a game
+/// author reads "expected a list, got string".
+fn plain_types(msg: &str) -> String {
+    const CONVERT: &str = "error converting Lua ";
+    msg.lines()
+        .map(|line| {
+            let line = line.replace(": runtime error: argument: expected", ": expected").replace(OTHER_TYPE, "a value of another type");
+            let line = line.replace("to `Obj.", "to `Object.").replace("to `Lua", "to `").replace("' of Lua", "' of ");
+            let Some((before, rest)) = line.split_once(CONVERT) else { return line };
+            let Some((got, target)) = rest.split_once(" to ") else { return line };
+            let (rust, note) = match target.strip_suffix(')').and_then(|t| t.split_once(" (")) {
+                Some((rust, note)) => (rust, note),
+                None => (target, ""),
+            };
+            let class = note.split_once("of type ").map(|(_, name)| script_type(name.trim_matches('\'')));
+            let want = match (class, rust) {
+                (Some(class), _) => format!("{} {class}", if class.starts_with(['A', 'E', 'I', 'O']) { "an" } else { "a" }),
+                (_, "String" | "string") => "a string".to_owned(),
+                (_, "bool" | "boolean") => "true or false".to_owned(),
+                (_, "f32" | "f64" | "number") => "a number".to_owned(),
+                (_, "i8" | "i16" | "i32" | "i64" | "u8" | "u16" | "u32" | "u64" | "usize" | "isize" | "integer") => {
+                    // The same type with another complaint: a number that does not fit.
+                    if !note.is_empty() && matches!(got, "number" | "integer") {
+                        return format!("{before}expected a whole number, got one that is {note}");
+                    }
+                    "a whole number".to_owned()
+                }
+                (_, rust) if rust.starts_with("Vec<") => "a list".to_owned(),
+                (_, "table" | "function" | "thread" | "buffer" | "vector") => format!("a {rust}"),
+                (_, rust) if note.is_empty() => rust.to_owned(),
+                _ => note.trim_start_matches("expected ").to_owned(),
+            };
+            format!("{before}expected {want}, got {got}")
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// The name of a binding's Rust type in scripts.
+fn script_type(rust: &str) -> &str {
+    match rust.rsplit("::").next().unwrap_or(rust) {
+        "Obj" => "Object",
+        name => name.strip_prefix("Lua").unwrap_or(name),
+    }
+}
+
+const OTHER_TYPE: &str = "userdata is not expected type";
 
 // mlua reports the binding's Rust name and an invalid implicit argument, not the call syntax.
 // Only suggest a colon for a missing receiver, never for a plain namespace function like Model.load.
