@@ -152,6 +152,21 @@ impl Renderer {
         self.ensure_capture();
         self.ensure_canvas_pipeline(COLOR_FORMAT);
         self.draw_texture_views(world)?;
+        let part = self.begin_main_part(world);
+        let main = self.timed_main(world);
+        self.end_main_part(part);
+        main?;
+        let capture = self.capture.take().ok_or_else(|| "capture target was not ensured".to_string())?;
+        let views = self.draw_screen_views(world, &capture.view, COLOR_FORMAT);
+        self.capture = Some(capture);
+        views?;
+        let recorded = spark_core::clock::Instant::now();
+        self.device.poll(wgpu::PollType::wait_indefinitely()).map_err(|e| format!("GPU wait failed: {e}"))?;
+        Ok((recorded - start, recorded.elapsed()))
+    }
+
+    /// Draws and submits the main camera's picture of [`Self::draw_timed`].
+    fn timed_main(&mut self, world: &World) -> Result<(), String> {
         let mut encoder = self.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("spark bench") });
         let mut stats = self.draw_scene(&mut encoder, world, false)?;
         let capture = self.capture.take().ok_or_else(|| "capture target was not ensured".to_string())?;
@@ -160,11 +175,8 @@ impl Renderer {
         self.finish_pass_stats(&mut stats);
         self.capture = Some(capture);
         self.last_stats = stats;
-        let commands = encoder.finish();
-        let recorded = spark_core::clock::Instant::now();
-        self.queue.submit([commands]);
-        self.device.poll(wgpu::PollType::wait_indefinitely()).map_err(|e| format!("GPU wait failed: {e}"))?;
-        Ok((recorded - start, recorded.elapsed()))
+        self.queue.submit([encoder.finish()]);
+        Ok(())
     }
 
     /// Submits `encoder` plus a copy of the capture target and reads the pixels back.
