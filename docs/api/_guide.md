@@ -1439,7 +1439,7 @@ name:set_label({ color = "red" })
 
 spawn(Mesh.quad(2, 3), Material.texture("tree.png"):with_billboard("upright"))       -- turns to the camera
 flame.material = Material.texture("fire.png"):with_unlit():with_frame(8, 4, frame)      -- one frame of a sprite sheet
-chest.material = chest.material:with_outline("gold", 4)                                  -- seen where the chest is
+chest.material = chest.material:with_outline("yellow", 4)                                -- seen where the chest is
 enemy.material = enemy.material:with_outline("red", 3, true)                             -- also through walls
 ```
 
@@ -1844,7 +1844,8 @@ one. A ball needs several times the mass of what it should move: `mass = 8` on a
 - `body = "dynamic" | "static" | "kinematic" | true` (dynamic), or a table:
   `{ type, shape, size, radius, height, colliders, mass, friction, bounciness, layer, sensor, lock_rotation, gravity_scale, damping, angular_damping, ccd, solver_iterations, surface, conveyor, one_way, climbable, zone, velocity, angular_velocity }`
 - `shape`: `auto` (default, fitted to the mesh), `box` (`size`), `sphere` (`radius`), `capsule` (`radius`, `height`), `cylinder`,
-  `convex` (the mesh cut into at most `pieces = 16` convex parts: a dynamic bowl holds things, a table has room below it)
+  `convex` (the mesh cut into at most `pieces = 16` convex parts: a dynamic bowl holds things, a table has room below it).
+  `auto` on a dynamic custom mesh, model or solid is one hull around everything, without holes
 - dynamic = simulated; static = never moves; kinematic = moved by your code (`obj.position`, `obj.y += ...`), pushes dynamic bodies
 - Object fields: `body` (type name or nil; set to a type/table/nil), `velocity`, `angular_velocity`, `mass`, `gravity_scale`, `sensor`, `layer`
   Without a 3D body, `obj.mass`, `obj.gravity_scale` and `obj.layer` are `nil`. Even with a body, `obj.mass` reads as
@@ -1997,7 +1998,7 @@ dynamic debris. The split is deterministic - the same seed and bounds give the s
 way on every run.
 
 ```lua
-local wall = spawn(Mesh.cube(4), "brick", { position = vec3(0, 2, 0), body = { mass = 80 } })
+local wall = spawn(Mesh.cube(4), "#a5503c", { position = vec3(0, 2, 0), body = { mass = 80 } })
 wall:destructible({ pieces = 24, strength = 300, debris_life = 8, seed = 7, inside = "#8a8078" })
 wall:on("broken", function(info) sound.play("sounds/crash.wav") end)
 
@@ -2318,7 +2319,9 @@ end)
   leaves what is inside of both. Move, turn or hide the child and the hole moves, turns or closes. A child that cuts or joins
   has no body and no look of its own; its paints are those of the parent. Solids inside of solids work the same way.
 - The component makes the mesh of the object, so `obj.mesh` is not yours to set. A body with the shape `auto` has every face,
-  a dynamic body the convex hull. Rays, navigation, shadows and baked light treat it like any other mesh.
+  a dynamic body one convex hull: a hole, an arch or the inside of a cup is closed for other bodies, and the log warns
+  about it. With `shape = "convex", pieces = 16` the body is made of several parts, which keeps them open. Rays,
+  navigation, shadows and baked light treat it like any other mesh.
 - `obj.color`, `obj.texture` and the rest are the material of all faces without a paint. Textures lie in metres and do not
   stretch when a face is pulled.
 - Equal solids share one mesh. Changing a shape builds it again, so animate `position` and `scale` and not the points.
@@ -2683,17 +2686,23 @@ rope.length = 3                    -- winch: the crate comes up
 - `rope:cut(index?)` severs the joint at `index` (0..=`segments`) and destroys everything past it; the default index is
   the load joint, so `b` drops and the rope hangs from `a`. `index = 0` removes the whole rope, as does
   `rope:remove()` (it returns false when the handle is already gone). A cut rope cannot be winched.
-- At `stiffness = 1` the joints are articulated: Rapier solves the whole chain as one multibody, so a long rope carries a heavy load
-  without stretching like a spring. Links of one articulation do not collide with each other, but the rope still hits
-  the rest of the world. When a pair cannot be articulated (a body already hangs off another chain), that joint falls
-  back to a classic impulse joint with the same shape. `physics.joint(..., { multibody = true })` opts a single joint
-  into an articulation. A fixed or kinematic second body, coupled rope/spring limits and softened locked axes use
-  the impulse solver instead.
+- At `stiffness = 1` the rope keeps its length under a load thousands of times heavier than its links, also when it
+  swings or lies over a beam: besides the joint between neighbours, points 2, 4, 8... links apart are held no further
+  apart than the rope between them. A hard jerk opens the joints by a few centimetres for a moment. Links do not
+  collide with each other, but the rope hits the rest of the world. Only the rope and what hangs on it cost extra
+  solver steps, not the rest of the world.
+- `physics.joint(..., { multibody = true })` opts a single joint into an articulation. A fixed or kinematic second
+  body, coupled rope/spring limits and softened locked axes use the impulse solver instead. An articulation suits
+  doors, arms and short chains; while one exists, the whole world is solved as one group. For a heavy load on a long
+  chain take `physics.rope`.
 - With `stiffness < 1` the cable stretches along each link under load, then contracts on unloading. The links bend
   freely but cannot slide sideways at a joint. Extension is limited to 50% of rest length at stiffness 0, scaled by
   `1 - stiffness`. The material stiffness is scaled by segment length, so increasing `segments` refines the curve
   rather than making it softer. The `length` property still reports the unstretched length. Winching updates both
-  capsule sizes and the mass corresponding to the new length.
+  capsule sizes and the mass corresponding to the new length. A springy cable with a light load is an articulation
+  (see above) for exact springs, so it also has the whole world solved as one group. A swinging load of about 13 kg
+  stretches any springy cable to its limit; from there on the limit holds it, and the cable costs the world nothing.
+  The mass at the moment of `physics.rope` decides which of the two it is.
 - The rope is deterministic: anchors, length and fixed steps alone decide its shape; nothing reads a clock or a random
   source. The tube is rebuilt from the simulated centres every fixed step, so the drawing matches the physics.
 
@@ -2705,7 +2714,7 @@ scene starts one with no script. Camera-facing trails suit sword swings and spar
 marks and footprints.
 
 ```luau
-local sword = spawn(Mesh.cube(0.1), "silver")
+local sword = spawn(Mesh.cube(0.1), "#c0c0c8")
 sword:trail({ length_seconds = 0.35, width = 0.25, color = "cyan" })
 
 local car = spawn(Mesh.box(2, 0.5, 4), "red")
@@ -3548,9 +3557,9 @@ space as `ui.split`). `options` keys:
 
 ```lua
 -- menu row: File and Edit start at 80 px and grow by one share, Help by two; 8 px gaps
-local file, edit, help = ui.flex(16, 16, 480, 32, { gap = 8, items = {
+local file, edit, help = table.unpack(ui.flex(16, 16, 480, 32, { gap = 8, items = {
     { basis = 80, grow = 1 }, { basis = 80, grow = 1 }, { grow = 2 },
-} })
+} }))
 ui.button("file", file.x, file.y, file.w, file.h, "File")
 ui.button("edit", edit.x, edit.y, edit.w, edit.h, "Edit")
 ui.button("help", help.x, help.y, help.w, help.h, "Help")
