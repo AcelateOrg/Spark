@@ -49,6 +49,33 @@ impl Assets {
         (meshes, errors)
     }
 
+    /// Reads pictures (textures and cubemaps) again whose files changed while a game runs; their handles stay. Looks at
+    /// `most` files per call and goes on from there with the next one, so a game with thousands of them does not stall.
+    /// Returns the files read, and those that could not be (the previous picture stays).
+    pub fn refresh_pictures(&mut self, from: &mut usize, most: usize) -> Vec<(PathBuf, Result<(), String>)> {
+        let count = self.texture_paths.len() + self.cubemap_paths.len();
+        if count == 0 {
+            return Vec::new();
+        }
+        let start = *from % count;
+        *from = start + most.min(count);
+        let part = self.texture_paths.keys().chain(self.cubemap_paths.keys()).cycle().skip(start).take(most.min(count));
+        // A file that is gone, or being replaced, keeps its picture.
+        let changed: BTreeSet<PathBuf> =
+            part.filter(|path| crate::vfs::modified(path).is_some() && !self.unchanged(path)).cloned().collect();
+        changed
+            .into_iter()
+            .map(|path| {
+                let result = self.refresh_document_file(&path).map(drop);
+                if result.is_err() {
+                    // Tried again when it is saved again.
+                    self.stamp(&path);
+                }
+                (path, result)
+            })
+            .collect()
+    }
+
     fn refresh_document_file(&mut self, path: &Path) -> Result<Vec<MeshId>, String> {
         let relative = self.relative(path);
         let mut fresh = Self { root: self.root.clone(), confine: self.confine, asset_memory_limit: self.asset_memory_limit, ..Self::new() };
