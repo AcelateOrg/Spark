@@ -491,6 +491,9 @@ pub fn run(mut args: Vec<String>) -> i32 {
         }
         results.push(report.json(settings.profile.require_on_export()));
     }
+    if entries.is_empty() && !json_output {
+        println!("spark import: no textures or glTF models in '{}'", path.display());
+    }
     if json_output {
         print_json(&json!({
             "command": "import", "ok": ok, "cache_format": 2,

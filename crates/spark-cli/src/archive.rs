@@ -55,8 +55,12 @@ fn write_zip<W: io::Write + io::Seek>(root: &Path, writer: W, entries: Vec<Entry
     let result = (|| -> Result<(), zip::result::ZipError> {
         for entry in entries {
             let name = entry.path.to_str().ok_or_else(|| io::Error::other("ZIP requires UTF-8 filenames"))?.replace('\\', "/");
-            let options =
-                zip::write::SimpleFileOptions::default().last_modified_time(zip::DateTime::default()).unix_permissions(entry.mode(program));
+            // An archive packed on Windows says so by default, and unpackers then ignore the rights in it: the program
+            // of a macOS app would not start.
+            let options = zip::write::SimpleFileOptions::default()
+                .last_modified_time(zip::DateTime::default())
+                .system(zip::System::Unix)
+                .unix_permissions(entry.mode(program));
             if entry.metadata.is_dir() {
                 archive.add_directory(name, options)?;
             } else {

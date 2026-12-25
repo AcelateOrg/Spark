@@ -164,6 +164,7 @@ struct Log {
 
 impl Log {
     fn say(&mut self, line: String) {
+        let line = crate::util::plain_text(&line);
         if self.keep {
             self.out.push(line);
         } else {
@@ -172,6 +173,7 @@ impl Log {
     }
 
     fn warn(&mut self, line: String) {
+        let line = crate::util::plain_text(&line);
         if !self.keep {
             eprintln!("spark build: warning: {line}");
         }
@@ -187,7 +189,7 @@ pub fn run(args: &[String]) -> i32 {
     match build(args, &mut Log::default()) {
         Ok(_) => 0,
         Err(e) => {
-            eprintln!("spark build: {e}");
+            eprintln!("spark build: {}", crate::util::plain_text(&e));
             1
         }
     }
@@ -227,7 +229,7 @@ pub fn run_json(args: &[String]) -> i32 {
         "artifacts": artifacts,
         "warnings": log.warnings,
         "stdout": log.out.join("\n"),
-        "stderr": error.unwrap_or_default(),
+        "stderr": crate::util::plain_text(error.unwrap_or_default()),
     }));
     code
 }
@@ -919,8 +921,13 @@ fn make_app_bundle(
 }
 
 fn info_plist(name: &str, title: &str, icon: bool) -> String {
-    let esc = |s: &str| s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;");
-    let id: String = name.chars().map(|c| if c.is_ascii_alphanumeric() { c.to_ascii_lowercase() } else { '-' }).collect();
+    let esc = |s: &str| s.replace(char::is_control, " ").replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;");
+    let mut id: String = name.chars().map(|c| if c.is_ascii_alphanumeric() { c.to_ascii_lowercase() } else { '-' }).collect();
+    if !name.is_ascii() {
+        // Only ASCII is allowed here: without a mark of the whole name "Мир" and "Дом" would be one app for macOS.
+        let mark = name.bytes().fold(0xcbf2_9ce4_8422_2325_u64, |hash, byte| (hash ^ u64::from(byte)).wrapping_mul(0x100_0000_01b3));
+        id = format!("{}-{mark:016x}", id.trim_matches('-')).trim_start_matches('-').to_owned();
+    }
     format!(
         r#"<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -949,12 +956,27 @@ fn write_file(path: &Path, bytes: &[u8]) -> Result<(), String> {
     std::fs::write(path, bytes).map_err(|e| format!("cannot write '{}': {e}", path.display()))
 }
 
-/// A safe file name from a title (keeps Unicode letters).
+/// Longest file name made from a title: room for `.app`, `-linux.tar.gz` and the folders before it.
+const MAX_NAME: usize = 80;
+
+/// A safe file name from a title (keeps Unicode letters). Windows drops a dot or space at the end and cannot open a
+/// file named like a device.
 pub(crate) fn file_name(title: &str) -> String {
     let s: String =
         title.chars().map(|c| if c.is_alphanumeric() || matches!(c, ' ' | '-' | '_' | '.' | '(' | ')') { c } else { '_' }).collect();
-    let s = s.trim().trim_matches('.').to_string();
-    if s.is_empty() { "game".into() } else { s }
+    let edge = |c: char| c.is_whitespace() || c == '.';
+    let s: String = s.trim_matches(edge).chars().take(MAX_NAME).collect();
+    let s = s.trim_end_matches(edge);
+    let stem = s.split('.').next().unwrap_or(s).trim_end().to_ascii_uppercase();
+    let device = matches!(stem.as_str(), "CON" | "PRN" | "AUX" | "NUL")
+        || stem.strip_prefix("COM").or_else(|| stem.strip_prefix("LPT")).is_some_and(|n| matches!(n.as_bytes(), [b'1'..=b'9']));
+    if s.is_empty() {
+        "game".into()
+    } else if device {
+        format!("_{s}")
+    } else {
+        s.to_owned()
+    }
 }
 
 pub(crate) fn prepare_game_files(files: &mut Vec<PathBuf>) -> Result<(), String> {

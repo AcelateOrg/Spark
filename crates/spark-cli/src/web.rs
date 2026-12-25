@@ -83,9 +83,10 @@ pub fn run_json(args: &[String]) -> i32 {
             let mut value = util::json_error("build", &e);
             if let Some(object) = value.as_object_mut() {
                 object.insert("web".into(), serde_json::json!(true));
+                object.insert("exit_code".into(), serde_json::json!(util::EXIT_FAILED));
             }
             util::print_json(&value);
-            util::EXIT_USAGE
+            util::EXIT_FAILED
         }
     }
 }
@@ -251,8 +252,20 @@ fn build(args: &[String]) -> Result<Report, String> {
 
 /// The page of a game: its title and the icon of its tab.
 fn page(title: &str, icon: Option<&str>) -> String {
-    let icon = icon.map(|i| format!("<link rel=\"icon\" href=\"game/{}\" />\n", escape_html(&i.replace('\\', "/")))).unwrap_or_default();
+    let icon = icon.map(|i| format!("<link rel=\"icon\" href=\"game/{}\" />\n", escape_url(&i.replace('\\', "/")))).unwrap_or_default();
     INDEX_HTML.replace("{{ICON}}\n", &icon).replace("{{TITLE}}", &escape_html(title))
+}
+
+/// A path of the game as an address on the page: `#`, `?` and `%` in a file name are not marks of the address.
+fn escape_url(path: &str) -> String {
+    let mut out = String::with_capacity(path.len());
+    for b in path.bytes() {
+        match b {
+            b'a'..=b'z' | b'A'..=b'Z' | b'0'..=b'9' | b'/' | b'-' | b'_' | b'.' | b'~' => out.push(char::from(b)),
+            _ => out.push_str(&format!("%{b:02X}")),
+        }
+    }
+    out
 }
 
 /// Escapes the characters that cannot appear as-is in HTML text (`game.toml` `title` can be anything).

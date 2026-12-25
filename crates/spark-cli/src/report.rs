@@ -180,7 +180,7 @@ pub fn run(args: &[String]) -> i32 {
 /// Runs `path` once, headless, with the profiler and the renderer on, and builds the document. `Err` is a usage or
 /// environment problem (missing game, no GPU adapter), never a game failure.
 pub fn collect(path: &Path, opts: &Opts) -> Result<Report, String> {
-    let (dir, main) = game_location(path)?;
+    let (dir, main) = crate::util::game_location(path)?;
     let (w, h) = viewport(&opts.size)?;
     // The scripted input is read before the device is made: a bad file must not look like a GPU problem.
     let script = match &opts.input {
@@ -297,21 +297,6 @@ pub fn collect(path: &Path, opts: &Opts) -> Result<Report, String> {
     // The game owns the save file: dropping it flushes it (its Drop also stops the script workers).
     drop(game);
     Ok(Report { json: document, runs: RUNS_PER_INVOCATION, errors: problem.into_iter().collect() })
-}
-
-/// The game folder and its `main.luau`: a missing one names the command that creates a game.
-fn game_location(path: &Path) -> Result<(PathBuf, PathBuf), String> {
-    let main = if path.is_dir() { path.join("main.luau") } else { path.to_path_buf() };
-    let Some(parent) = main.parent() else {
-        return Err(format!("game folder not found: {}", path.display()));
-    };
-    let dir = if parent.as_os_str().is_empty() { Path::new(".") } else { parent };
-    let dir = dir.canonicalize().map_err(|e| format!("game folder not found: {}: {e}", dir.display()))?;
-    let main = dir.join(main.file_name().unwrap_or_default());
-    if !main.is_file() {
-        return Err(format!("no main.luau in '{}' (create a game with: spark new {})", dir.display(), path.display()));
-    }
-    Ok((dir, main))
 }
 
 /// `--size WxH`, both sides above 0: the validation (and the message) of `spark screenshot`.

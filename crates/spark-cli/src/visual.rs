@@ -132,7 +132,12 @@ fn run_problem(stderr: &str, dir: &Path) -> Problem {
             }
             problem
         }
-        None => Problem { file: String::new(), line: None, code: CLI_USAGE_CODE, message: tail(stderr, 20), node: None },
+        None => {
+            let message = tail(stderr, 20);
+            let said = message.lines().rev().map(|l| l.trim_start_matches("spark: "));
+            let code = said.filter_map(extract_registered_code).next().unwrap_or(CLI_USAGE_CODE);
+            Problem { file: String::new(), line: None, code, message, node: None }
+        }
     }
 }
 
@@ -142,7 +147,7 @@ fn missing_main(dir: &Path) -> Option<Problem> {
         return None;
     }
     let message = if dir.is_dir() {
-        format!("no main.luau in '{}' (create a game with: spark new {})", plain_path(dir), dir.display())
+        format!("no main.luau in '{}' (create a game with: spark new {})", plain_path(dir), shell_path(dir))
     } else {
         format!("game folder not found: '{}'", dir.display())
     };
@@ -597,12 +602,12 @@ fn diagnose_scene(scene: &Value, only: Option<&str>) -> Value {
         }
     }
 
-    let only = only.map(str::to_ascii_lowercase);
+    let only = only.map(str::to_lowercase);
     // An object script that raised explains more than any field: it is an error the run recorded, not a guess.
     for failure in scene.pointer("/sim/script_failures").and_then(Value::as_array).into_iter().flatten() {
         let object = failure.get("object").and_then(Value::as_str).unwrap_or("");
         if let Some(want) = &only
-            && !object.to_ascii_lowercase().contains(want.as_str())
+            && !object.to_lowercase().contains(want.as_str())
         {
             continue;
         }
@@ -622,7 +627,7 @@ fn diagnose_scene(scene: &Value, only: Option<&str>) -> Value {
     for o in objects {
         let name = o.get("name").and_then(Value::as_str).unwrap_or("");
         if let Some(want) = &only
-            && !name.to_ascii_lowercase().contains(want.as_str())
+            && !name.to_lowercase().contains(want.as_str())
         {
             continue;
         }
@@ -833,6 +838,11 @@ fn diagnose_to(mut args: Vec<String>, output: Output<'_>) -> i32 {
     if why {
         return explain_why(&scene, only.as_deref().unwrap_or_default(), &size, output);
     }
+    if let Some(only) = &only
+        && !why::named(&scene, only)
+    {
+        return unknown_object(&why::WhyError::missing(only), output);
+    }
     let report = diagnose_scene(&scene, only.as_deref());
     let ran = scene.pointer("/time/frame").and_then(Value::as_u64).unwrap_or(frames as u64);
     let errors = report.pointer("/summary/error").and_then(Value::as_u64).unwrap_or(0);
@@ -878,25 +888,27 @@ fn diagnose_to(mut args: Vec<String>, output: Output<'_>) -> i32 {
     if errors == 0 { EXIT_OK } else { EXIT_FAILED }
 }
 
+fn unknown_object(e: &why::WhyError, output: Output<'_>) -> i32 {
+    if output.is_json() {
+        output.write(&json!({
+            "command": "diagnose",
+            "ok": false,
+            "exit_code": EXIT_FAILED,
+            "code": e.code,
+            "error": e.message,
+        }));
+    } else {
+        eprintln!("spark diagnose: {}: {}", e.code, e.message);
+    }
+    EXIT_FAILED
+}
+
 /// `spark diagnose --why --object NAME`: why one object did not move, appear or fire, per system, from the dump the run
 /// produced. The codes come from the registry, so an agent can branch on them and a person can look up the fix.
 fn explain_why(scene: &Value, object: &str, size: &str, output: Output<'_>) -> i32 {
     let report = match why::why(scene, object) {
         Ok(report) => report,
-        Err(e) => {
-            if output.is_json() {
-                output.write(&json!({
-                    "command": "diagnose",
-                    "ok": false,
-                    "exit_code": EXIT_FAILED,
-                    "code": e.code,
-                    "error": e.message,
-                }));
-            } else {
-                eprintln!("spark diagnose: {}: {}", e.code, e.message);
-            }
-            return EXIT_FAILED;
-        }
+        Err(e) => return unknown_object(&e, output),
     };
     let ok = report["ok"].as_bool().unwrap_or(false);
     let code = if ok { EXIT_OK } else { EXIT_FAILED };

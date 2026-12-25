@@ -444,7 +444,11 @@ fn check_recording(
         return report;
     };
     if !main.is_file() {
-        let msg = format!("no main.luau in '{}' (create a game with: spark new {})", dir.display(), path.display());
+        let msg = format!(
+            "no main.luau in '{}' (create a game with: spark new {})",
+            crate::util::plain_path(&dir),
+            crate::util::shell_path(path)
+        );
         report.errors.push(problem("main.luau", None, &msg));
         return report;
     }

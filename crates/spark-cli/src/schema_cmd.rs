@@ -236,7 +236,11 @@ pub fn run(mut args: Vec<String>) -> i32 {
     }
     let json_out = take_flag(&mut args, "--json");
     if let Some(a) = args.first() {
-        eprintln!("spark schema: unexpected argument '{a}'\n{USAGE}");
+        let why = format!("unexpected argument '{a}'");
+        if json_out {
+            print_json(&json_error("schema", &why));
+        }
+        eprintln!("spark schema: {why}\n{USAGE}");
         return EXIT_USAGE;
     }
     let s = schema();

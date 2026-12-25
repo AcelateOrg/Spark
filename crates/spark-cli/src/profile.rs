@@ -76,16 +76,7 @@ pub fn run(args: &[String]) -> i32 {
 
 /// Runs the game at `path` headless with profiling on. `frames` may be 0 (start only, no measured frame).
 pub fn profile(path: &Path, frames: u32) -> Result<ProfiledRun, String> {
-    let main = if path.is_dir() { path.join("main.luau") } else { path.to_path_buf() };
-    let Some(parent) = main.parent() else {
-        return Err(format!("game folder not found: {}", path.display()));
-    };
-    let dir = if parent.as_os_str().is_empty() { Path::new(".") } else { parent };
-    let dir = dir.canonicalize().map_err(|e| format!("game folder not found: {}: {e}", dir.display()))?;
-    let main = dir.join(main.file_name().unwrap_or_default());
-    if !main.is_file() {
-        return Err(format!("no main.luau in '{}' (create a game with: spark new {})", dir.display(), path.display()));
-    }
+    let (dir, main) = crate::util::game_location(path)?;
     let manifest = crate::command_manifest(&dir)?;
     let asset_memory_limit = manifest.asset_memory_limit_bytes();
     let mut game =
