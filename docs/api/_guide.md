@@ -4649,6 +4649,9 @@ end
 - **Same game only:** a client of another game (`title` in game.toml, else the folder name), another Spark network
   version or a wrong `password` is refused, with the reason on both sides.
 - **Limits:** a peer that sends more than 2048 messages (or 1 MiB) between two frames is disconnected (`"flood"`).
+- **Players who cannot keep up:** a player for whom more than 4096 reliable messages or 4 MB wait is disconnected
+  (`"too slow"`), and nobody else notices. A message to someone who left a moment ago is dropped; one to a number that is no
+  player any more is an error.
 - **Failing handlers:** on a host, an error in `net.on` for a player's message is logged and the match goes on, so one
   player's data cannot stop it for everybody. On a client and in `spark test` it is an error as usual.
 - **Encryption:** everything after the greeting is encrypted and signed, with new keys for every connection: others on the
@@ -4682,6 +4685,7 @@ end
   `--password` (or `SPARK_RELAY_PASSWORD`) lets only hosts in that have `server = "password@meet.example.com:7790"`; guests
   need none. Whoever has the game files can read a password in them. `--rate` limits each relayed player (1024 KB per
   second), `--rooms` the hosts (1000), `--no-relay` turns the relay off. Traffic it carries counts twice, in and out.
+  When it is started again, the matches it carries go on after a second or two.
 - **Whose host is it?** By default a client trusts whoever answers at the address. To be sure, give the host a lasting
   identity and the clients its public key:
 
@@ -4701,7 +4705,7 @@ end
   that size belongs on a dedicated server (`spark serve`).
 - **Voice chat:** `voice.talk = input.down("v")` sends what the microphone hears while the key is held; silence is not sent.
   Every player hears the others at once. The host decides who hears whom, and the packets of others never reach a player
-  who may not hear them:
+  who may not hear them. It takes at most 75 voice packets a second from each player (speech is 50):
 
   ```lua
   voice.set("all", { range = 25, bend = true })
@@ -4751,7 +4755,10 @@ crate:destroy()                                 -- gone on every client too
 ```
 
 - The object and its children are sent as a scene document (meshes from files or primitives, prefabs, materials, bodies,
-  scripts, tags). Meshes and textures made by code cannot be sent: `net.replicate` says so.
+  scripts, tags). Meshes and textures made by code cannot be sent, nor can an object that takes more than 64 KiB with its
+  children (some 300 plain ones): `net.replicate` says so. Replicate the parts of something large one by one.
+- Thousands of objects go to a new player as fast as the connection takes them, in the order they were replicated. Until
+  an object has arrived, `net.rpc` on it does nothing for that player.
 - The transform (position to 1 mm, rotation, scale) always follows; `sync` lists other fields (`color`, script props
   ...). A field that does not exist is an error at `net.replicate`. Sync fields together must fit in 16,328 JSON bytes; send larger payloads separately.
 - `net.send_rate` (20 per second), `net.bandwidth` (64 KiB per second per client; what does not fit waits),
@@ -4991,6 +4998,8 @@ end
   else can change it. Only the boards named with `--board` exist
 - It listens on this computer only (`--listen 0.0.0.0` opens it) and speaks plain HTTP: put it behind a web server with a
   certificate (Caddy, nginx), the game accepts only `https://` outside of localhost
+- One address has at most 8 requests open at a time, and each may take 10 seconds. A web server on the same computer or in
+  the same local network has no such limit
 - The score is what the game says, and a changed game can say anything. Where that matters, let your game server count and
   submit the results
 - Any server can take its place: `GET /boards/<name>?limit=10[&around=<player>]` answers a list of

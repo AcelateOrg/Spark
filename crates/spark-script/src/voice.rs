@@ -22,6 +22,10 @@ const ROUTE_FOR: f64 = 0.25;
 const QUIET: f64 = 0.15;
 /// A microphone opened by `voice.talk` stays open this long after the button is let go: opening takes a while.
 const KEEP_OPEN: f64 = 10.0;
+/// Packets a second the host takes from one player, and how many at once after a hitch. Speech is 50 a second. Every
+/// packet goes to all who hear the player, so more would be a way to flood them.
+const PACKETS: f64 = 75.0;
+const PACKETS_AT_ONCE: f64 = 50.0;
 /// The number of the player's own voice with `voice.echo`.
 const ECHO: u32 = 0;
 
@@ -41,6 +45,8 @@ struct Peer {
     ear: Option<(Arc<Mutex<Listener>>, SoundId)>,
     level: f32,
     heard: f64,
+    /// Host: packets it may still send, and when that was counted.
+    credit: (f64, f64),
 }
 
 struct State {
@@ -248,6 +254,7 @@ impl State {
             ear: None,
             level: 0.0,
             heard: f64::NEG_INFINITY,
+            credit: (PACKETS_AT_ONCE, 0.0),
         })
     }
 }
@@ -339,6 +346,17 @@ pub(crate) fn received(lua: &Lua, from: u32, mut packet: Vec<u8>) -> LuaResult<(
     let Some(said) = read(&packet) else { return Ok(()) };
     let now = now(lua)?;
     if is_host {
+        {
+            let s = state(lua)?;
+            let mut s = s.borrow_mut();
+            let (credit, counted) = &mut s.peer(from).credit;
+            *credit = (*credit + (now - *counted).max(0.0) * PACKETS).min(PACKETS_AT_ONCE);
+            *counted = now;
+            if *credit < 1.0 {
+                return Ok(());
+            }
+            *credit -= 1.0;
+        }
         pass_on(lua, from, &packet, now)?;
         if !may_hear(lua, from, spark_net::HOST, now)? {
             return Ok(());

@@ -57,6 +57,10 @@ The simulation tick is a presentation/interpolation clock, not necessarily a uni
   malformed JSON, without updating freshness or pose. Limit per-object field payload; never truncate JSON.
 - Keep bounded bandwidth credit and round-robin scheduling. Account for message headers and measure
   transport overhead separately; key frames do not reset scheduling fairness.
+- A new player gets the replicated objects in their order, as many as fit into 256 KiB of waiting messages, then the next
+  ones. States, corrections and RPCs of an object that still waits are left out: its spawn tells how it is by then.
+- Changed objects are sent before those that are only refreshed by a key frame. One send in four begins with the
+  refreshes, so neither can hold up the other for good.
 - Define late join: a state arriving before its reliable spawn is ignored, and a subsequent refresh
   supplies a complete state. Test delayed spawn and despawn followed by index reuse.
 - Bump the protocol version when changing the wire contract and reject incompatible peers with a

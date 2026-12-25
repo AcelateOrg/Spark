@@ -43,7 +43,12 @@ struct Punch {
 }
 
 enum Job {
-    Host { password: Option<String>, state: ServerState, punches: Vec<Punch>, punched: Instant },
+    Host {
+        password: Option<String>,
+        state: ServerState,
+        punches: Vec<Punch>,
+        punched: Instant,
+    },
     Guest {
         room: Room,
         met: Option<u64>,
@@ -204,7 +209,8 @@ impl Party {
                 }
                 Some(Err(why)) if self.at.is_none() => return (out, self.fail(why)),
                 None if self.at.is_none() && now.duration_since(self.looked) >= SILENCE => {
-                    let why = format!("the address of the meeting server {} is still being looked up", self.name.as_deref().unwrap_or_default());
+                    let why =
+                        format!("the address of the meeting server {} is still being looked up", self.name.as_deref().unwrap_or_default());
                     return (out, self.fail(why));
                 }
                 _ => {}

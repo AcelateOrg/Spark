@@ -377,6 +377,8 @@ pub struct Net {
     counted: BTreeMap<PeerId, (usize, usize)>,
     /// Players that left by this side's own call (kick), reported by the next poll.
     left: Vec<(u32, String)>,
+    /// Players whose leaving the last poll reported.
+    gone: Vec<u32>,
     /// Connections that were refused: closed a second later, when the refusal had time to arrive.
     refused: Vec<(PeerId, Instant)>,
     /// The host's tick (set by the game every fixed step) and its rate.
@@ -504,6 +506,7 @@ impl Net {
             closed: false,
             counted: BTreeMap::new(),
             left: Vec::new(),
+            gone: Vec::new(),
             refused: Vec::new(),
             tick: 0,
             tick_rate: 60.0,
@@ -645,6 +648,7 @@ impl Net {
             closed: false,
             counted: BTreeMap::new(),
             left: Vec::new(),
+            gone: Vec::new(),
             refused: Vec::new(),
             tick: 0,
             tick_rate: 60.0,
@@ -764,6 +768,7 @@ impl Net {
                 return Err(format!("a client sends to the host only (player {HOST}), not to player {p}; the host can pass it on"));
             }
             Target::Peer(p) if known(&p) => vec![p],
+            Target::Peer(p) if self.is_gone(p) => return Ok(()),
             Target::Peer(p) => return Err(format!("no player {p} (players: {:?})", self.peers())),
         };
         if self.is_joining() {
@@ -823,10 +828,21 @@ impl Net {
         backlog.send(self.transport.as_mut(), link, channel, &packet).map_err(|e| e.to_string())
     }
 
+    /// [`Net::send_raw`] for a host that goes on whatever happens to one player: who has just left is passed over, and who
+    /// does not keep up with what must arrive is dropped.
+    pub fn post(&mut self, to: u32, bytes: &[u8], channel: Channel) {
+        if !self.is_gone(to) && self.send_raw(to, bytes, channel).is_err() && channel == Channel::Reliable {
+            self.drop_player(to, "too slow");
+        }
+    }
+
     /// Disconnects one client (host only); it hears `"kicked"`.
     pub fn kick(&mut self, player: u32) -> Result<(), String> {
         if !self.is_host() {
             return Err("only the host can kick".into());
+        }
+        if self.is_gone(player) {
+            return Ok(());
         }
         if !self.peers().contains(&player) {
             return Err(format!("no player {player}"));
@@ -858,6 +874,29 @@ impl Net {
 
     /// Everything that happened since the last call, in order.
     pub fn poll(&mut self) -> Vec<Event> {
+        let events = self.happened();
+        let left = events.iter().filter_map(|e| if let Event::Leave(id, _) = e { Some(*id) } else { None });
+        self.gone = left.collect();
+        events
+    }
+
+    /// Whether a player has just left, so that the game may not know it yet. What is sent to it is dropped: it is no mistake
+    /// of the game.
+    pub fn is_gone(&self, player: u32) -> bool {
+        self.gone.contains(&player) || self.left.iter().any(|(id, _)| *id == player)
+    }
+
+    /// Bytes of reliable messages that wait for a player. Whoever has much to send waits until there are few.
+    pub fn queued(&self, player: u32) -> usize {
+        match &self.side {
+            Side::Host { players, .. } => {
+                players.get(&player).map_or(0, |p| p.backlog.bytes + p.link.map_or(0, |link| self.transport.queued(link)))
+            }
+            Side::Client { server, backlog, .. } => backlog.bytes + self.transport.queued(*server),
+        }
+    }
+
+    fn happened(&mut self) -> Vec<Event> {
         let mut out: Vec<Event> = self.left.drain(..).map(|(p, r)| Event::Leave(p, r)).collect();
         if self.closed {
             return out;

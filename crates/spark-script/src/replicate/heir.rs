@@ -60,6 +60,7 @@ pub(crate) fn take_over(lua: &Lua, rep: &mut Replication, me: u32, rate: f64) ->
             fields: Vec::new(),
             past: VecDeque::new(),
             inherited: true,
+            failed: false,
         });
     }
     Ok(())

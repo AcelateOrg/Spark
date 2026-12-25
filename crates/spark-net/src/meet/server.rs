@@ -41,7 +41,15 @@ pub struct Limits {
 
 impl Default for Limits {
     fn default() -> Self {
-        Self { rooms: 1000, rooms_per_address: 50, calls_per_minute: 60, channels: 10_000, channels_per_address: 100, rate: 1024 * 1024, relay: true }
+        Self {
+            rooms: 1000,
+            rooms_per_address: 50,
+            calls_per_minute: 60,
+            channels: 10_000,
+            channels_per_address: 100,
+            rate: 1024 * 1024,
+            relay: true,
+        }
     }
 }
 

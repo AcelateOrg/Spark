@@ -1210,7 +1210,8 @@ impl Udp {
             if names.is_some() {
                 *trouble = Some("its name is still being looked up".into());
             }
-            let silent = || trouble.take().map_or_else(|| "the host did not answer".into(), |why| format!("the host did not answer, and {why}"));
+            let silent =
+                || trouble.take().map_or_else(|| "the host did not answer".into(), |why| format!("the host did not answer, and {why}"));
             let why = refused.take().map(|(why, _)| why).unwrap_or_else(silent);
             self.give_up(why);
         }
@@ -1285,6 +1286,10 @@ impl Udp {
 impl Transport for Udp {
     fn host_key(&self) -> Option<HostKey> {
         Udp::host_key(self)
+    }
+
+    fn queued(&self, peer: PeerId) -> usize {
+        self.conns.get(&peer).map_or(0, |c| c.queue_bytes)
     }
 
     fn send(&mut self, peer: PeerId, channel: Channel, bytes: &[u8]) -> Result<(), NetError> {

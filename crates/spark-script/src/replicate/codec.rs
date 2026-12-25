@@ -70,6 +70,14 @@ pub(super) fn spawn_message(lua: &Lua, oid: ObjectId, index: u16, incarnation: u
         if told.always {
             msg["always"] = json!(true);
         }
+        let size = msg.to_string().len();
+        if size > spark_net::MAX_MESSAGE {
+            return Err(rt(format!(
+                "net.replicate: the object with its children takes {} KiB, at most {} KiB can be sent; replicate its parts one by one or make them a prefab each side spawns",
+                size.div_ceil(1024),
+                spark_net::MAX_MESSAGE / 1024
+            )));
+        }
         Ok((node, msg))
     })
 }
