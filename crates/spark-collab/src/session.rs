@@ -1,6 +1,6 @@
 //! A session on its own thread. The editor asks with [`Ask`] and hears with [`News`]; nothing here waits for it.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::PathBuf;
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, TryRecvError, channel};
 use std::time::Duration;
@@ -299,7 +299,7 @@ struct Guests {
     net: Net,
     pipes: BTreeMap<u32, Pipe>,
     /// Files they asked for.
-    needs: HashMap<u32, VecDeque<String>>,
+    needs: HashMap<u32, BTreeSet<String>>,
     since: HashMap<u32, Instant>,
 }
 
@@ -433,7 +433,7 @@ impl Guests {
         for event in self.net.poll() {
             match event {
                 Event::Join(id) => {
-                    self.pipes.insert(id, Pipe::new(id));
+                    self.pipes.insert(id, Pipe::to_stranger(id));
                     self.since.insert(id, Instant::now());
                 }
                 Event::Leave(id, _) => {
@@ -453,8 +453,12 @@ impl Guests {
                     // Whoever is not let in has nothing to send but a greeting.
                     let read = pipe.receive(&bytes).and_then(|arrived| self.take(from, arrived, server));
                     if let Err(why) = read {
-                        log::warn!("collaboration: person {from}: {why}");
-                        let _ = self.net.kick(from);
+                        self.send_away(from, &why.to_string());
+                    }
+                    // At once, not after all that came in: one packet can ask for thousands of documents.
+                    self.hand_out(server, line);
+                    if self.pipes.get(&from).is_some_and(Pipe::is_choked) {
+                        self.send_away(from, "asks for more than it reads");
                     }
                 }
                 _ => {}
@@ -473,13 +477,21 @@ impl Guests {
         }
     }
 
+    /// Nothing more of them is looked at; `server` hears it from the network.
+    fn send_away(&mut self, who: u32, why: &str) {
+        log::warn!("collaboration: person {who}: {why}");
+        self.pipes.remove(&who);
+        self.needs.remove(&who);
+        let _ = self.net.kick(who);
+    }
+
     fn take(&mut self, from: u32, arrived: Option<Arrived>, server: &mut Server) -> wire::Read<()> {
         match arrived {
             None => {}
             Some(Arrived::File(bytes)) => server.blob(from, wire::decode::<Blob>(&bytes)?),
             Some(Arrived::Message(bytes)) => match wire::decode::<Up>(&bytes)? {
-                Up::Need { path } if server.is_member(from) && server.known().any(|p| *p == path) => {
-                    self.needs.entry(from).or_default().push_back(path);
+                Up::Need { path } if server.is_member(from) && server.knows(&path) => {
+                    self.needs.entry(from).or_default().insert(path);
                 }
                 up => server.handle(from, up),
             },
@@ -495,7 +507,8 @@ impl Guests {
         }
     }
 
-    fn deliver(&mut self, server: &mut Server, line: &Line) {
+    /// What the server has to say goes into the pipes.
+    fn hand_out(&mut self, server: &mut Server, line: &Line) {
         let mut refused = Vec::new();
         for (to, down) in std::mem::take(&mut server.out) {
             if to == HOST {
@@ -506,15 +519,30 @@ impl Guests {
                     _ => {}
                 }
             } else if let Some(pipe) = self.pipes.get_mut(&to) {
-                if matches!(down, Down::Refuse { .. }) {
-                    refused.push(to);
+                match down {
+                    Down::Refuse { .. } => refused.push(to),
+                    Down::Welcome { .. } => pipe.trust(),
+                    _ => {}
                 }
                 pipe.send(&down);
             }
         }
+        for id in refused {
+            // The answer has to arrive first.
+            self.since.insert(id, Instant::now() - Duration::from_secs(12));
+        }
+    }
+
+    fn deliver(&mut self, server: &mut Server, line: &Line) {
+        self.hand_out(server, line);
+        // A guest that does not read for long, while the others go on.
+        let choked: Vec<u32> = self.pipes.iter().filter(|(_, p)| p.is_choked()).map(|(id, _)| *id).collect();
+        for id in choked {
+            self.send_away(id, "too slow");
+        }
         for (id, pipe) in &mut self.pipes {
             while pipe.wants_file()
-                && let Some(path) = self.needs.get_mut(id).and_then(VecDeque::pop_front)
+                && let Some(path) = self.needs.get_mut(id).and_then(BTreeSet::pop_first)
             {
                 match files::read(server.files().root(), &path) {
                     Ok(Some(bytes)) => pipe.send_file(wire::encode(&Blob { path, base: None, mine: None, bytes })),
@@ -523,10 +551,6 @@ impl Guests {
                 }
             }
             pipe.flush(&mut self.net);
-        }
-        for id in refused {
-            // The answer has to arrive first.
-            self.since.insert(id, Instant::now() - Duration::from_secs(12));
         }
     }
 }

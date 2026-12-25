@@ -16,6 +16,10 @@ const FRAME: usize = 32 << 10;
 const AHEAD: usize = 512 << 10;
 /// The largest message that is not a file.
 const MESSAGE: usize = 128 << 20;
+/// ... to the host. Documents come from there; a guest sends edits, and 200,000 pasted objects are not more than this.
+const EDITS: usize = 32 << 20;
+/// ... from someone who has not been let in: a greeting.
+const GREETING: usize = 64 << 10;
 /// No answer for this long: asks whether frames got lost.
 const SILENCE: Duration = Duration::from_millis(1500);
 
@@ -44,11 +48,18 @@ pub enum Arrived {
 #[derive(Default)]
 struct Outgoing {
     queue: VecDeque<Vec<u8>>,
+    /// Bytes in `queue`.
+    size: usize,
     /// Of the first message.
     sent: usize,
 }
 
 impl Outgoing {
+    fn push(&mut self, message: Vec<u8>) {
+        self.size += message.len();
+        self.queue.push_back(message);
+    }
+
     fn next(&mut self) -> Option<(Vec<u8>, bool)> {
         let first = self.queue.front()?;
         let end = first.len().min(self.sent + FRAME);
@@ -56,7 +67,7 @@ impl Outgoing {
         let last = end == first.len();
         self.sent = end;
         if last {
-            self.queue.pop_front();
+            self.size -= self.queue.pop_front().map_or(0, |m| m.len());
             self.sent = 0;
         }
         Some((part, last))
@@ -79,6 +90,8 @@ pub struct Pipe {
     parts: Vec<u8>,
     file: Vec<u8>,
     owes: Option<bool>,
+    /// Bytes of a message that is not a file, and of a file.
+    most: (usize, usize),
 }
 
 impl Pipe {
@@ -96,20 +109,35 @@ impl Pipe {
             parts: Vec::new(),
             file: Vec::new(),
             owes: None,
+            most: (MESSAGE, LARGEST as usize + 4096),
         }
     }
 
+    /// To someone who has yet to say who they are.
+    pub fn to_stranger(peer: u32) -> Self {
+        Self { most: (GREETING, GREETING), ..Self::new(peer) }
+    }
+
+    pub fn trust(&mut self) {
+        self.most = (EDITS, LARGEST as usize + 4096);
+    }
+
+    /// More messages wait than anyone could need: the other side asks faster than it reads.
+    pub fn is_choked(&self) -> bool {
+        self.messages.size > 2 * MESSAGE
+    }
+
     pub fn send(&mut self, message: &impl Wire) {
-        self.messages.queue.push_back(crate::wire::encode(message));
+        self.messages.push(crate::wire::encode(message));
     }
 
     pub fn send_file(&mut self, message: Vec<u8>) {
-        self.files.queue.push_back(message);
+        self.files.push(message);
     }
 
     /// The next file can be read from disk: what waits would go out in one go.
     pub fn wants_file(&self) -> bool {
-        self.files.queue.len() < 64 && self.files.queue.iter().map(Vec::len).sum::<usize>() < AHEAD
+        self.files.queue.len() < 64 && self.files.size < AHEAD
     }
 
     pub fn is_idle(&self) -> bool {
@@ -155,7 +183,7 @@ impl Pipe {
                 }
                 self.next += 1;
                 self.owes = Some(self.owes == Some(true));
-                let (whole, most) = if bulk { (&mut self.file, LARGEST as usize + 4096) } else { (&mut self.parts, MESSAGE) };
+                let (whole, most) = if bulk { (&mut self.file, self.most.1) } else { (&mut self.parts, self.most.0) };
                 if whole.len() + bytes.len() > most {
                     return Err(BadMessage("it is too long"));
                 }
