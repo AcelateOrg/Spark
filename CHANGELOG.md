@@ -147,7 +147,6 @@ they report, then raise `spark = "..."` in `game.toml`. Moving from an early pre
 - `ReverbZone.preset` can be nil in strict Luau: a zone can now describe its own room.
 - The graphics card has to bind 26 textures at once in a shader. Cards that cannot are refused with a message.
 - Spark Editor: saved views open with Shift+B, because B shapes solids.
-- `spark build` leaves out `tests/` at the top of the game folder and warns about a script that needs a file from it.
 - Negative damping and bounciness are errors.
 - The hash of a package is made from the committed files. A hash made by 1.0.1 on a system that changes line ends can
   differ: publish the entry again.

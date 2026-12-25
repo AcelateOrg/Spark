@@ -124,10 +124,10 @@ You can keep editing while a build runs. A normal export checks the packaged Lua
 that passed validation. If a checked `.luau` file changes, appears or disappears, `SPK-1607` stops publication.
 Save your changes, then rebuild. This also applies to `--loose` and `--web`. It is not a lock on the editor or on assets.
 
-Left out: `tests/` and `tools/` at the top of the game folder (a script that still needs a file from `tests/` is
-reported), `dist/`, `screenshots/`, hidden files, `*.log`, `*.blend`, `*.psd`, ... and everything in
+Left out: `tools/`, `dist/`, `screenshots/`, hidden files, `*.log`, `*.blend`, `*.psd`, ... and everything in
 `exclude`. Executables use the static C runtime (no VC++ redistributable needed). Packing is not protection:
-the files can be extracted from the exe.
+the files can be extracted from the exe. Your `tests/` are shipped too, since a game may load modules from there: add
+`exclude = ["tests"]` when it does not.
 
 ### Errors
 
