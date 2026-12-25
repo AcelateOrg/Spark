@@ -120,8 +120,8 @@ where
                 }
             },
             move |e: cpal::Error| {
-                use cpal::ErrorKind::{DeviceChanged, Xrun};
-                if !matches!(e.kind(), Xrun | DeviceChanged) {
+                use cpal::ErrorKind::{DeviceChanged, RealtimeDenied, Xrun};
+                if !matches!(e.kind(), Xrun | DeviceChanged | RealtimeDenied) {
                     let _ = errors.try_send(Err(e.to_string()));
                 }
             },

@@ -135,8 +135,14 @@ impl DeviceProbe for kira::backend::cpal::CpalBackend {
     }
 
     fn stream_error(&mut self) -> Option<String> {
+        use kira::backend::cpal::cpal::ErrorKind::{DeviceChanged, RealtimeDenied, Xrun};
         let mut reported = None;
         while let Some(error) = self.pop_error() {
+            // The stream goes on after these: a late buffer is one click, and a reopened device would stop every sound.
+            if matches!(error.kind(), Xrun | DeviceChanged | RealtimeDenied) {
+                log::debug!("audio stream: {error}");
+                continue;
+            }
             reported = Some(error.to_string());
         }
         reported
