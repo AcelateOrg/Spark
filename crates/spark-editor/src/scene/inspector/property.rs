@@ -189,7 +189,7 @@ impl Menu {
                 if !menu.help.is_empty() {
                     ui.label(menu.help);
                 }
-                let unit = menu.meta.unit.map_or_else(String::new, |u| format!(" {}", u.symbol()));
+                let unit = menu.meta.unit.map_or_else(String::new, |u| format!(" {}", super::unit_symbol(u)));
                 ui.label(format!("{}: {}{unit}", t("inspect_ui.default_value"), value_text(&menu.default)));
             });
         });

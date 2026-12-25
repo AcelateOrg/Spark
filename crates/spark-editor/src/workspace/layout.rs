@@ -16,7 +16,7 @@ use crate::settings::Settings;
 use crate::theme::{self, icon};
 use crate::toasts::Toasts;
 
-use super::game::{GameState, SessionEvent};
+use super::game::{GameState, Platform, SessionEvent};
 use super::palette;
 use super::viewer::{Viewer, insert_presets};
 use super::viewport::ViewportEvent;
@@ -42,7 +42,8 @@ impl Action {
                     | crate::keys::Cmd::FirstFrame
                     | crate::keys::Cmd::Reload
                     | crate::keys::Cmd::Check
-            ) | Self::SaveActive
+            ) | Self::ExtensionCommand(_)
+                | Self::SaveActive
                 | Self::SaveScene
                 | Self::SaveAll
                 | Self::SaveAllAndCloseProject
@@ -56,7 +57,7 @@ impl Action {
                 | Self::Reload
                 | Self::ReloadViewport
                 | Self::Check
-                | Self::Build
+                | Self::Build(_)
                 | Self::ConfirmLaunch(_)
         )
     }
@@ -78,6 +79,7 @@ impl Workspace {
             settings.ai_endpoint = Some(self.assistant.endpoint.clone());
         }
         self.viewport.set_gpu(gpu);
+        crate::preview::gpu::share(&ctx, gpu);
         self.scene_view.set_gpu(gpu);
         self.assets.set_gpu(gpu);
         self.material_preview.set_gpu(gpu);
@@ -95,6 +97,10 @@ impl Workspace {
         }
         self.play_key = settings.play_key;
         self.poll(toasts);
+        let mut actions = self.run_extensions(&ctx, toasts);
+        self.poll_debugger(&ctx, toasts);
+        self.poll_git(&ctx, toasts);
+        self.poll_packages(&ctx, toasts);
         if !self.viewport.play_active() && self.before_play.is_some() {
             self.return_from_play();
         }
@@ -106,7 +112,6 @@ impl Workspace {
             self.assistant_send(text, settings, true);
         }
 
-        let mut actions = Vec::new();
         if !tab_visible(&self.dock, &Tab::Viewport) {
             self.viewport.release_focus(ui.ctx());
         }
@@ -162,9 +167,13 @@ impl Workspace {
             }
         }
 
+        self.debugger.window(&ctx);
         crate::scene::set_finish_edit(&ctx, false);
         let rejected = actions.iter().any(|a| matches!(a, Action::Toast(true, _)));
         let mut result = self.dialogs(&ctx, settings, &mut actions);
+        if close {
+            self.finish_paint(toasts);
+        }
         for action in actions {
             if action.needs_scene_input()
                 && (rejected || self.editing_scene())
@@ -236,9 +245,11 @@ impl Workspace {
                         self.failed_nodes.insert(id);
                     }
                 }
-                SessionEvent::BuildDone(ok) => {
+                SessionEvent::BuildDone { ok, platform } => {
                     self.problems.finish_build(ok);
-                    if ok {
+                    if ok && platform == Platform::Browser {
+                        toasts.success(t("game.web_ok"));
+                    } else if ok {
                         toasts.success(tf("game.build_ok_path", &[("path", &self.project.root.join("dist").display())]));
                     } else {
                         toasts.error(t("game.build_failed_toast"));
@@ -311,15 +322,15 @@ impl Workspace {
             self.viewport.files_changed(&changes);
             self.assets.files_changed(&changes);
             self.explorer.invalidate();
+            self.git.touch();
             for doc in self.docs.iter_mut() {
                 if changes.contains(&doc.path) && !doc.on_disk_change() {
                     log::info!("{} was removed on disk", doc.path.display());
                 }
-                if let Some(tiles) = doc.tiles_mut() {
-                    tiles.files_changed(&changes);
-                }
+                doc.files_changed(&changes);
             }
             self.scene_files_changed(&changes, toasts);
+            self.extensions.files_changed(&changes, &self.local.state.extension_settings);
         }
     }
 
@@ -348,6 +359,10 @@ impl Workspace {
                 Err(e) => toasts.error(e),
             },
             DiskChange::Conflict => doc.conflict = true,
+            DiskChange::Removed => {
+                doc.file_removed();
+                toasts.warning(tf("scene.removed", &[("name", &doc.file_name())]));
+            }
         }
         for error in doc.refresh_render_assets(changes) {
             toasts.error(error);
@@ -373,7 +388,7 @@ impl Workspace {
         // A map can stay visible in a second split while Game or a studio owns
         // the sidebars. The last open document is not the active work surface.
         let Tab::Doc(path) = self.work_tab()? else { return None };
-        super::tilemap::is_map(path).then(|| path.clone())
+        (super::tilemap::is_map(path) || super::file_view::has_view(path)).then(|| path.clone())
     }
 
     /// These commands act on the editable scene only. In particular,
@@ -485,7 +500,7 @@ impl Workspace {
             });
             ui.menu_button(t("shell.edit"), |ui| {
                 if let Some(path) = self.context_doc() {
-                    if self.docs.get(&path).is_some_and(|doc| doc.is_tilemap()) {
+                    if self.docs.get(&path).is_some_and(|doc| doc.is_visual()) {
                         for (label, key, redo) in [(t("scene.undo"), Cmd::Undo, false), (t("scene.redo"), Cmd::Redo, true)] {
                             if item(ui, label, &key.keys(), true)
                                 && let Some(doc) = self.docs.get_mut(&path)
@@ -589,7 +604,10 @@ impl Workspace {
                     actions.push(Action::Check);
                 }
                 if item(ui, &format!("{} {}", icon::BUILD, t("game.build")), "", self.game.write_blocker().is_none()) {
-                    actions.push(Action::Build);
+                    actions.push(Action::Build(Platform::Desktop));
+                }
+                if item(ui, &format!("{} {}", icon::BUILD, t("game.build_web")), "", self.game.write_blocker().is_none()) {
+                    actions.push(Action::Build(Platform::Browser));
                 }
                 if item(ui, &format!("{}   {}", icon::FOLDER, t("menu.open_dist")), "", root.join("dist").is_dir()) {
                     actions.push(Action::Reveal(root.join("dist")));
@@ -625,12 +643,18 @@ impl Workspace {
                     (Tab::Console, t("tab.console"), ""),
                     (Tab::Problems, t("tab.problems"), ""),
                     (Tab::Debug, t("tab.debug"), ""),
+                    (Tab::Debugger, t("debugger.title"), ""),
+                    (Tab::Git, t("git.title"), ""),
+                    (Tab::Packages, t("packages.title"), ""),
                     (Tab::Profiler, t("tab.profiler"), ""),
+                    (Tab::Timeline, t("tab.timeline"), ""),
                     (Tab::Scene, t("tab.scene"), ""),
                 ] {
                     let keys = match tab {
                         Tab::Assistant => Cmd::Assistant.keys(),
                         Tab::History => Cmd::History.keys(),
+                        Tab::Debugger => Cmd::Debugger.keys(),
+                        Tab::Git => Cmd::Git.keys(),
                         _ => shortcut.to_owned(),
                     };
                     if item(ui, label, &keys, true) {
@@ -641,6 +665,7 @@ impl Workspace {
                     for (tab, label) in [
                         (Tab::MaterialPreview, t("tab.material_preview")),
                         (Tab::AnimationPreview, t("tab.animation_preview")),
+                        (Tab::StateGraph, t("tab.state_graph")),
                         (Tab::ParticlePreview, t("tab.particle_preview")),
                     ] {
                         if item(ui, label, "", true) {
@@ -649,6 +674,7 @@ impl Workspace {
                     }
                 });
             });
+            ui.menu_button(t("menu.extensions"), |ui| self.extensions_menu(ui, actions));
             ui.menu_button(t("menu.help"), |ui| {
                 let docs = root.join("docs");
                 if item(ui, &format!("{}   {}", icon::FILE_TEXT, t("menu.api_docs")), "", docs.is_dir()) {
@@ -738,7 +764,7 @@ impl Workspace {
         let ai_ready = if tab_visible(&self.dock, &Tab::Assistant) { self.assistant_ready() } else { Ok(()) };
         // The last script remains the save target while other tabs have focus.
         // Only a *visible* tile map takes over the scene sidebars.
-        let tilemap = self.visible_map().filter(|path| self.docs.get(path).is_some_and(|d| d.is_tilemap()));
+        let tilemap = self.visible_map().filter(|path| self.docs.get(path).is_some_and(|d| d.is_visual()));
         let asset = self.visible_asset().map(std::path::Path::to_path_buf);
         let drawer = self.drawer_state().map(|(tab, folded)| (tab.clone(), folded));
         let current = self.work_tab().cloned();
@@ -753,6 +779,7 @@ impl Workspace {
                 _ => None,
             })
             .collect();
+        let play_panels = tilemap.is_none() && self.play_panels();
         let mut viewer = Viewer {
             open_paths,
             dock_groups,
@@ -762,9 +789,10 @@ impl Workspace {
             clicked_work: None,
             drawer,
             root: &self.project.root,
+            extensions: &mut self.extensions,
             tilemap: tilemap.as_deref(),
             asset: asset.as_deref(),
-            play_panels: tilemap.is_none() && self.play_panels(),
+            play_panels,
             live_behind: self.live_behind,
             docs: &mut self.docs,
             drafts: &self.drafts,
@@ -773,6 +801,9 @@ impl Workspace {
             problems: &mut self.problems,
             profiler: &mut self.profiler,
             game: &mut self.game,
+            git: &mut self.git,
+            packages: &mut self.packages,
+            debugger: &mut self.debugger,
             viewport: &mut self.viewport,
             assets: &mut self.assets,
             scene: &mut self.scene,
@@ -788,6 +819,8 @@ impl Workspace {
             failed_nodes: &self.failed_nodes,
             scene_events: Vec::new(),
             history: &mut self.history,
+            sequencer: &mut self.sequencer,
+            state_graph: &mut self.state_graph,
             pinned_tabs: &self.local.state.pinned_tabs,
             hovered: None,
             clicked_scene: None,

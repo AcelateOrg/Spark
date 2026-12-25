@@ -4,14 +4,14 @@ use glam::{EulerRot, Mat4, Quat, Vec3};
 use spark_reflect::{Reflect, ReflectEnum, ReflectError, Value};
 
 use crate::anim_graph::AnimMachine;
-use crate::assets::{CubemapId, MeshId};
+use crate::assets::{CubemapId, MeshId, TextureId};
 use crate::camera::{Camera, CameraNode};
 use crate::camera_rig::CameraRigComponent;
 use crate::cloth::Cloth;
 use crate::color::Color;
 use crate::decal::DecalComponent;
 use crate::destruction::DestructibleOptions;
-use crate::material::Material;
+use crate::material::{ALL_LAYERS, Material};
 use crate::math::look_rotation;
 use crate::mesh::Aabb;
 use crate::nav::{NavAgent, NavObstacle};
@@ -20,6 +20,7 @@ use crate::particles::ParticleSpec;
 use crate::physics::Body;
 use crate::physics2d::Body2d;
 use crate::reflection_probe::{ProbeEdits, ReflectionProbe, ReflectionProbeComponent};
+use crate::scene_lookup::Lookup;
 use crate::spline::Spline;
 use crate::terrain::{TerrainComponent, TerrainId};
 use crate::trail::TrailSpec;
@@ -164,6 +165,8 @@ pub struct Object {
     /// The terrain this object belongs to (`None` = not terrain). Chunks are drawn through it; the terrain's
     /// invisible collider object carries it so the physics backend builds a heightfield. Not saved or reflected.
     pub(crate) terrain: Option<TerrainId>,
+    /// Which collision tile of a big terrain it is.
+    pub(crate) terrain_tile: Option<u32>,
     /// Verlet cloth (`None` = none): the `cloth` component, stepped by [`crate::cloth`] and drawn as this object's mesh.
     pub cloth: Option<Cloth>,
     /// Light emitted from the object's position (spot lights shine along -Z).
@@ -181,6 +184,12 @@ pub struct Object {
     pub decal: Option<DecalComponent>,
     /// Authored reflection probe component.
     pub reflection_probe: Option<ReflectionProbeComponent>,
+    /// Water with its surface at the object.
+    pub water: Option<crate::scenery::WaterComponent>,
+    /// Plants growing on the terrain of the object or of one above it.
+    pub foliage: Option<crate::scenery::FoliageComponent>,
+    /// Hair or fur growing on the mesh (`None` = none): the `hair` component, see [`crate::hair`].
+    pub hair: Option<Box<crate::hair::HairComponent>>,
     /// Authored camera rig component.
     pub camera_rig: Option<CameraRigComponent>,
     /// Authored destructible fracture component.
@@ -189,6 +198,16 @@ pub struct Object {
     pub terrain_spec: Option<TerrainComponent>,
     /// Authored navigation agent component.
     pub nav_agent: Option<NavAgent>,
+    /// Moves properties, clips, sounds and cameras over time: the `sequence` component.
+    pub sequence: Option<crate::sequence::Sequence>,
+    /// What it plays: the `sound` component.
+    pub sound: Option<crate::audio::SoundEmitter>,
+    /// Bends and wobbles instead of being rigid: the `soft_body` component.
+    pub soft_body: Option<crate::soft::SoftBody>,
+    /// A level of pieces on a grid: the `blocks` component.
+    pub blocks: Option<crate::blocks::Blocks>,
+    /// A form of flat faces that can be reshaped: the `solid` component. It makes the mesh.
+    pub solid: Option<crate::solid::Solid>,
     /// Authored navigation obstacle component.
     pub nav_obstacle: Option<NavObstacle>,
     /// Script attached to the object (`None` = none). Changed through [`Scene::set_script`] (or set before
@@ -227,6 +246,42 @@ pub struct Interp {
 }
 
 impl Object {
+    /// Nothing but a name, a place and children.
+    pub(crate) fn is_plain(&self) -> bool {
+        self.mesh.is_none()
+            && self.body.is_none()
+            && self.body2d.is_none()
+            && self.vehicle.is_none()
+            && self.terrain.is_none()
+            && self.terrain_spec.is_none()
+            && self.cloth.is_none()
+            && self.light.is_none()
+            && self.emitter.is_none()
+            && self.trail.is_none()
+            && self.spline.is_none()
+            && self.animator.is_none()
+            && self.decal.is_none()
+            && self.reflection_probe.is_none()
+            && self.water.is_none()
+            && self.foliage.is_none()
+            && self.hair.is_none()
+            && self.camera_rig.is_none()
+            && self.camera.is_none()
+            && self.nav_agent.is_none()
+            && self.sequence.is_none()
+            && self.sound.is_none()
+            && self.soft_body.is_none()
+            && self.blocks.is_none()
+            && self.solid.is_none()
+            && self.nav_obstacle.is_none()
+            && self.script.is_none()
+    }
+
+    /// A mesh a tool shows for a while: it is not found, not picked and not saved.
+    pub fn helper(parent: ObjectId, mesh: MeshId, material: Material) -> Self {
+        Self { transient: true, parent: Some(parent), mesh: Some(mesh), material, ..Self::empty() }
+    }
+
     /// Empty object (a group / pivot).
     pub fn empty() -> Self {
         Self {
@@ -240,6 +295,7 @@ impl Object {
             body2d: None,
             vehicle: None,
             terrain: None,
+            terrain_tile: None,
             cloth: None,
             light: None,
             emitter: None,
@@ -248,10 +304,18 @@ impl Object {
             animator: None,
             decal: None,
             reflection_probe: None,
+            water: None,
+            foliage: None,
+            hair: None,
             camera_rig: None,
             destructible: None,
             terrain_spec: None,
             nav_agent: None,
+            sequence: None,
+            sound: None,
+            soft_body: None,
+            blocks: None,
+            solid: None,
             nav_obstacle: None,
             script: None,
             camera: None,
@@ -280,6 +344,11 @@ impl Object {
     /// The terrain this object belongs to, if any (chunks and the invisible heightfield collider).
     pub fn terrain(&self) -> Option<TerrainId> {
         self.terrain
+    }
+
+    /// Which collision tile of a big terrain the object is (see [`crate::Terrain::tile`]).
+    pub fn terrain_tile(&self) -> Option<usize> {
+        self.terrain_tile.map(|i| i as usize)
     }
 
     /// The tags of the object, in the order they were added.
@@ -326,6 +395,11 @@ impl Object {
     /// largest distance not above `distance`, or [`Object::mesh`] when none is reached.
     pub fn mesh_at(&self, distance: f32) -> Option<MeshId> {
         self.lod.iter().filter(|(d, _)| *d <= distance).max_by(|a, b| a.0.total_cmp(&b.0)).map(|(_, m)| *m).or(self.mesh)
+    }
+
+    /// The distance at which the level drawn at `distance` begins, or `None` while that is [`Object::mesh`].
+    pub fn lod_start(&self, distance: f32) -> Option<f32> {
+        self.lod.iter().map(|l| l.0).filter(|d| *d <= distance).max_by(f32::total_cmp)
     }
 
     /// Direct children of this object.
@@ -434,15 +508,25 @@ pub enum LightKind {
         #[reflect(range = 0.0..=1.0, clamp, step = 0.01, lua = "softness", default = 0.3)]
         softness: f32,
     },
+    /// Glowing rectangle in the object's XY plane that shines along its -Z: a window, a screen, a ceiling panel.
+    #[reflect(name = "rect")]
+    Rect {
+        /// Side along the object's X in meters.
+        #[reflect(range = 0.01..=1000.0, clamp, unit = "m", lua = "width", default = 1.0)]
+        width: f32,
+        /// Side along the object's Y in meters.
+        #[reflect(range = 0.01..=1000.0, clamp, unit = "m", lua = "height", default = 1.0)]
+        height: f32,
+    },
 }
 
-/// Point or spot light attached to an object. Reaches exactly `range` meters (smooth falloff).
+/// Point, spot or rectangle light attached to an object. Reaches exactly `range` meters (smooth falloff).
 ///
 /// The `lua` names of its fields are members of the Luau `obj.light` handle (`obj.light.intensity`), not of the
 /// object itself (`obj.color` is the material color).
 #[derive(Clone, Copy, Debug, PartialEq, Reflect)]
 pub struct Light {
-    /// Point or spot (Luau: `light.type`, `"point"` / `"spot"`).
+    /// Point, spot or rectangle (Luau: `light.type`, `"point"` / `"spot"` / `"rect"`).
     #[reflect(lua = "type")]
     pub kind: LightKind,
     /// Light color.
@@ -454,9 +538,24 @@ pub struct Light {
     /// Distance in meters where the light has faded out completely. Must be 0.01 m or more.
     #[reflect(range = 0.01..=f32::MAX, clamp, unit = "m", lua = "range")]
     pub range: f32,
-    /// Casts shadows (a cube shadow map, see `RenderSettings::light_shadows`).
+    /// Casts shadows (see `RenderSettings::light_shadows`).
     #[reflect(lua = "shadows")]
     pub shadows: bool,
+    /// Render layers the light works on, one bit each: it lights, and takes shadows from, only objects that share a
+    /// layer with it (`Material::layers`).
+    #[reflect(lua = "layers")]
+    pub layers: u32,
+    /// Picture the light is multiplied by, like a slide in a projector: stretched over the cone of a spot light, wrapped
+    /// around a point light (longitude / latitude), shown on the face of a rectangle light.
+    #[reflect(transient, lua = "cookie")]
+    pub cookie: Option<TextureId>,
+    /// Measured distribution of a real lamp, loaded from an `.ies` file: how bright the light is in each direction.
+    #[reflect(transient, lua = "profile")]
+    pub profile: Option<TextureId>,
+    /// The light of this lamp on what stands still comes from `graphics.lightmap`, shadows included: many such lamps
+    /// cost little. Things that move are still lit live.
+    #[reflect(lua = "baked")]
+    pub baked: bool,
 }
 
 impl Default for Light {
@@ -468,18 +567,27 @@ impl Default for Light {
 
 impl Light {
     /// Upper limit of point / spot lights one frame sends to the shader. This is the size of the per-frame light
-    /// storage buffer (16 KiB at 64 bytes per light); a frame with more visible lights keeps the closest and
+    /// storage buffer (96 KiB at 96 bytes per light); a frame with more visible lights keeps the closest and
     /// reports the rest as dropped (see `FrameStats::lights_dropped`).
-    pub const MAX_VISIBLE: usize = 256;
+    pub const MAX_VISIBLE: usize = 1024;
     /// Upper limit of `RenderSettings::light_shadows`.
-    pub const MAX_SHADOWED: usize = 8;
+    pub const MAX_SHADOWED: usize = 256;
 
     pub fn point(color: Color, intensity: f32, range: f32) -> Self {
-        Self { kind: LightKind::Point, color, intensity, range, shadows: false }
+        Self::of(LightKind::Point, color, intensity, range)
     }
 
     pub fn spot(color: Color, intensity: f32, range: f32, angle: f32, softness: f32) -> Self {
-        Self { kind: LightKind::Spot { angle, softness }, color, intensity, range, shadows: false }
+        Self::of(LightKind::Spot { angle, softness }, color, intensity, range)
+    }
+
+    /// A glowing rectangle of `width` x `height` meters. Intensity is the brightness of its surface.
+    pub fn rect(color: Color, intensity: f32, range: f32, width: f32, height: f32) -> Self {
+        Self::of(LightKind::Rect { width, height }, color, intensity, range)
+    }
+
+    fn of(kind: LightKind, color: Color, intensity: f32, range: f32) -> Self {
+        Self { kind, color, intensity, range, shadows: false, layers: ALL_LAYERS, cookie: None, profile: None, baked: false }
     }
 }
 
@@ -492,12 +600,15 @@ pub struct Sun {
     pub color: Color,
     /// Brightness multiplier.
     pub intensity: f32,
+    /// Render layers the sun lights, one bit each: objects on none of them stay unlit by it.
+    #[reflect(lua = "layers")]
+    pub layers: u32,
 }
 
 impl Default for Sun {
     /// The sun of a new [`Scene`].
     fn default() -> Self {
-        Self { direction: Vec3::new(-0.4, -1.0, -0.3), color: Color::WHITE, intensity: 1.0 }
+        Self { direction: Vec3::new(-0.4, -1.0, -0.3), color: Color::WHITE, intensity: 1.0, layers: ALL_LAYERS }
     }
 }
 
@@ -618,7 +729,16 @@ struct Slot {
 
 impl Slot {
     fn has_runtime_component(&self) -> bool {
-        self.object.as_ref().is_some_and(|o| o.emitter.is_some() || o.trail.is_some() || o.animator.is_some())
+        self.object.as_ref().is_some_and(|o| {
+            o.emitter.is_some()
+                || o.trail.is_some()
+                || o.animator.is_some()
+                || o.sequence.is_some()
+                || o.sound.is_some()
+                || o.soft_body.is_some()
+                || o.blocks.is_some()
+                || o.solid.is_some()
+        })
     }
 
     fn track_body_edit(&mut self, index: u32, candidates: &mut Vec<u32>, bodies: &mut BodySlots) {
@@ -648,9 +768,11 @@ impl Slot {
 static NEXT_GENERATION: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
 
 /// All objects plus camera and lighting.
-#[derive(Clone, Debug)]
+#[derive(Debug)]
 pub struct Scene {
     slots: Vec<Slot>,
+    /// Finds objects by name and tag ([`Scene::find`]).
+    lookup: Lookup,
     /// Authored emitters, trails and animators, plus slots exposed mutably since the last sync.
     /// Derived, never part of a snapshot. Slot reuse is resolved against the current generation.
     runtime_candidates: Vec<u32>,
@@ -697,6 +819,37 @@ fn next_revision() -> u64 {
     NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
 }
 
+impl Clone for Scene {
+    fn clone(&self) -> Self {
+        let mut lookup = Lookup::default();
+        lookup.reset(self.slots.len());
+        Self {
+            slots: self.slots.clone(),
+            lookup,
+            runtime_candidates: self.runtime_candidates.clone(),
+            runtime_revision: self.runtime_revision,
+            interp_candidates: self.interp_candidates.clone(),
+            body_slots: self.body_slots.clone(),
+            retired: self.retired.clone(),
+            free: self.free.clone(),
+            count: self.count,
+            camera: self.camera,
+            sun: self.sun,
+            ambient: self.ambient,
+            background: self.background,
+            fog: self.fog,
+            sky: self.sky,
+            scripted: self.scripted.clone(),
+            script_seq: self.script_seq,
+            script_epoch: self.script_epoch,
+            camera_nodes: self.camera_nodes.clone(),
+            script_props_changed: self.script_props_changed.clone(),
+            root_seq: self.root_seq,
+            revision: self.revision,
+        }
+    }
+}
+
 impl Default for Scene {
     fn default() -> Self {
         Self::new()
@@ -707,6 +860,7 @@ impl Scene {
     pub fn new() -> Self {
         Self {
             slots: Vec::new(),
+            lookup: Lookup::default(),
             runtime_candidates: Vec::new(),
             runtime_revision: 0,
             interp_candidates: Vec::new(),
@@ -889,6 +1043,7 @@ impl Scene {
             lens.near = cam.near;
             lens.far = cam.far;
             lens.ortho = cam.ortho;
+            lens.layers = cam.layers;
         }
         true
     }
@@ -1008,6 +1163,7 @@ impl Scene {
             });
             ObjectId::from_raw(self.slots.len() as u32 - 1, generation)
         };
+        self.lookup.touch(id.index());
         let slot = &mut self.slots[id.index() as usize];
         if slot.has_runtime_component() {
             slot.track_runtime(id.index(), &mut self.runtime_candidates);
@@ -1073,6 +1229,7 @@ impl Scene {
                 }
                 let Some(object) = slot.object.take() else { continue };
                 self.body_slots.remove(id.index());
+                self.lookup.touch(id.index());
                 slot.probe_edits = None;
                 scripts += u64::from(object.script.is_some());
                 cameras |= object.camera.is_some();
@@ -1135,6 +1292,7 @@ impl Scene {
             self.free.push(i as u32);
         }
         self.free.reverse();
+        self.lookup.reset(0);
         self.count = 0;
         self.camera_nodes.clear();
         if !self.scripted.is_empty() {
@@ -1182,7 +1340,8 @@ impl Scene {
         let slot = self.slots.get_mut(id.index() as usize).filter(|s| s.generation == id.generation())?;
         slot.object.as_ref()?;
         if COMPONENTS {
-            // Callers of get_mut (including IndexMut) can replace components.
+            // Callers of get_mut (including IndexMut) can replace components, the name and the tags.
+            self.lookup.touch(id.index());
             slot.track_runtime(id.index(), &mut self.runtime_candidates);
             slot.track_body_edit(id.index(), &mut self.interp_candidates, &mut self.body_slots);
         } else if self.runtime_revision == previous {
@@ -1200,6 +1359,13 @@ impl Scene {
     pub fn reflection_probe_revision(&self, id: ObjectId) -> u64 {
         let Some(slot) = self.slots.get(id.index() as usize).filter(|s| s.generation == id.generation()) else { return 0 };
         slot.probe_edits.as_ref().map_or(0, |edits| edits.compatible_since(self.probe_before_draw(id)))
+    }
+
+    /// The objects with a soft body, in the order of their ids.
+    pub fn soft_objects(&mut self) -> Vec<ObjectId> {
+        let mut out: Vec<ObjectId> = self.runtime_objects().filter(|(_, o)| o.soft_body.is_some()).map(|(id, _)| id).collect();
+        out.sort_unstable();
+        out
     }
 
     /// The same order as Scene::iter, restricted to objects the three runtime sync passes need.
@@ -1234,6 +1400,13 @@ impl Scene {
         self.slots.iter().enumerate().filter_map(|(i, s)| s.object.as_ref().map(|o| (ObjectId::from_raw(i as u32, s.generation), o)))
     }
 
+    /// The objects of [`Scene::iter`] whose index is in `indices`: for work on several threads.
+    pub fn iter_range(&self, indices: std::ops::Range<usize>) -> impl Iterator<Item = (ObjectId, &Object)> {
+        let start = indices.start;
+        let slots = self.slots.get(indices).unwrap_or_default().iter().enumerate();
+        slots.filter_map(move |(i, s)| s.object.as_ref().map(|o| (ObjectId::from_raw((start + i) as u32, s.generation), o)))
+    }
+
     /// Objects carrying a 3D or 2D body, in [`Scene::iter`] order, including helper bodies.
     /// Reads direct edits immediately, even between fixed steps or when physics is paused.
     pub fn body_objects(&self) -> impl Iterator<Item = (ObjectId, &Object)> {
@@ -1252,7 +1425,35 @@ impl Scene {
 
     /// First object of the game with this name (engine helpers are not found).
     pub fn find(&self, name: &str) -> Option<ObjectId> {
-        self.objects().find(|(_, o)| o.name == name).map(|(id, _)| id)
+        // Unnamed objects are not indexed: nobody looks for them, and a big level has thousands.
+        if name.is_empty() {
+            return self.objects().find(|(_, o)| o.name.is_empty()).map(|(id, _)| id);
+        }
+        self.indexed(name, false).next()
+    }
+
+    /// Every object of the game with this name, in [`Scene::iter`] order.
+    pub fn find_all(&self, name: &str) -> Vec<ObjectId> {
+        if name.is_empty() {
+            return self.objects().filter(|(_, o)| o.name.is_empty()).map(|(id, _)| id).collect();
+        }
+        self.indexed(name, false).collect()
+    }
+
+    /// Every object of the game with this tag, in [`Scene::iter`] order.
+    pub fn find_all_tagged(&self, tag: &str) -> Vec<ObjectId> {
+        self.indexed(tag, true).collect()
+    }
+
+    fn indexed(&self, text: &str, tag: bool) -> impl Iterator<Item = ObjectId> {
+        let object = |index: u32| self.slots.get(index as usize).and_then(|slot| slot.object.as_ref());
+        let found = self.lookup.slots(text, tag, object);
+        found.into_iter().filter_map(move |index| {
+            let slot = &self.slots[index as usize];
+            let object = slot.object.as_ref()?;
+            let same = if tag { object.has_tag(text) } else { object.name == text };
+            (same && !object.transient).then(|| ObjectId::from_raw(index, slot.generation))
+        })
     }
 
     pub fn children(&self, id: ObjectId) -> Vec<ObjectId> {
@@ -1383,6 +1584,17 @@ impl Scene {
         m
     }
 
+    /// [`Self::world_matrix`] between the last two physics steps, where the object is drawn.
+    pub fn render_matrix(&self, id: ObjectId, alpha: f32) -> Mat4 {
+        let mut m = Mat4::IDENTITY;
+        let mut next = Some(id);
+        while let Some(o) = next.and_then(|id| self.get(id)) {
+            m = o.render_local_matrix(alpha) * m;
+            next = o.parent;
+        }
+        m
+    }
+
     pub fn world_position(&self, id: ObjectId) -> Vec3 {
         self.world_matrix(id).transform_point3(Vec3::ZERO)
     }
@@ -1480,6 +1692,8 @@ impl Scene {
                 ("particles", o.emitter.is_some()),
                 ("animator", o.animator.is_some()),
                 ("cloth", o.cloth.is_some()),
+                ("soft_body", o.soft_body.is_some()),
+                ("solid", o.solid.is_some()),
                 ("vehicle", o.vehicle.is_some()),
             ]
             .iter()
@@ -1565,6 +1779,7 @@ impl Scene {
             let kind = match l.kind {
                 LightKind::Point => "point".to_string(),
                 LightKind::Spot { angle, .. } => format!("spot {:.0}deg", angle.to_degrees()),
+                LightKind::Rect { width, height } => format!("rect {width:.2}x{height:.2}"),
             };
             let _ = writeln!(out, "{indent}  light: {kind} range {:.1} intensity {:.2}", l.range, l.intensity);
         }
@@ -1658,6 +1873,7 @@ impl Scene {
                 slot.track_body_edit(index as u32, &mut self.interp_candidates, &mut self.body_slots);
             }
         }
+        self.lookup.reset(self.slots.len());
         self.retired.clear();
         self.free = state.free;
         self.count = count;

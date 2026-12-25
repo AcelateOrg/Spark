@@ -17,11 +17,14 @@ use crate::i18n::t;
 use crate::keys::{Cmd, with_keys};
 use crate::theme;
 
+mod build;
 mod camera;
 mod compass;
 mod drops;
 mod interaction;
+mod paint;
 mod shape;
+mod solids;
 mod tools;
 pub(crate) use camera::has_camera;
 use compass::Projection;
@@ -174,6 +177,8 @@ impl ColliderOverlay {
 
 pub struct SceneView {
     gpu: Option<egui_wgpu::RenderState>,
+    /// The interface pass being drawn.
+    pass: u64,
     renderer: Option<Renderer>,
     target: Option<Target>,
     cam: Fly,
@@ -187,6 +192,9 @@ pub struct SceneView {
     grid: bool,
     colliders: ColliderOverlay,
     shape: Option<shape::Session>,
+    brush: paint::Brush,
+    builder: build::Builder,
+    shaper: solids::Shaper,
     move_step: f32,
     rotate_step_deg: f32,
     scale_step: f32,
@@ -214,6 +222,8 @@ pub struct SceneView {
     clean: bool,
     /// The handles sit in the middle of the selection instead of on the pivot.
     centered: bool,
+    /// Marks and handles of extensions.
+    pub(crate) tools: crate::extensions::Tools,
     marquee: Option<Pos2>,
     ghost: Option<drops::Ghost>,
     error: Option<String>,
@@ -236,6 +246,7 @@ impl SceneView {
         Self {
             gpu: None,
             renderer: None,
+            pass: 0,
             target: None,
             cam: Fly::default(),
             projection: Projection::Scene,
@@ -248,6 +259,9 @@ impl SceneView {
             grid: true,
             colliders: ColliderOverlay::default(),
             shape: None,
+            brush: paint::Brush::default(),
+            builder: build::Builder::default(),
+            shaper: solids::Shaper::default(),
             move_step: 0.5,
             rotate_step_deg: 15.0,
             scale_step: 0.1,
@@ -270,6 +284,7 @@ impl SceneView {
             handles: true,
             clean: false,
             centered: false,
+            tools: Default::default(),
             marquee: None,
             ghost: None,
             error: None,
@@ -318,6 +333,19 @@ impl SceneView {
     /// Where new nodes go: the ground point in front of the camera, 3 to 30 m away.
     pub fn spawn_point(&self) -> Vec3 {
         spawn_point(self.cam.pos, self.cam.forward())
+    }
+
+    /// The first look at a scene with a landscape: from its camera, since the usual place near the origin may be underground.
+    pub fn start_view(&mut self, doc: &SceneDocument) {
+        let scene = &doc.world.scene;
+        if doc.world.terrains.is_empty() {
+            return;
+        }
+        if let Some(id) = scene.active_camera_node() {
+            let (_, rotation, position) = scene.world_matrix(id).to_scale_rotation_translation();
+            let (yaw, pitch, _) = rotation.to_euler(engine::EulerRot::YXZ);
+            self.cam = Fly { pos: position, yaw, pitch, ..Fly::default() };
+        }
     }
 
     /// Moves the camera so the node fills the view.
@@ -373,6 +401,15 @@ impl SceneView {
         let saved = doc.world.scene.camera;
         doc.world.scene.camera = cam;
         doc.world.canvas.set_output_size(target.size.0, target.size.1);
+        // The panel that asks for it draws after the view, so its wish is one pass old.
+        let moment = doc.moment.clone().filter(|m| m.pass + 2 >= self.pass);
+        let shown = moment.as_ref().and_then(|m| {
+            let owner = doc.object(&m.owner)?;
+            engine::sequence::preview(&mut doc.world, owner, m.time)
+        });
+        if let Some(camera) = shown.as_ref().and_then(|s| s.camera).filter(|_| moment.is_some_and(|m| m.look)) {
+            doc.world.scene.camera = camera;
+        }
         let mut masked = Vec::new();
         for (oid, branch) in doc.mask() {
             let node = &mut doc.world.scene[oid];
@@ -382,6 +419,7 @@ impl SceneView {
                 masked.push((oid, node.visible, node.mesh.take()));
             }
         }
+        doc.world.prepare_view();
         let world = &doc.world;
         let result = crate::workspace::run_guarded(|| r.render_to_view(world, &target.view, VIEW_FORMAT));
         doc.world.scene.camera = saved;
@@ -391,6 +429,9 @@ impl SceneView {
             if mesh.is_some() {
                 doc.world.scene[oid].mesh = mesh;
             }
+        }
+        if let Some(shown) = shown {
+            shown.restore(&mut doc.world);
         }
         self.error = match result {
             Ok(Ok(_)) => None,
@@ -428,12 +469,19 @@ impl SceneView {
         self.interact(ui, &response, doc, hierarchy, events);
         self.commit_navigation(ui.ctx(), doc, before, events);
         self.drop_assets(&response, doc, events);
+        self.pass = ui.ctx().cumulative_pass_nr();
         self.render(doc);
+        if doc.world.view_is_growing() {
+            ui.ctx().request_repaint();
+        }
         if let Some(target) = &self.target {
             ui.painter().image(target.id, rect, Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)), Color32::WHITE);
         }
         self.overlay(ui, rect, doc);
         self.paint_ghost(ui, rect, doc);
+        self.paint_cursor(ui, rect, doc);
+        self.build_cursor(ui, rect, doc);
+        self.shape_cursor(ui, rect, doc);
         if response.has_focus() {
             theme::focus_ring(ui, rect.shrink(1.));
         }
@@ -450,7 +498,13 @@ impl SceneView {
         let before = (self.cam, self.projection);
         self.orientation_gizmo(ui, rect, doc);
         self.commit_navigation(ui.ctx(), doc, before, events);
-        self.shape_controls(ui, rect, doc);
+        if self.shaping() {
+            self.shape_tools(ui, rect, doc, events);
+        } else {
+            self.shape_controls(ui, rect, doc);
+            self.paint_controls(ui, rect, doc, events);
+            self.build_controls(ui, rect, doc, events);
+        }
         self.isolation_pill(ui, rect, doc);
         self.camera_preview(ui, rect, doc, events);
     }
@@ -473,9 +527,9 @@ impl SceneView {
         theme::overlay_frame().show(&mut left, |ui| {
             ui.spacing_mut().item_spacing = egui::Vec2::splat(2.);
             let side = if short {
-                ((strip.width() - if tiny { 74. } else { 24. }) / 5.).clamp(16., 28.)
+                ((strip.width() - if tiny { 74. } else { 24. }) / 6.).clamp(16., 28.)
             } else {
-                ((rect.height() - 48.) / 5.).min(28.)
+                ((rect.height() - 48.) / 6.).min(28.)
             };
             for (tool, glyph, label, key) in [
                 (Tool::Select, icon::SELECT, "sceneview.select", Cmd::ToolSelect),
@@ -494,6 +548,11 @@ impl SceneView {
                 ui.painter().hline(line.x_range().shrink(4.0), line.center().y, Stroke::new(1.0, Color32::from_white_alpha(20)));
             }
             ui.add_space(2.0);
+            if theme::icon_button_sized(ui, icon::MODEL, self.shaping(), &with_keys(t("solids.start"), Cmd::ToolSolids), side).clicked()
+                && let Err(e) = self.toggle_shaping(doc)
+            {
+                events.push(SceneEvent::Error(e));
+            }
             if theme::icon_button_sized(ui, icon::FRAME, false, &with_keys(t("sceneview.frame"), Cmd::Frame), side).clicked() {
                 if let Some(id) = doc.primary().cloned() {
                     self.focus(doc, &id);
@@ -684,7 +743,7 @@ impl SceneView {
     }
 
     /// Escape belongs to the view itself. Every other key is a command of the workspace.
-    fn keys(&mut self, ui: &egui::Ui, response: &egui::Response, doc: &mut SceneDocument) {
+    fn keys(&mut self, ui: &egui::Ui, response: &egui::Response, doc: &mut SceneDocument, events: &mut Vec<SceneEvent>) {
         if self.dragging.is_some() || self.candidate.is_some() || self.marquee.is_some() {
             if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
                 self.candidate = None;
@@ -702,12 +761,20 @@ impl SceneView {
             return;
         }
         if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+            if self.shaping() {
+                self.escape_shaping(doc);
+                return;
+            }
             self.finish_shape();
+            self.leave_build(doc);
+            if let Err(e) = self.finish_paint(doc) {
+                events.push(SceneEvent::Error(e));
+            }
         }
     }
 
     fn gizmo(&self, doc: &SceneDocument, cam: &Camera, screen: Vec2) -> Option<Gizmo> {
-        if self.tool == Tool::Select || !self.handles || self.clean {
+        if self.tool == Tool::Select || !self.handles || self.clean || self.painting() || self.building() || self.shaping() {
             return None;
         }
         if self.shape.is_some() {
@@ -735,6 +802,10 @@ impl SceneView {
 
     fn mouse(&mut self, ui: &egui::Ui, response: &egui::Response, rect: Rect, doc: &mut SceneDocument, events: &mut Vec<SceneEvent>) {
         let cam = self.camera(doc);
+        if self.dragging.is_none() && !self.clean && self.tools.mouse(ui, response, &cam, rect) {
+            self.candidate = None;
+            return;
+        }
         let screen = Vec2::new(rect.width(), rect.height());
         let local = |p: Pos2| Vec2::new(p.x - rect.min.x, p.y - rect.min.y);
         let (ctrl, shift) = ui.input(|i| (i.modifiers.command, i.modifiers.shift));
@@ -899,7 +970,7 @@ impl SceneView {
             theme::symbol(&painter, p, glyph, 15.0, color);
         }
         // The extra visual bounds would obscure the editable collision volume.
-        for id in doc.selection().iter().filter(|id| self.shape.is_none() && !self.clean && !doc.masked(id)) {
+        for id in doc.selection().iter().filter(|id| self.shape.is_none() && !self.shaping() && !self.clean && !doc.masked(id)) {
             let Some(oid) = doc.object(id) else { continue };
             let c = if let Some(bounds) = terrain_bounds(doc, oid) {
                 bounds.corners()
@@ -915,7 +986,7 @@ impl SceneView {
                 segment(c[a], c[z], Stroke::new(1.5, if doc.is_locked(id) { theme::WARN } else { theme::ACCENT }));
             }
         }
-        for outline in if self.clean { &[] } else { self.colliders.outlines(doc) } {
+        for outline in if self.clean || self.shaping() { &[] } else { self.colliders.outlines(doc) } {
             let tint = if outline.sensor { Color32::from_rgb(228, 143, 255) } else { Color32::from_rgb(100, 235, 155) };
             let stroke = if outline.selected { Stroke::new(2., tint) } else { Stroke::new(1., tint.gamma_multiply(0.58)) };
             for &[a, b] in &outline.lines {
@@ -934,6 +1005,9 @@ impl SceneView {
                     }
                 }
             }
+        }
+        if !self.clean {
+            self.tools.paint(&painter, &cam, rect);
         }
         self.paint_shape(ui, rect, doc, &cam, screen);
         // The gizmo.
@@ -1074,7 +1148,7 @@ fn make_target(
         sample_count: 1,
         dimension: wgpu::TextureDimension::D2,
         format: wgpu::TextureFormat::Rgba8Unorm,
-        usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
+        usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_SRC,
         view_formats: &[VIEW_FORMAT],
     });
     let view = texture.create_view(&wgpu::TextureViewDescriptor { format: Some(VIEW_FORMAT), ..Default::default() });

@@ -2,7 +2,7 @@
 
 > Per-object scripts with props and callbacks; static type checking with luau-lsp.
 
-Spark 1.0.1. Generated from `docs/api/_guide.md` and `docs/spark.d.luau`; do not edit this page. Change the
+Spark 1.0.2. Generated from `docs/api/_guide.md` and `docs/spark.d.luau`; do not edit this page. Change the
 source and run `SPARK_BLESS=1 cargo test -p spark-api`. Router: [SPARK_API.md](../SPARK_API.md); all names:
 [API_REFERENCE.md](../API_REFERENCE.md).
 
@@ -134,6 +134,7 @@ What static checking does **not** cover:
 ```
 spark check path/to/game [--frames N] [--seed N] [--json] [--types]
 spark bake-gi path/to/game --out assets/rooms.sparkgi [--room 1..4] [--frames N] [--json] # GPU-free; 0 frames means start() only
+spark bake-light path/to/game --out assets/level.sparklight [--texels N] [--rays N] [--bounces N] [--frames N] [--json]
 ```
 
 1. compiles **every** `.luau` file of the game (syntax errors also in modules nothing requires yet) and checks every

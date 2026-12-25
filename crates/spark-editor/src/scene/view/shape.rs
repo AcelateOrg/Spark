@@ -43,7 +43,7 @@ fn single(doc: &SceneDocument, oid: ObjectId, body: &Body, world: Mat4) -> Optio
     let (signed, _, _) = world.to_scale_rotation_translation();
     let scale = signed.abs();
     let mut position = Vec3::ZERO;
-    let shape = if body.shape != Shape::Auto {
+    let shape = if !matches!(body.shape, Shape::Auto | Shape::Convex { .. }) {
         body.shape
     } else if o.local_bounds().is_empty() {
         Shape::Sphere { radius: 0.5 }
@@ -110,7 +110,7 @@ impl Frame {
 
     fn size(&self) -> Vec3 {
         match self.part.shape {
-            Shape::Auto => Vec3::ONE,
+            Shape::Auto | Shape::Convex { .. } => Vec3::ONE,
             Shape::Box { size } => size,
             Shape::Sphere { radius } => Vec3::splat(2. * radius),
             Shape::Capsule { radius, height } => Vec3::new(2. * radius, height.max(2. * radius), 2. * radius),
@@ -140,7 +140,7 @@ impl Frame {
     fn summary(&self) -> String {
         match self.part.shape {
             Shape::Box { size: s } => format!("{:.3} × {:.3} × {:.3}", s.x, s.y, s.z),
-            Shape::Auto => "r 0.500".into(),
+            Shape::Auto | Shape::Convex { .. } => "r 0.500".into(),
             Shape::Sphere { radius } => format!("r {radius:.3}"),
             Shape::Capsule { radius, height } | Shape::Cylinder { radius, height } => format!("r {radius:.3}  h {height:.3}"),
         }
@@ -160,7 +160,7 @@ impl Face {
         if movement == 0. {
             return;
         }
-        if part.shape == Shape::Auto {
+        if matches!(part.shape, Shape::Auto | Shape::Convex { .. }) {
             part.shape = Shape::Sphere { radius: 0.5 };
         }
         let radial = |r: f32| (r + movement).max(min * 0.5);
@@ -188,7 +188,7 @@ impl Face {
                     *radius = radial(*radius);
                 }
             }
-            Shape::Auto => unreachable!(),
+            Shape::Auto | Shape::Convex { .. } => unreachable!(),
         }
     }
 }

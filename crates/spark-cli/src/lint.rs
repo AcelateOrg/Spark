@@ -27,18 +27,21 @@ const ORBIT_DAMPING: &str = "SPK-1110";
 const PHYS_NO_BODY: &str = "SPK-1111";
 /// An asset path whose case differs from the file on disk.
 const ASSET_CASE: &str = "SPK-1112";
+/// A file of the game cannot be read as text, so nothing in it was checked.
+const UNREADABLE: &str = "SPK-1113";
 
 /// Folders whose files are not part of the game (same list as `spark check`).
 const SKIP_DIRS: &[&str] = &["dist", "target", "node_modules", "screenshots"];
 
 /// Extensions that name an asset; only a string ending in one is checked for case.
 const ASSET_EXTS: &[&str] =
-    &["hdr", "exr", "ktx2", "gltf", "glb", "fbx", "obj", "wav", "ogg", "mp3", "flac", "ttf", "otf", "wgsl", "scene", "prefab"];
+    &["hdr", "exr", "ktx2", "gltf", "glb", "fbx", "blend", "obj", "wav", "ogg", "mp3", "flac", "ttf", "otf", "wgsl", "scene", "prefab"];
 
 const USAGE: &str = "usage: spark lint path/to/game [--json]\n\
                      Static warnings for traps: action names passed to key functions, objects used after destroy(),\n\
                      game.toml without `spark =`, SSGI/volumetric light without TAA, decals without depth, orbit rigs\n\
-                     with damping, joints/vehicles on objects without a body, and asset paths with the wrong case.";
+                     with damping, joints/vehicles on objects without a body, asset paths with the wrong case, and files\n\
+                     that are not UTF-8 text.";
 
 /// One static warning: the stable code, where it is and what to do.
 #[derive(Debug, Clone, PartialEq)]
@@ -160,28 +163,47 @@ fn game_dir(path: &Path) -> Result<PathBuf, String> {
 /// Every warning of the game at `dir`.
 pub fn check(dir: &Path) -> Report {
     let mut report = Report::default();
-    let sources = luau_sources(dir);
+    let sources = luau_sources(dir, &mut report);
     report.files = sources.len();
     check_manifest(dir, &mut report);
     check_scripts(&sources, &mut report);
-    check_asset_case(dir, &mut report);
+    check_asset_case(dir, &sources, &mut report);
     report
 }
 
+/// The text of `path`, or a finding that says why it was not checked.
+fn text_of(path: &Path, rel: &str, report: &mut Report) -> Option<String> {
+    match std::fs::read_to_string(path) {
+        Ok(text) => Some(text),
+        Err(e) => {
+            let (message, fix) = if e.kind() == std::io::ErrorKind::InvalidData {
+                ("the file is not UTF-8 text, so nothing in it was checked".into(), "save it as UTF-8 in your editor")
+            } else {
+                (
+                    format!("the file cannot be read, so nothing in it was checked: {e}"),
+                    "check its permissions and that no program holds it",
+                )
+            };
+            report.findings.push(Finding { code: UNREADABLE, file: rel.to_string(), line: None, message, fix: fix.into() });
+            None
+        }
+    }
+}
+
 /// `(relative path with '/', text)` for every `.luau` file of the game, matching `spark check`'s walk.
-fn luau_sources(dir: &Path) -> Vec<(String, String)> {
+fn luau_sources(dir: &Path, report: &mut Report) -> Vec<(String, String)> {
     let mut found = Vec::new();
     crate::util::walk_files(
         dir,
         &|name| !name.starts_with('.') && !SKIP_DIRS.contains(&name),
-        &|_, name| !name.starts_with('.') && name.ends_with(".luau") && !name.ends_with(".d.luau"),
+        &|_, name| !name.starts_with('.') && spark_project::is_game_script(name),
         &mut found,
     );
     found
         .into_iter()
         .filter_map(|path| {
             let rel = path.strip_prefix(dir).unwrap_or(&path).to_string_lossy().replace('\\', "/");
-            let text = std::fs::read_to_string(&path).ok()?;
+            let text = text_of(&path, &rel, report)?;
             Some((rel, text))
         })
         .collect()
@@ -192,7 +214,7 @@ fn check_manifest(dir: &Path, report: &mut Report) {
     if !path.is_file() {
         return;
     }
-    let Ok(text) = std::fs::read_to_string(&path) else { return };
+    let Some(text) = text_of(&path, "game.toml", report) else { return };
     let has_spark = text.lines().any(|line| {
         let line = line.trim_start();
         line.strip_prefix("spark").is_some_and(|rest| rest.trim_start().starts_with('=') && !rest.trim_start().starts_with("=="))
@@ -415,7 +437,7 @@ fn check_noisy_lighting(file: &str, src: &str, scan: &Scan, taa_on: bool, report
     if taa_on {
         return;
     }
-    for setting in ["graphics.ssgi", "graphics.volumetric_light"] {
+    for setting in ["graphics.ssgi", "graphics.rt_gi", "graphics.volumetric_light"] {
         for (start, value) in assignments(scan, src, setting) {
             if is_zero_or_off(&value) {
                 continue;
@@ -643,17 +665,14 @@ fn identifiers(text: &str) -> Vec<String> {
     out
 }
 
-fn check_asset_case(dir: &Path, report: &mut Report) {
+fn check_asset_case(dir: &Path, sources: &[(String, String)], report: &mut Report) {
     let files = all_files(dir);
     let exact: HashSet<String> = files.iter().cloned().collect();
     let mut by_lower: BTreeMap<String, &str> = BTreeMap::new();
     for path in &files {
         by_lower.entry(path.to_lowercase()).or_insert(path);
     }
-    let mut texts = Vec::new();
-    for (rel, src) in luau_sources(dir) {
-        texts.push((rel, src));
-    }
+    let mut texts = sources.to_vec();
     for ext in ["scene", "prefab"] {
         let mut found = Vec::new();
         crate::util::walk_files(
@@ -664,7 +683,7 @@ fn check_asset_case(dir: &Path, report: &mut Report) {
         );
         for path in found {
             let rel = path.strip_prefix(dir).unwrap_or(&path).to_string_lossy().replace('\\', "/");
-            if let Ok(text) = std::fs::read_to_string(&path) {
+            if let Some(text) = text_of(&path, &rel, report) {
                 texts.push((rel, text));
             }
         }

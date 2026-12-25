@@ -2,7 +2,7 @@
 
 > Camera-facing and ground ribbons, standalone polylines, smooth splines, path following and extruded meshes.
 
-Spark 1.0.1. Generated from `docs/api/_guide.md` and `docs/spark.d.luau`; do not edit this page. Change the
+Spark 1.0.2. Generated from `docs/api/_guide.md` and `docs/spark.d.luau`; do not edit this page. Change the
 source and run `SPARK_BLESS=1 cargo test -p spark-api`. Router: [SPARK_API.md](../SPARK_API.md); all names:
 [API_REFERENCE.md](../API_REFERENCE.md).
 
@@ -14,7 +14,7 @@ scene starts one with no script. Camera-facing trails suit sword swings and spar
 marks and footprints.
 
 ```luau
-local sword = spawn(Mesh.cube(0.1), "silver")
+local sword = spawn(Mesh.cube(0.1), "#c0c0c8")
 sword:trail({ length_seconds = 0.35, width = 0.25, color = "cyan" })
 
 local car = spawn(Mesh.box(2, 0.5, 4), "red")

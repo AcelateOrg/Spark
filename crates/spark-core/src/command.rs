@@ -34,12 +34,15 @@ use spark_reflect::{Reflect, ReflectEnum, ReflectError, Value, did_you_mean, spl
 
 use crate::anim_graph::AnimMachine;
 use crate::assets::MeshId;
+use crate::audio::SoundEmitter;
+use crate::blocks::Blocks;
 use crate::camera::CameraNode;
 use crate::camera_rig::CameraRigComponent;
 use crate::cloth::Cloth;
 use crate::decal::DecalComponent;
 use crate::destruction::DestructibleOptions;
 use crate::doc::{Environment, MAX_DEPTH, PrefabInstance, asset_path};
+use crate::hair::HairComponent;
 use crate::material::{MATERIAL_ASSETS, Material};
 use crate::mesh::Aabb;
 use crate::mesh_source::MeshSource;
@@ -50,6 +53,10 @@ use crate::physics2d::Body2d;
 use crate::reflection_probe::ReflectionProbeComponent;
 use crate::registry::{body_exclusive, registry};
 use crate::scene::{Light, Object, ObjectId, ScriptComponent, Transform};
+use crate::scenery::{FoliageComponent, WaterComponent};
+use crate::sequence::Sequence;
+use crate::soft::SoftBody;
+use crate::solid::Solid;
 use crate::terrain::TerrainComponent;
 use crate::vehicle::Vehicle;
 use crate::world::World;
@@ -233,10 +240,21 @@ pub struct NodeDoc {
     pub animator: Option<AnimMachine>,
     pub decal: Option<DecalComponent>,
     pub reflection_probe: Option<ReflectionProbeComponent>,
+    pub water: Option<WaterComponent>,
+    pub foliage: Option<FoliageComponent>,
+    /// Hair or fur on the mesh.
+    pub hair: Option<Box<HairComponent>>,
     pub camera_rig: Option<CameraRigComponent>,
     pub destructible: Option<DestructibleOptions>,
     pub terrain_spec: Option<TerrainComponent>,
     pub nav_agent: Option<NavAgent>,
+    pub sequence: Option<Sequence>,
+    pub sound: Option<SoundEmitter>,
+    /// How soft it is, when it is.
+    pub soft_body: Option<SoftBody>,
+    pub blocks: Option<Blocks>,
+    /// The form it is shaped into, when it is a solid.
+    pub solid: Option<Solid>,
     pub nav_obstacle: Option<NavObstacle>,
     pub mesh: Option<MeshState>,
     /// The attached script and its props.
@@ -262,16 +280,24 @@ impl Clone for NodeDoc {
             vehicle: n.vehicle.clone(),
             cloth: n.cloth.clone(),
             light: n.light,
-            emitter: n.emitter,
+            emitter: n.emitter.clone(),
             trail: n.trail,
             spline: n.spline.clone(),
             animator: n.animator.clone(),
             decal: n.decal.clone(),
             reflection_probe: n.reflection_probe,
+            water: n.water,
+            foliage: n.foliage.clone(),
+            hair: n.hair.clone(),
             camera_rig: n.camera_rig,
             destructible: n.destructible.clone(),
             terrain_spec: n.terrain_spec.clone(),
             nav_agent: n.nav_agent.clone(),
+            sequence: n.sequence.clone(),
+            sound: n.sound.clone(),
+            soft_body: n.soft_body.clone(),
+            blocks: n.blocks.clone(),
+            solid: n.solid.clone(),
             nav_obstacle: n.nav_obstacle.clone(),
             mesh: n.mesh.clone(),
             script: n.script.clone(),
@@ -310,10 +336,18 @@ impl Default for NodeDoc {
             animator: None,
             decal: None,
             reflection_probe: None,
+            water: None,
+            foliage: None,
+            hair: None,
             camera_rig: None,
             destructible: None,
             terrain_spec: None,
             nav_agent: None,
+            sequence: None,
+            sound: None,
+            soft_body: None,
+            blocks: None,
+            solid: None,
             nav_obstacle: None,
             mesh: None,
             script: None,
@@ -380,10 +414,18 @@ pub enum ComponentState {
     Script(Option<ScriptComponent>),
     Decal(Option<DecalComponent>),
     ReflectionProbe(Option<ReflectionProbeComponent>),
+    Water(Option<WaterComponent>),
+    Foliage(Option<FoliageComponent>),
     CameraRig(Option<CameraRigComponent>),
     Destructible(Option<DestructibleOptions>),
     Terrain(Option<TerrainComponent>),
     NavAgent(Option<NavAgent>),
+    Sequence(Option<Sequence>),
+    Sound(Option<SoundEmitter>),
+    SoftBody(Option<SoftBody>),
+    Hair(Option<Box<crate::hair::HairComponent>>),
+    Blocks(Option<Blocks>),
+    Solid(Option<Solid>),
     NavObstacle(Option<NavObstacle>),
     Mesh(Option<MeshState>),
     /// The scene environment, restored through the node address [`NodeId::ENVIRONMENT`] (it is not a node component).
@@ -411,10 +453,18 @@ impl ComponentState {
             ComponentState::Script(_) => "script",
             ComponentState::Decal(_) => "decal",
             ComponentState::ReflectionProbe(_) => "reflection_probe",
+            ComponentState::Water(_) => "water",
+            ComponentState::Foliage(_) => "foliage",
+            ComponentState::Hair(_) => "hair",
             ComponentState::CameraRig(_) => "camera_rig",
             ComponentState::Destructible(_) => "destructible",
             ComponentState::Terrain(_) => "terrain",
             ComponentState::NavAgent(_) => "nav_agent",
+            ComponentState::Sequence(_) => "sequence",
+            ComponentState::Sound(_) => "sound",
+            ComponentState::SoftBody(_) => "soft_body",
+            ComponentState::Blocks(_) => "blocks",
+            ComponentState::Solid(_) => "solid",
             ComponentState::NavObstacle(_) => "nav_obstacle",
             ComponentState::Mesh(_) => "mesh",
             ComponentState::Environment(_) => "environment",
@@ -439,10 +489,17 @@ impl ComponentState {
                 | ComponentState::Script(None)
                 | ComponentState::Decal(None)
                 | ComponentState::ReflectionProbe(None)
+                | ComponentState::Water(None)
+                | ComponentState::Foliage(None)
                 | ComponentState::CameraRig(None)
                 | ComponentState::Destructible(None)
                 | ComponentState::Terrain(None)
                 | ComponentState::NavAgent(None)
+                | ComponentState::Sequence(None)
+                | ComponentState::Sound(None)
+                | ComponentState::SoftBody(None)
+                | ComponentState::Blocks(None)
+                | ComponentState::Solid(None)
                 | ComponentState::NavObstacle(None)
                 | ComponentState::Mesh(None)
                 | ComponentState::Prefab(None)
@@ -672,15 +729,23 @@ impl World {
         o.vehicle = n.vehicle.clone();
         o.cloth = n.cloth.clone();
         o.light = n.light;
-        o.emitter = n.emitter;
+        o.emitter = n.emitter.clone();
         o.trail = n.trail;
         o.spline = n.spline.clone();
         o.animator = n.animator.clone();
         o.decal = n.decal.clone();
         o.reflection_probe = n.reflection_probe;
+        o.water = n.water;
+        o.foliage = n.foliage.clone();
+        o.hair = n.hair.clone();
         o.camera_rig = n.camera_rig;
         o.destructible = n.destructible.clone();
         o.nav_agent = n.nav_agent.clone();
+        o.sequence = n.sequence.clone();
+        o.sound = n.sound.clone();
+        o.soft_body = n.soft_body.clone();
+        o.blocks = n.blocks.clone();
+        o.solid = n.solid.clone();
         o.nav_obstacle = n.nav_obstacle.clone();
         o.script = n.script.clone();
         o.camera = n.camera;
@@ -774,16 +839,24 @@ impl World {
                 vehicle: ob.vehicle.clone(),
                 cloth: ob.cloth.clone(),
                 light: ob.light,
-                emitter: ob.emitter,
+                emitter: ob.emitter.clone(),
                 trail: ob.trail,
                 spline: ob.spline.clone(),
                 animator: ob.animator.clone(),
                 decal: ob.decal.clone(),
                 reflection_probe: ob.reflection_probe,
+                water: ob.water,
+                foliage: ob.foliage.clone(),
+                hair: ob.hair.clone(),
                 camera_rig: ob.camera_rig,
                 destructible: ob.destructible.clone(),
                 terrain_spec: ob.terrain_spec.clone(),
                 nav_agent: ob.nav_agent.clone(),
+                sequence: ob.sequence.clone(),
+                sound: ob.sound.clone(),
+                soft_body: ob.soft_body.clone(),
+                blocks: ob.blocks.clone(),
+                solid: ob.solid.clone(),
                 nav_obstacle: ob.nav_obstacle.clone(),
                 mesh: self.mesh_state(ob),
                 script: ob.script.clone(),
@@ -819,6 +892,9 @@ impl World {
         }
         if head == "trail" && rest == "texture" {
             return self.apply_trail_asset(node, oid, value);
+        }
+        if head == "light" && crate::doc::LIGHT_ASSETS.contains(&rest) {
+            return self.apply_light_asset(node, oid, rest, value);
         }
         let inverse = if reg.component(head).is_some() {
             let before = self
@@ -872,15 +948,7 @@ impl World {
         let mut m = before;
         self.set_material_asset(&mut m, field, new).map_err(|e| CommandError::Invalid(format!("{}: {e}", path())))?;
         self.scene[oid].material = m;
-        let empty = match field {
-            "texture" => before.texture.is_none(),
-            "shader" => before.shader.is_none(),
-            "normal_map" => before.normal_map.is_none(),
-            "orm_map" => before.orm_map.is_none(),
-            "sheen_color_map" => before.sheen_color_map.is_none(),
-            "sheen_roughness_map" => before.sheen_roughness_map.is_none(),
-            _ => before.emissive_map.is_none(),
-        };
+        let empty = if field == "shader" { before.shader.is_none() } else { before.texture_slot(field).is_none() };
         let inverse = match (old, empty) {
             (Some(p), _) => Command::SetProperty { node: node.clone(), path: path(), value: Value::Asset(p) },
             (None, true) => Command::SetProperty { node: node.clone(), path: path(), value: Value::None },
@@ -906,9 +974,10 @@ impl World {
         };
         let before = self.scene[oid]
             .emitter
+            .clone()
             .ok_or_else(|| CommandError::NoSuchComponent { node: node.clone(), component: "particles".to_string() })?;
         let old = self.emitter_asset(&before, "texture");
-        let mut spec = before;
+        let mut spec = before.clone();
         self.set_emitter_asset(&mut spec, "texture", new).map_err(|e| CommandError::Invalid(format!("{}: {e}", path())))?;
         self.scene[oid].emitter = Some(spec);
         let inverse = match (old, before.texture.is_none()) {
@@ -943,6 +1012,34 @@ impl World {
             (Some(p), _) => Command::SetProperty { node: node.clone(), path: path(), value: Value::Asset(p) },
             (None, true) => Command::SetProperty { node: node.clone(), path: path(), value: Value::None },
             (None, false) => Command::Restore { node: node.clone(), state: ComponentState::Trail(Some(before)) },
+        };
+        Ok(applied(inverse, vec![node.clone()]))
+    }
+
+    /// `light.cookie` and `light.profile`: the same path-or-nothing rule as `particles.texture`.
+    fn apply_light_asset(&mut self, node: &NodeId, oid: ObjectId, field: &str, value: &Value) -> Result<Applied, CommandError> {
+        let path = || format!("light.{field}");
+        let new = match value {
+            Value::None => None,
+            Value::Str(s) if s.is_empty() => None,
+            Value::Str(s) if !s.starts_with("runtime:") => Some(s.as_str()),
+            v => Some(asset_path(v).ok_or_else(|| ReflectError::WrongType {
+                path: path(),
+                expected: "project path of an asset",
+                got: value.type_name(),
+            })?),
+        };
+        let before =
+            self.scene[oid].light.ok_or_else(|| CommandError::NoSuchComponent { node: node.clone(), component: "light".to_string() })?;
+        let old = self.light_asset(&before, field);
+        let empty = if field == "cookie" { before.cookie.is_none() } else { before.profile.is_none() };
+        let mut light = before;
+        self.set_light_asset(&mut light, field, new).map_err(|e| CommandError::Invalid(format!("{}: {e}", path())))?;
+        self.scene[oid].light = Some(light);
+        let inverse = match (old, empty) {
+            (Some(p), _) => Command::SetProperty { node: node.clone(), path: path(), value: Value::Asset(p) },
+            (None, true) => Command::SetProperty { node: node.clone(), path: path(), value: Value::None },
+            (None, false) => Command::Restore { node: node.clone(), state: ComponentState::Light(Some(before)) },
         };
         Ok(applied(inverse, vec![node.clone()]))
     }
@@ -1025,7 +1122,15 @@ impl World {
     }
 
     pub(crate) fn mesh_state(&self, o: &Object) -> Option<MeshState> {
-        let doc = |m: MeshId| MeshDoc { source: self.assets.mesh_source(m).clone(), handle: Some(m) };
+        // The mesh of a solid is made from its component.
+        if o.solid.is_some() {
+            return None;
+        }
+        // A soft body is written with the mesh it was made of, not with the bent one.
+        let doc = |m: MeshId| {
+            let m = self.assets.rest_mesh(m);
+            MeshDoc { source: self.assets.mesh_source(m).clone(), handle: Some(m) }
+        };
         o.mesh.map(|m| MeshState { mesh: doc(m), lod: o.lod.iter().map(|&(d, m)| (d, doc(m))).collect() })
     }
 
@@ -1040,7 +1145,7 @@ impl World {
             "vehicle" => ComponentState::Vehicle(o.vehicle.clone()),
             "cloth" => ComponentState::Cloth(o.cloth.clone()),
             "light" => ComponentState::Light(o.light),
-            "particles" => ComponentState::Particles(o.emitter),
+            "particles" => ComponentState::Particles(o.emitter.clone()),
             "trail" => ComponentState::Trail(o.trail),
             "spline" => ComponentState::Spline(o.spline.clone()),
             "animator" => ComponentState::Animator(o.animator.clone()),
@@ -1048,10 +1153,18 @@ impl World {
             "script" => ComponentState::Script(o.script.clone()),
             "decal" => ComponentState::Decal(o.decal.clone()),
             "reflection_probe" => ComponentState::ReflectionProbe(o.reflection_probe),
+            "water" => ComponentState::Water(o.water),
+            "foliage" => ComponentState::Foliage(o.foliage.clone()),
+            "hair" => ComponentState::Hair(o.hair.clone()),
             "camera_rig" => ComponentState::CameraRig(o.camera_rig),
             "destructible" => ComponentState::Destructible(o.destructible.clone()),
             "terrain" => ComponentState::Terrain(o.terrain_spec.clone()),
             "nav_agent" => ComponentState::NavAgent(o.nav_agent.clone()),
+            "sequence" => ComponentState::Sequence(o.sequence.clone()),
+            "sound" => ComponentState::Sound(o.sound.clone()),
+            "soft_body" => ComponentState::SoftBody(o.soft_body.clone()),
+            "blocks" => ComponentState::Blocks(o.blocks.clone()),
+            "solid" => ComponentState::Solid(o.solid.clone()),
             "nav_obstacle" => ComponentState::NavObstacle(o.nav_obstacle.clone()),
             "mesh" => ComponentState::Mesh(self.mesh_state(o)),
             _ => return None,
@@ -1083,10 +1196,18 @@ impl World {
             ComponentState::Animator(a) => self.scene[oid].animator = a,
             ComponentState::Decal(d) => self.scene[oid].decal = d,
             ComponentState::ReflectionProbe(p) => self.scene[oid].reflection_probe = p,
+            ComponentState::Water(p) => self.scene[oid].water = p,
+            ComponentState::Foliage(p) => self.scene[oid].foliage = p,
+            ComponentState::Hair(h) => self.scene[oid].hair = h,
             ComponentState::CameraRig(r) => self.scene[oid].camera_rig = r,
             ComponentState::Destructible(d) => self.scene[oid].destructible = d,
             ComponentState::Terrain(t) => self.stage_terrain(oid, t)?,
             ComponentState::NavAgent(a) => self.scene[oid].nav_agent = a,
+            ComponentState::Sequence(s) => self.scene[oid].sequence = s,
+            ComponentState::Sound(s) => self.scene[oid].sound = s,
+            ComponentState::SoftBody(s) => self.scene[oid].soft_body = s,
+            ComponentState::Blocks(b) => self.scene[oid].blocks = b,
+            ComponentState::Solid(s) => self.scene[oid].solid = s,
             ComponentState::NavObstacle(o) => self.scene[oid].nav_obstacle = o,
             ComponentState::Camera(c) => {
                 self.scene.set_camera_node(oid, c);
@@ -1165,7 +1286,8 @@ impl World {
         let old_parent_id = old_parent.and_then(|p| self.node_id(p));
         let old_index = self.sibling_index(oid);
         self.scene.set_parent(oid, new_parent).map_err(CommandError::Invalid)?;
-        match (new_parent, index) {
+        // A new parent has it last already; the parent it had needs to be told.
+        match (new_parent, index.or((old_parent == new_parent).then_some(usize::MAX))) {
             (Some(p), Some(i)) => self.place_child(p, oid, i),
             (None, Some(i)) => {
                 self.scene.place_root(oid, i);

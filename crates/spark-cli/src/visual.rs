@@ -132,7 +132,12 @@ fn run_problem(stderr: &str, dir: &Path) -> Problem {
             }
             problem
         }
-        None => Problem { file: String::new(), line: None, code: CLI_USAGE_CODE, message: tail(stderr, 20), node: None },
+        None => {
+            let message = tail(stderr, 20);
+            let said = message.lines().rev().map(|l| l.trim_start_matches("spark: "));
+            let code = said.filter_map(extract_registered_code).next().unwrap_or(CLI_USAGE_CODE);
+            Problem { file: String::new(), line: None, code, message, node: None }
+        }
     }
 }
 
@@ -142,7 +147,7 @@ fn missing_main(dir: &Path) -> Option<Problem> {
         return None;
     }
     let message = if dir.is_dir() {
-        format!("no main.luau in '{}' (create a game with: spark new {})", plain_path(dir), dir.display())
+        format!("no main.luau in '{}' (create a game with: spark new {})", plain_path(dir), shell_path(dir))
     } else {
         format!("game folder not found: '{}'", dir.display())
     };
@@ -296,6 +301,12 @@ fn render(
             message: format!("the game did not save the screenshot:\n{}", tail(&c.stderr, 20)),
             node: None,
         });
+    }
+    // The GPU refuses a wrong frame and the game goes on: the picture is there, but it is not the game's.
+    if let Some(at) = c.stderr.find("GPU validation error") {
+        let error: Vec<&str> =
+            c.stderr[at..].lines().take_while(|l| !l.starts_with('[')).filter(|l| !l.trim().is_empty()).take(12).collect();
+        return Err(Problem { file: String::new(), line: None, code: CLI_USAGE_CODE, message: error.join("\n"), node: None });
     }
     Ok(Run { code: c.code, scene: scene_json(&c.stdout), stderr: c.stderr })
 }
@@ -591,12 +602,12 @@ fn diagnose_scene(scene: &Value, only: Option<&str>) -> Value {
         }
     }
 
-    let only = only.map(str::to_ascii_lowercase);
+    let only = only.map(str::to_lowercase);
     // An object script that raised explains more than any field: it is an error the run recorded, not a guess.
     for failure in scene.pointer("/sim/script_failures").and_then(Value::as_array).into_iter().flatten() {
         let object = failure.get("object").and_then(Value::as_str).unwrap_or("");
         if let Some(want) = &only
-            && !object.to_ascii_lowercase().contains(want.as_str())
+            && !object.to_lowercase().contains(want.as_str())
         {
             continue;
         }
@@ -616,7 +627,7 @@ fn diagnose_scene(scene: &Value, only: Option<&str>) -> Value {
     for o in objects {
         let name = o.get("name").and_then(Value::as_str).unwrap_or("");
         if let Some(want) = &only
-            && !name.to_ascii_lowercase().contains(want.as_str())
+            && !name.to_lowercase().contains(want.as_str())
         {
             continue;
         }
@@ -827,6 +838,11 @@ fn diagnose_to(mut args: Vec<String>, output: Output<'_>) -> i32 {
     if why {
         return explain_why(&scene, only.as_deref().unwrap_or_default(), &size, output);
     }
+    if let Some(only) = &only
+        && !why::named(&scene, only)
+    {
+        return unknown_object(&why::WhyError::missing(only), output);
+    }
     let report = diagnose_scene(&scene, only.as_deref());
     let ran = scene.pointer("/time/frame").and_then(Value::as_u64).unwrap_or(frames as u64);
     let errors = report.pointer("/summary/error").and_then(Value::as_u64).unwrap_or(0);
@@ -872,25 +888,27 @@ fn diagnose_to(mut args: Vec<String>, output: Output<'_>) -> i32 {
     if errors == 0 { EXIT_OK } else { EXIT_FAILED }
 }
 
+fn unknown_object(e: &why::WhyError, output: Output<'_>) -> i32 {
+    if output.is_json() {
+        output.write(&json!({
+            "command": "diagnose",
+            "ok": false,
+            "exit_code": EXIT_FAILED,
+            "code": e.code,
+            "error": e.message,
+        }));
+    } else {
+        eprintln!("spark diagnose: {}: {}", e.code, e.message);
+    }
+    EXIT_FAILED
+}
+
 /// `spark diagnose --why --object NAME`: why one object did not move, appear or fire, per system, from the dump the run
 /// produced. The codes come from the registry, so an agent can branch on them and a person can look up the fix.
 fn explain_why(scene: &Value, object: &str, size: &str, output: Output<'_>) -> i32 {
     let report = match why::why(scene, object) {
         Ok(report) => report,
-        Err(e) => {
-            if output.is_json() {
-                output.write(&json!({
-                    "command": "diagnose",
-                    "ok": false,
-                    "exit_code": EXIT_FAILED,
-                    "code": e.code,
-                    "error": e.message,
-                }));
-            } else {
-                eprintln!("spark diagnose: {}: {}", e.code, e.message);
-            }
-            return EXIT_FAILED;
-        }
+        Err(e) => return unknown_object(&e, output),
     };
     let ok = report["ok"].as_bool().unwrap_or(false);
     let code = if ok { EXIT_OK } else { EXIT_FAILED };
@@ -1080,6 +1098,12 @@ pub fn compare(a: &RgbaImage, b: &RgbaImage) -> Result<(Diff, RgbaImage), String
 pub fn diff(mut args: Vec<String>) -> i32 {
     if let Some(code) = help(&args, DIFF_USAGE) {
         return code;
+    }
+    if let Some([a, b]) = args.iter().filter(|a| !a.starts_with("--")).collect::<Vec<_>>().first_chunk()
+        && crate::merge_cmd::is_scene(a)
+        && crate::merge_cmd::is_scene(b)
+    {
+        return crate::merge_cmd::compare(a, b, args.iter().any(|a| a == "--json"));
     }
     let output = Output::cli(&mut args);
     let opts = (|| -> Result<(f64, f64, Option<String>), String> {

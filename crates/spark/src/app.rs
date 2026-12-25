@@ -5,16 +5,20 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use spark_core::branding::{SPARK_URL, Splash, splash_frame};
 use spark_core::{Game, ImageData, Snapshot, SnapshotRing, VERSION, World, run_frame, run_frame_fixed};
 use spark_render::Renderer;
+use spark_window::pointer::{Pointer, set_input_activity};
 use spark_window::winit;
 
 use crate::bench::Bench;
-use crate::devtools::Devtools;
+use crate::debug_host::time_paused;
+use crate::devtools::{self, Devtools};
 use crate::input_script::{apply_input, parse_input_script};
+use crate::recorder::Recorder;
+use spark_core::record::Request;
 use winit::application::ApplicationHandler;
 use winit::event::{DeviceEvent, DeviceId, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
 use winit::keyboard::{KeyCode, PhysicalKey};
-use winit::window::{CursorGrabMode, CursorIcon, Fullscreen, Icon, Window, WindowId};
+use winit::window::{Fullscreen, Icon, Window, WindowId};
 
 /// Flags every Spark game understands.
 pub const HELP: &str = "\
@@ -23,7 +27,8 @@ Spark Engine flags:
   --frames N            run N frames, then exit (default 1 in headless mode)
   --screenshot PATH     save the final frame as PNG (use with --frames)
   --debug-view NAME     off, albedo, normals, roughness, metallic, lighting, reflections, probes,
-                        probe_coverage (red = none, green = full), wireframe, overdraw or light_complexity
+                        probe_coverage (red = none, green = full), wireframe, overdraw, clusters,
+                        cluster_levels (red = full detail, blue = coarse) or light_complexity
                         light_complexity: 0 black, 1 blue, 2-3 cyan, 4-7 green, 8-15 yellow, 16+ red
   --dump-scene          print all objects (positions, rotations, bounds) at exit
   --dump-scene-json PATH  write the scene as JSON at exit (`-` = stdout)
@@ -31,6 +36,9 @@ Spark Engine flags:
   --snapshot-out PATH   save the newest snapshot at exit (implies --snapshot-ring 1)
   --restore PATH        start from a saved snapshot after start(), before the first frame (see `spark state-diff --restore`)
   --screenshot-every N  also save a PNG every N frames (PATH-00042.png next to --screenshot)
+  --record PATH         write the run into a video (.avi). Without a window every frame is a picture, without sound;
+                        in a window it is recorded as it is played
+  --record-fps N        pictures per second of a run in a window (default 60)
   --input FILE          scripted input for --headless and --serve, one event per line (logic frames start at 1):
                         `FRAME key|mouse_button DOWN|UP NAME`, `FRAME mouse X Y`, `FRAME wheel AMOUNT`, `FRAME text STRING`
   --save-file PATH      use a separate save file for this Luau game, including headless and packed runs
@@ -48,6 +56,7 @@ Spark Engine flags:
   --windowed            start in a window even if the game asks for fullscreen
   --serve               dedicated server: no window, GPU or sound, real time until quit(); with --port N, --public
   --devtools ADDR       live link to Spark Editor (stats, scene, pause / step / reload); set by the editor
+  --debug               with --devtools: wait for a debugger before the scripts are loaded; set by the editor and `spark debug`
   --licenses            print the third-party license notices and exit
   --help                this text
 In a window: F1 toggles the debug overlay, F11 or Alt+Enter toggles fullscreen, F12 saves a screenshot to ./screenshots/
@@ -69,6 +78,8 @@ pub struct RunArgs {
     pub dump_scene: bool,
     pub dump_scene_json: Option<PathBuf>,
     pub screenshot_every: Option<u64>,
+    pub record: Option<PathBuf>,
+    pub record_fps: Option<u32>,
     pub input: Option<PathBuf>,
     /// Explicit save destination for Luau games. Headless runs default to memory.
     pub save_file: Option<PathBuf>,
@@ -94,8 +105,10 @@ pub struct RunArgs {
     pub no_splash: bool,
     pub fullscreen: bool,
     pub windowed: bool,
-    /// Spark Editor address (`--devtools 127.0.0.1:PORT`), windowed runs only.
+    /// Spark Editor address (`--devtools 127.0.0.1:PORT`).
     pub devtools: Option<String>,
+    /// `--debug`: the scripts wait for the debugger at the other end of `devtools`.
+    pub debug: bool,
     pub help: bool,
     /// --licenses: print the third-party notices and exit.
     pub licenses: bool,
@@ -110,6 +123,11 @@ pub struct RunArgs {
 }
 
 impl RunArgs {
+    /// Somebody sits in front of this run.
+    fn interactive(&self) -> bool {
+        !self.headless && !self.serve && self.frames.is_none() && self.timeout.is_none()
+    }
+
     /// The `math.random` seed for this run: `--seed` if given, else 0 for headless runs (reproducible checks),
     /// else `None` (windowed games stay random).
     pub fn effective_seed(&self) -> Option<u64> {
@@ -146,6 +164,11 @@ impl RunArgs {
                     let n: u64 =
                         value("--screenshot-every")?.parse().map_err(|_| "--screenshot-every: expected a whole number".to_string())?;
                     out.screenshot_every = Some(n.max(1));
+                }
+                "--record" => out.record = Some(PathBuf::from(value("--record")?)),
+                "--record-fps" => {
+                    let n = value("--record-fps")?.parse().ok().filter(|n| spark_core::record::FPS.contains(n));
+                    out.record_fps = Some(n.ok_or("--record-fps: expected a whole number from 1 to 240")?);
                 }
                 "--input" => out.input = Some(PathBuf::from(value("--input")?)),
                 "--save-file" => {
@@ -211,6 +234,7 @@ impl RunArgs {
                     check_loopback_addr(&v)?;
                     out.devtools = Some(v);
                 }
+                spark_devtools::DEBUG_FLAG => out.debug = true,
                 "--serve" => out.serve = true,
                 "--port" => out.port = Some(value("--port")?.parse().map_err(|_| "--port: expected 0 to 65535".to_string())?),
                 "--public" => out.public = true,
@@ -249,6 +273,8 @@ const FLAGS: &[&str] = &[
     "--dump-scene",
     "--dump-scene-json",
     "--screenshot-every",
+    "--record",
+    "--record-fps",
     "--input",
     "--save-file",
     "--snapshot-ring",
@@ -266,6 +292,7 @@ const FLAGS: &[&str] = &[
     "--fullscreen",
     "--windowed",
     "--devtools",
+    spark_devtools::DEBUG_FLAG,
     "--licenses",
     "--help",
 ];
@@ -310,12 +337,14 @@ pub struct App {
     icon: Option<ImageData>,
     fps_in_title: bool,
     splash: bool,
+    dialog: bool,
     args: RunArgs,
 }
 
 impl App {
     /// Creates the app, sets up logging and reads command-line flags (`--help` lists them).
     pub fn new(title: impl Into<String>) -> Self {
+        crate::crash_window::run_if_asked();
         init_logging();
         let args = match RunArgs::parse(std::env::args().skip(1)) {
             Ok(a) => a,
@@ -337,7 +366,7 @@ impl App {
         if spark_core::vfs::is_packed() && args.devtools.take().is_some() {
             log::debug!("--devtools ignored: this is a packed game");
         }
-        install_panic_hook(!args.headless && !args.serve);
+        install_panic_hook(args.interactive());
         Self {
             title: title.into(),
             width: 1280,
@@ -348,6 +377,7 @@ impl App {
             icon: None,
             fps_in_title: true,
             splash: false,
+            dialog: false,
             args,
         }
     }
@@ -399,6 +429,13 @@ impl App {
         self
     }
 
+    /// A window of the engine itself: dark, in front, without a game's overlay.
+    pub(crate) fn dialog(mut self) -> Self {
+        self.dialog = true;
+        self.args.mute = true;
+        self
+    }
+
     fn wants_splash(&self) -> bool {
         (self.splash || self.args.splash) && !self.args.no_splash
     }
@@ -412,7 +449,7 @@ impl App {
         if spark_core::paths::game_name().is_none() {
             spark_core::paths::set_game_name(&self.title);
         }
-        let interactive = !self.args.headless && !self.args.serve;
+        let interactive = self.args.interactive();
         let result = if self.args.serve {
             run_server(&self.args, game)
         } else if self.args.headless {
@@ -422,30 +459,39 @@ impl App {
         };
         if let Err(e) = result {
             log::error!("{e}");
-            report_fatal(&e.to_string(), interactive);
+            // The game showed an error of its scripts itself, on its red screen.
+            let shown = e.starts_with("script error");
+            report_fatal(&e.to_string(), "", interactive && !shown);
             std::process::exit(1);
         }
     }
 }
 
-/// Writes `spark-crash.log`. Windowed Windows players without a console also show
-/// the error, but headless runs and servers must never wait for a dialog.
+/// Writes `spark-crash.log` and opens the crash window (`crash_window`); when that is not possible, Windows players without
+/// a console get a message box. Headless runs, servers and runs of a set length must never wait for a window.
 /// Not packed: next to the executable first (the exe folder may be read-only, e.g. Program Files);
 /// packed games, and when that fails: the per-user logs folder (`spark_core::paths::log_dir`).
 #[allow(unsafe_code)] // Win32 GetConsoleWindow / MessageBoxW, see the SAFETY comments
-fn report_fatal(msg: &str, interactive: bool) {
+fn report_fatal(msg: &str, stack: &str, interactive: bool) {
     let exe_dir = std::env::current_exe().ok().and_then(|e| e.parent().map(|d| d.to_path_buf()));
     let logs = spark_core::paths::log_dir(&spark_core::paths::game_name().unwrap_or_else(|| "Spark".into()));
     let dirs = spark_core::paths::log_candidates(exe_dir.as_deref(), spark_core::vfs::is_packed(), logs.as_deref());
     let text = format!("Spark {VERSION} stopped with an error:\n\n{msg}\n");
-    let written = spark_core::paths::write_log(&dirs, "spark-crash.log", &text);
+    let report = spark_core::crash::report(msg, stack);
+    let written = spark_core::paths::write_log(&dirs, "spark-crash.log", &report);
+    if interactive && !crate::crash_window::is_this() {
+        let saved = logs.as_deref().and_then(|logs| spark_core::crash::save(logs, &report));
+        if saved.as_ref().or(written.as_ref()).is_some_and(|file| crate::crash_window::open(file)) {
+            return;
+        }
+    }
     #[cfg(windows)]
     let text = match &written {
         Some(p) => format!("{text}\nThis message was saved to {}\n", p.display()),
         None => text,
     };
     #[cfg(not(windows))]
-    let _ = (written, interactive);
+    let _ = (text, written, interactive);
     #[cfg(windows)]
     {
         use windows_sys::Win32::System::Console::GetConsoleWindow;
@@ -464,7 +510,128 @@ fn report_fatal(msg: &str, interactive: bool) {
     }
 }
 
+/// Where the program is. A shipped game has no names, so the places in its file follow: the symbols the studio kept turn
+/// them into names.
+#[allow(unsafe_code)]
+fn call_stack() -> String {
+    let names = std::backtrace::Backtrace::force_capture().to_string();
+    // The machinery of the panic itself says nothing: begin with the code that called it.
+    let names = names
+        .rfind("core::panicking::panic")
+        .and_then(|i| {
+            let rest = &names[i..];
+            rest.match_indices('\n').map(|(at, _)| &rest[at + 1..]).find(|l| !l.trim_start().starts_with("at "))
+        })
+        .map_or(names.clone(), str::to_string);
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::System::Diagnostics::Debug::RtlCaptureStackBackTrace;
+        let mut frames = [std::ptr::null_mut(); 62];
+        // SAFETY: the call writes at most as many addresses as it is told, and the array has that many.
+        let n = unsafe { RtlCaptureStackBackTrace(0, frames.len() as u32, frames.as_mut_ptr(), std::ptr::null_mut()) };
+        let places: Vec<String> = frames.iter().take(n.into()).map(|f| place(*f)).collect();
+        format!("{}\n\nAddresses:\n{}", names.trim_end(), places.join("\n"))
+    }
+    #[cfg(not(windows))]
+    names
+}
+
+/// `game.exe+0x1234`.
+#[cfg(windows)]
+#[allow(unsafe_code)]
+fn place(address: *mut std::ffi::c_void) -> String {
+    use windows_sys::Win32::System::LibraryLoader::{
+        GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS, GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT, GetModuleFileNameW, GetModuleHandleExW,
+    };
+    let mut module = std::ptr::null_mut();
+    let mut name = [0u16; 512];
+    let flags = GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT;
+    // SAFETY: with FROM_ADDRESS the second argument is any address; the buffer is as long as the call is told.
+    let len = unsafe {
+        if GetModuleHandleExW(flags, address.cast_const().cast(), &mut module) == 0 {
+            0
+        } else {
+            GetModuleFileNameW(module, name.as_mut_ptr(), name.len() as u32)
+        }
+    };
+    let path = String::from_utf16_lossy(&name[..(len as usize).min(name.len())]);
+    let file = path.rsplit('\\').next().filter(|f| !f.is_empty()).unwrap_or("?");
+    format!("{file}+{:#x}", (address as usize).wrapping_sub(module as usize))
+}
+
+/// A crash below Rust (a driver, a native library) leaves a report too.
+#[cfg(windows)]
+#[allow(unsafe_code)]
+fn install_native_hook() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use windows_sys::Win32::System::Diagnostics::Debug::{EXCEPTION_POINTERS, SetUnhandledExceptionFilter};
+    static SEEN: AtomicBool = AtomicBool::new(false);
+
+    unsafe extern "system" fn crashed(info: *const EXCEPTION_POINTERS) -> i32 {
+        const CONTINUE_SEARCH: i32 = 0;
+        if info.is_null() || SEEN.swap(true, Ordering::SeqCst) {
+            return CONTINUE_SEARCH;
+        }
+        // SAFETY: the system passes a valid record of the exception to the filter.
+        let (code, address) = unsafe {
+            let record = (*info).ExceptionRecord;
+            if record.is_null() { (0, std::ptr::null_mut()) } else { ((*record).ExceptionCode, (*record).ExceptionAddress) }
+        };
+        const END_PROCESS: i32 = 1;
+        report_fatal(&format!("native exception {:#010x} in {}", code as u32, place(address)), &call_stack(), true);
+        END_PROCESS
+    }
+
+    // SAFETY: the filter is a function of this program that lives as long as it does.
+    unsafe { SetUnhandledExceptionFilter(Some(crashed)) };
+}
+
+/// A crash below Rust (a driver, a native library) leaves a report too.
+#[cfg(unix)]
+#[allow(unsafe_code)]
+fn install_native_hook() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    static SEEN: AtomicBool = AtomicBool::new(false);
+    const SIGNALS: [(libc::c_int, &str); 5] = [
+        (libc::SIGSEGV, "SIGSEGV (bad memory access)"),
+        (libc::SIGBUS, "SIGBUS (bad memory access)"),
+        (libc::SIGILL, "SIGILL (bad instruction)"),
+        (libc::SIGFPE, "SIGFPE (bad arithmetic)"),
+        (libc::SIGABRT, "SIGABRT (a library gave up)"),
+    ];
+
+    extern "C" fn crashed(signal: libc::c_int) {
+        // SAFETY: both calls are allowed in a signal handler. After this the signal ends the program, as it would have.
+        unsafe { libc::signal(signal, libc::SIG_DFL) };
+        if !SEEN.swap(true, Ordering::SeqCst) {
+            // The report needs memory and files, and the crash may have left a lock of theirs behind: the alarm ends a
+            // program that waits for one. It has nothing left to lose.
+            // SAFETY: as above.
+            unsafe { libc::alarm(10) };
+            let name = SIGNALS.iter().find(|(s, _)| *s == signal).map_or("a signal", |(_, name)| *name);
+            report_fatal(&format!("native crash: {name}"), &call_stack(), true);
+        }
+        // SAFETY: as above.
+        unsafe { libc::raise(signal) };
+    }
+
+    for (signal, _) in SIGNALS {
+        // SAFETY: a zeroed `sigaction` is an empty one, and the handler is a function of this program. The other stack is
+        // the one Rust made for its own handler, so an overflow of the first is reported as well.
+        unsafe {
+            let mut action: libc::sigaction = std::mem::zeroed();
+            action.sa_sigaction = crashed as extern "C" fn(libc::c_int) as libc::sighandler_t;
+            action.sa_flags = libc::SA_ONSTACK;
+            libc::sigaction(signal, &action, std::ptr::null_mut());
+        }
+    }
+}
+
 fn install_panic_hook(interactive: bool) {
+    #[cfg(any(windows, unix))]
+    if interactive {
+        install_native_hook();
+    }
     let default = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
         default(info);
@@ -474,7 +641,7 @@ fn install_panic_hook(interactive: bool) {
         };
         let at = info.location().map(|l| format!(" ({}:{})", l.file(), l.line())).unwrap_or_default();
         if is_fatal(spark_core::panics::is_caught(), std::thread::current().name()) {
-            report_fatal(&format!("internal error: {msg}{at}"), interactive);
+            report_fatal(&format!("internal error: {msg}{at}"), &call_stack(), interactive);
         } else {
             log::error!("internal error (the game goes on): {msg}{at}");
         }
@@ -523,9 +690,33 @@ fn new_world(args: &RunArgs) -> World {
     world
 }
 
+/// The terminal's logger, with a copy of what it prints for crash reports.
+struct Logger(env_logger::Logger);
+
+impl log::Log for Logger {
+    fn enabled(&self, m: &log::Metadata) -> bool {
+        self.0.enabled(m)
+    }
+
+    fn log(&self, record: &log::Record) {
+        if self.0.matches(record) {
+            spark_core::crash::log(record.level(), &record.args().to_string());
+            self.0.log(record);
+        }
+    }
+
+    fn flush(&self) {
+        self.0.flush();
+    }
+}
+
 fn init_logging() {
     let env = env_logger::Env::default().default_filter_or("info,wgpu_core=warn,wgpu_hal=error,naga=warn");
-    let _ = env_logger::Builder::from_env(env).format_timestamp(None).format_target(false).try_init();
+    let inner = env_logger::Builder::from_env(env).format_timestamp(None).format_target(false).build();
+    let max = inner.filter();
+    if log::set_boxed_logger(Box::new(Logger(inner))).is_ok() {
+        log::set_max_level(max);
+    }
 }
 
 fn output_size(app: &App) -> (u32, u32) {
@@ -872,53 +1063,6 @@ fn numbered(path: &std::path::Path, frame: u64) -> PathBuf {
     path.with_file_name(format!("{stem}-{frame:05}.png"))
 }
 
-/// Draws the debug overlay (FPS, GPU, scene stats, custom lines) on the canvas when it is on.
-/// Called after `game.draw()` so the overlay sits on top of everything. `stats` are the numbers
-/// of the previous rendered frame. Custom lines are cleared every frame, also while hidden.
-fn draw_debug_overlay(world: &mut World, gpu_name: &str, stats: spark_render::FrameStats) {
-    if !world.debug.enabled() {
-        world.debug.clear_lines();
-        return;
-    }
-    let object_count = world.scene.len();
-    let physics_active = world.scene.iter().filter(|(_, o)| o.body.is_some()).count();
-    let lines = world.debug.build_lines(gpu_name, object_count, stats.draw_calls, stats.triangles, physics_active);
-
-    {
-        let c = &mut world.canvas;
-        let prev = c.layer();
-        c.set_layer(spark_core::Layer::Ui);
-        let size = c.size();
-        let pad = (size.y * 0.02).max(10.0);
-        let text_size = 15.0;
-        let line_height = text_size * 1.2;
-
-        // Semi-transparent background for readability.
-        let bg_height = pad + lines.len() as f32 * line_height + pad * 0.5;
-        c.rect(
-            spark_core::Vec2::ZERO,
-            spark_core::Vec2::new(size.x, bg_height),
-            spark_core::Color::rgba(0.0, 0.0, 0.0, 0.6),
-            spark_core::Align::TOP_LEFT,
-        );
-
-        for (i, line) in lines.iter().enumerate() {
-            let y = pad + i as f32 * line_height;
-            let params = spark_core::TextParams {
-                size: text_size,
-                color: line.color,
-                align: spark_core::Align { x: 0.0, y: 0.0 },
-                ..Default::default()
-            };
-            c.text(&line.text, spark_core::Vec2::new(pad, y), &params);
-        }
-
-        c.set_layer(prev);
-    }
-
-    world.debug.clear_lines();
-}
-
 /// Ends the process when a `--timeout` run is stuck inside one call (a long `start()`, a frame that never returns),
 /// where the checks between frames cannot see it. Dropped (cancelled) when the run ends normally.
 struct Watchdog(Option<std::sync::mpsc::Sender<()>>);
@@ -929,9 +1073,17 @@ impl Watchdog {
         let Some(limit) = timeout.filter(|l| l.is_finite() && *l > 0.0) else { return Self(None) };
         let (tx, rx) = std::sync::mpsc::channel::<()>();
         // A little later than the limit: a run that is only slow ends with the normal message between frames.
-        let wait = std::time::Duration::from_secs_f32(limit + 2.0);
+        let mut wait = std::time::Duration::from_secs_f32(limit + 2.0);
         let spawned = std::thread::Builder::new().name("spark timeout".into()).spawn(move || {
-            if rx.recv_timeout(wait) == Err(std::sync::mpsc::RecvTimeoutError::Timeout) {
+            let mut paused = Duration::ZERO;
+            while rx.recv_timeout(wait) == Err(std::sync::mpsc::RecvTimeoutError::Timeout) {
+                // Time in the debugger does not count.
+                let now = time_paused();
+                if now > paused {
+                    wait = now - paused;
+                    paused = now;
+                    continue;
+                }
                 eprintln!("error: --timeout: the run took longer than {limit} s and is stuck inside one frame (or start()); stopped");
                 std::process::exit(124);
             }
@@ -975,6 +1127,7 @@ fn run_server<G: Game>(args: &RunArgs, game: G) -> Result<(), String> {
     let mut game = Some(game);
     let game_mut = game.as_mut().expect("the game is alive until shutdown");
     log::info!("Spark {VERSION} server (no window, no GPU)");
+    let mut devtools = windowless_devtools(args, game_mut, "no GPU");
     game_mut.start(&mut world);
     let step = Duration::from_secs_f32(world.time.fixed_dt);
     let mut next = Instant::now();
@@ -986,7 +1139,7 @@ fn run_server<G: Game>(args: &RunArgs, game: G) -> Result<(), String> {
             break;
         }
         if let Some(limit) = args.timeout
-            && started.elapsed().as_secs_f32() > limit
+            && started.elapsed().saturating_sub(time_paused()).as_secs_f32() > limit
         {
             reason = EndReason::Timeout;
             break;
@@ -1001,8 +1154,13 @@ fn run_server<G: Game>(args: &RunArgs, game: G) -> Result<(), String> {
         let now = Instant::now();
         let real = (now - last).as_secs_f32();
         last = now;
+        if !windowless_frame(devtools.as_mut(), game_mut, &mut world) {
+            continue;
+        }
         replay_input(&mut world);
+        let before = time_paused();
         run_frame(game_mut, &mut world, real);
+        last += time_paused() - before;
         next += step;
         let now = Instant::now();
         if next > now {
@@ -1013,9 +1171,29 @@ fn run_server<G: Game>(args: &RunArgs, game: G) -> Result<(), String> {
     }
     let frames = world.time.frame;
     let mut renderer = None;
-    let result = shutdown(game, &mut world, &mut renderer, args, None, &reason, false);
+    let result = shutdown(game, &mut world, &mut renderer, args, devtools.as_mut(), &reason, false);
     log::info!("server stopped after {frames} frames");
     result
+}
+
+/// The link of a run without a window: to a debugger, or to the editor for its commands and numbers.
+fn windowless_devtools<G: Game>(args: &RunArgs, game: &mut G, gpu: &str) -> Option<Devtools> {
+    let mut devtools = Devtools::connect(args.devtools.as_deref()?, gpu)?;
+    devtools.attach_debugger(game, None, args.debug);
+    Some(devtools)
+}
+
+/// Exchanges messages before a frame. `false` = the game is paused: no frame now.
+fn windowless_frame<G: Game>(devtools: Option<&mut Devtools>, game: &mut G, world: &mut World) -> bool {
+    let Some(devtools) = devtools else { return true };
+    devtools.end_frame(world, spark_render::FrameStats::default(), game.error());
+    devtools.refuse_screenshots(world.time.frame, "the game runs without a window");
+    let run = devtools.begin_frame(world);
+    if !run {
+        devtools::pump_debugger(game);
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    run
 }
 
 /// The game's `start()` and then `--restore PATH`: the saved state replaces the world before any frame runs, so
@@ -1055,6 +1233,7 @@ fn run_headless<G: Game>(app: App, game: G) -> Result<(), String> {
     let limit = app.args.frames.unwrap_or(1);
     let mut splash = (limit > 0 && app.args.splash && !app.args.no_splash).then(Splash::new);
     let mut reason = EndReason::Frames;
+    let mut devtools = windowless_devtools(&app.args, game_mut, &renderer.as_ref().expect("renderer").info().to_string());
     if splash.is_none()
         && let Err(e) = start_game(game_mut, &mut world, &app.args)
     {
@@ -1062,6 +1241,17 @@ fn run_headless<G: Game>(app: App, game: G) -> Result<(), String> {
     }
     let mut bench = Bench::default();
     let mut capture_draws = 0u64;
+    // The clock of the run is the step, so a frame that took a second to draw is one picture like any other.
+    let mut recorder = None;
+    if let Some(path) = &app.args.record
+        && matches!(reason, EndReason::Frames)
+    {
+        let fps = (1.0 / world.time.fixed_dt).round().clamp(1.0, 240.0) as u32;
+        match Recorder::start(&record_settings(path, fps, false), true) {
+            Ok(r) => recorder = Some(r),
+            Err(e) => reason = EndReason::Error(format!("--record {e}")),
+        }
+    }
     let shots_base = app.args.screenshot.clone().unwrap_or_else(|| PathBuf::from("frame.png"));
     let mut last = Instant::now();
     // RND-TIMETRAVEL: `--snapshot-ring N` keeps the last N frames in memory; `--snapshot-out PATH` saves the newest
@@ -1071,7 +1261,7 @@ fn run_headless<G: Game>(app: App, game: G) -> Result<(), String> {
     // A snapshot that could not be restored ends the run before a frame.
     while world.time.frame < limit && matches!(reason, EndReason::Frames) {
         if let Some(limit) = app.args.timeout
-            && started.elapsed().as_secs_f32() > limit
+            && started.elapsed().saturating_sub(time_paused()).as_secs_f32() > limit
         {
             reason = EndReason::Timeout;
             break;
@@ -1092,6 +1282,10 @@ fn run_headless<G: Game>(app: App, game: G) -> Result<(), String> {
             // A restored frame may already meet the --frames limit.
             continue;
         }
+        if !windowless_frame(devtools.as_mut(), game_mut, &mut world) {
+            last = Instant::now();
+            continue;
+        }
         replay_input(&mut world);
         if let Some(e) = game_mut.error() {
             reason = EndReason::Error(format!("script error: {e}"));
@@ -1101,7 +1295,9 @@ fn run_headless<G: Game>(app: App, game: G) -> Result<(), String> {
         let real = frame_start.duration_since(last).as_secs_f32();
         last = frame_start;
         // One simulated step per frame, deterministic, while `time.unscaled_*` keeps the wall clock.
+        let before = time_paused();
         let fixed_dt = headless_step(game_mut, &mut world, real);
+        last += time_paused() - before;
         if let Some(view) = app.args.debug_view {
             world.render.debug_view = view;
         }
@@ -1119,7 +1315,19 @@ fn run_headless<G: Game>(app: App, game: G) -> Result<(), String> {
         world.debug.record_frame(fixed_dt);
         let r = renderer.as_ref().expect("renderer");
         let gpu_name = r.info().name.clone();
-        draw_debug_overlay(&mut world, &gpu_name, r.last_stats());
+        let stats = r.last_stats();
+        world.virtual_stats = stats.virtual_geometry;
+        spark_core::debug::draw_overlay(&mut world, &gpu_name, stats.draw_calls, stats.triangles);
+        if let Some(recorder) = &mut recorder
+            && let Some(index) = recorder.wants()
+        {
+            capture_draws += 1;
+            let image = renderer.as_mut().expect("renderer").screenshot(&world);
+            if let Err(e) = image.and_then(|image| recorder.add(index, image)) {
+                reason = EndReason::Error(format!("--record {e}"));
+                break;
+            }
+        }
         if let Some(n) = app.args.screenshot_every
             && world.time.frame.is_multiple_of(n)
         {
@@ -1145,6 +1353,11 @@ fn run_headless<G: Game>(app: App, game: G) -> Result<(), String> {
             break;
         }
     }
+    if let Some(Err(e)) = recorder.map(|mut r| r.finish())
+        && !matches!(reason, EndReason::Error(_))
+    {
+        reason = EndReason::Error(format!("--record {e}"));
+    }
     // The bench report needs the live renderer: build it before the shutdown drops the GPU device.
     let bench_output = app.args.bench.then(|| {
         let r = renderer.as_ref().expect("renderer");
@@ -1153,7 +1366,7 @@ fn run_headless<G: Game>(app: App, game: G) -> Result<(), String> {
         // Leave recording + benchmarking available for debugging, never as isolated measurements.
         if capture_draws > 0 {
             report["capture_draws"] = capture_draws.into();
-            let warning = "Extra screenshot draws are excluded from timings and can complete probes outside the sample. Repeat without --screenshot-every for performance measurements.";
+            let warning = "Extra screenshot draws are excluded from timings and can complete probes outside the sample. Repeat without --screenshot-every and --record for performance measurements.";
             report["measurement_warning"] = warning.into();
             report["probe_refresh"]["incomplete"] = true.into();
             log::warn!("{warning}");
@@ -1188,12 +1401,16 @@ fn run_headless<G: Game>(app: App, game: G) -> Result<(), String> {
     }
     let frames = world.time.frame;
     let objects = world.scene.len();
-    let cleanup = shutdown(game, &mut world, &mut renderer, &app.args, None, &reason, true);
+    let cleanup = shutdown(game, &mut world, &mut renderer, &app.args, devtools.as_mut(), &reason, true);
     if let Some(json) = bench_output {
         println!("{json}");
     }
     log::info!("headless run done: {frames} frames, {objects} objects");
     cleanup
+}
+
+fn record_settings(path: &std::path::Path, fps: u32, sound: bool) -> spark_core::record::Settings {
+    spark_core::record::Settings { path: path.to_owned(), fps, quality: 92, sound }
 }
 
 fn run_windowed<G: Game>(app: App, game: G) -> Result<(), String> {
@@ -1208,6 +1425,10 @@ fn run_windowed<G: Game>(app: App, game: G) -> Result<(), String> {
     let now = Instant::now();
     let mut world = new_world(&app.args);
     world.window.fullscreen = (app.fullscreen || app.args.fullscreen) && !app.args.windowed;
+    world.window.vsync = app.vsync;
+    world.recording.request =
+        app.args.record.as_ref().map(|path| Request::Start(record_settings(path, app.args.record_fps.unwrap_or(60), true)));
+    world.window.max_fps = app.max_fps;
     let pending_audio = if wants_audio(&app.args) && !world.audio().has_backend() {
         spark_audio::PendingOutput::watch_default().inspect_err(|e| log::warn!("cannot watch for an audio device: {e}")).ok()
     } else {
@@ -1220,10 +1441,13 @@ fn run_windowed<G: Game>(app: App, game: G) -> Result<(), String> {
         splash,
         world,
         window: None,
+        windows: Default::default(),
+        icon: None,
         access_proxy: event_loop.create_proxy(),
         accessibility: None,
         renderer: None,
         applied_fullscreen: false,
+        applied_borderless: false,
         applied_title: None,
         applied_min_size: None,
         started: false,
@@ -1232,17 +1456,18 @@ fn run_windowed<G: Game>(app: App, game: G) -> Result<(), String> {
         fps_frames: 0,
         frames: FrameCounters::default(),
         screenshot_requested: false,
+        recorder: None,
         minimized: false,
         next_frame: now,
         focused: true,
-        cursor_locked: false,
-        pointer: false,
+        pointer: Pointer::default(),
         gamepads: spark_window::Gamepads::new(),
         clipboard: arboard::Clipboard::new().ok(),
         devtools: None,
         shutdown: Shutdown::default(),
         result: Ok(()),
         launched: now,
+        time_paused: Duration::ZERO,
     };
     runner.gamepads.init(&mut runner.world.input);
     let loop_result = event_loop.run_app(&mut runner).map_err(|e| format!("window event loop failed: {e}"));
@@ -1261,6 +1486,9 @@ struct Runner<G: Game> {
     game: Option<G>,
     world: World,
     window: Option<Arc<Window>>,
+    /// The other windows of the game.
+    windows: crate::extra_windows::ExtraWindows,
+    icon: Option<Icon>,
     access_proxy: winit::event_loop::EventLoopProxy<accesskit_winit::Event>,
     accessibility: Option<accesskit_winit::Adapter>,
     renderer: Option<Renderer>,
@@ -1268,6 +1496,7 @@ struct Runner<G: Game> {
     splash: Option<Splash>,
     /// Window state last applied from `world.window`.
     applied_fullscreen: bool,
+    applied_borderless: bool,
     applied_title: Option<String>,
     applied_min_size: Option<(u32, u32)>,
     started: bool,
@@ -1277,15 +1506,14 @@ struct Runner<G: Game> {
     /// Honest counters: logic frames, drawn frames and splash frames (RT-02).
     frames: FrameCounters,
     screenshot_requested: bool,
+    recorder: Option<Recorder>,
     /// Window minimized / zero-sized: no rendering, the loop sleeps.
     minimized: bool,
     /// Earliest time of the next frame (frame limiter).
     next_frame: Instant,
     focused: bool,
-    /// Cursor grab state currently applied to the window.
-    cursor_locked: bool,
-    /// Hand cursor shown (over the Spark badge).
-    pointer: bool,
+    /// The cursor as it was last given to the window.
+    pointer: Pointer,
     gamepads: spark_window::Gamepads,
     clipboard: Option<arboard::Clipboard>,
     /// Live link to Spark Editor (`--devtools`).
@@ -1294,26 +1522,8 @@ struct Runner<G: Game> {
     shutdown: Shutdown,
     result: Result<(), String>,
     launched: Instant,
-}
-
-/// Suspend controls, not simulation: music, timers and networking keep ticking. On
-/// resume drain the last queued device events while controls are still muted.
-fn set_input_activity(
-    input: &mut spark_core::Input,
-    focused: bool,
-    minimized: bool,
-    paused: bool,
-    drain: impl FnOnce(&mut spark_core::Input),
-) -> bool {
-    let suspend = !focused || minimized || paused;
-    if input.suspended() == suspend {
-        return false;
-    }
-    if !suspend {
-        drain(input);
-    }
-    input.set_suspended(suspend);
-    true
+    /// Time in the debugger that the clocks here have been corrected for.
+    time_paused: Duration,
 }
 
 /// Retry a lost device immediately, then after each backoff. Never block the event loop after the last failure.
@@ -1328,13 +1538,30 @@ fn recover_gpu(mut recover: impl FnMut() -> Result<(), String>, mut wait: impl F
 }
 
 impl<G: Game> Runner<G> {
+    /// After a call into the game: the time a debugger held it has not passed for the game, and the mouse was let go.
+    fn forget_debugger_pause(&mut self) {
+        let total = time_paused();
+        let lost = total.saturating_sub(self.time_paused);
+        if lost.is_zero() {
+            return;
+        }
+        self.time_paused = total;
+        self.last += lost;
+        self.launched += lost;
+        self.fps_timer += lost;
+        self.pointer.released();
+        self.applied_title = None;
+        self.apply_cursor_lock();
+    }
+
     fn window_minimized(&self) -> bool {
         self.minimized || self.window.as_ref().is_some_and(|window| window.is_minimized() == Some(true))
     }
 
     fn sync_window_input(&mut self, minimized: bool) {
         let paused = self.devtools.as_ref().is_some_and(Devtools::paused);
-        if set_input_activity(&mut self.world.input, self.focused, minimized, paused, |input| self.gamepads.poll(input)) {
+        let focused = self.focused || self.windows.focused(&self.world);
+        if set_input_activity(&mut self.world.input, focused, minimized, paused, |input| self.gamepads.poll(input)) {
             self.apply_cursor_lock();
         }
     }
@@ -1342,6 +1569,9 @@ impl<G: Game> Runner<G> {
     fn begin_window_frame(&mut self, minimized: bool) -> bool {
         // A debugger Step can run logic while paused. It must not replay controls.
         let run = self.splash.is_some() || self.devtools.as_mut().is_none_or(|d| d.begin_frame(&mut self.world));
+        if !run && let Some(game) = self.game.as_mut() {
+            devtools::pump_debugger(game);
+        }
         self.sync_window_input(minimized);
         // Keep consuming hotplug events even in the background.
         self.gamepads.poll(&mut self.world.input);
@@ -1378,6 +1608,7 @@ impl<G: Game> Runner<G> {
                 if let Some(game) = self.game.as_mut() {
                     game.start(&mut self.world);
                 }
+                self.forget_debugger_pause();
                 self.last = Instant::now();
             }
             self.check_end(event_loop);
@@ -1388,6 +1619,7 @@ impl<G: Game> Runner<G> {
             run_frame(game, &mut self.world, real);
             // Minimized logic counts for `--frames` (it really ran) but is never a drawn frame.
             self.frames.logic();
+            self.forget_debugger_pause();
         }
         let error = self.game.as_ref().and_then(|g| g.error()).map(|e| e.to_string());
         // The editor still hears from a minimized game.
@@ -1408,44 +1640,79 @@ impl<G: Game> Runner<G> {
 
     /// Hides + captures the cursor while the game asks for it (`input.lock_mouse`) and the window has focus.
     fn apply_cursor_lock(&mut self) {
-        let want = self.world.input.lock_mouse && !self.world.input.suspended();
-        if want == self.cursor_locked {
-            return;
+        if let Some(window) = &self.window {
+            self.pointer.sync_lock(window, &self.world, self.focused);
         }
-        let Some(window) = &self.window else { return };
-        if want {
-            let grabbed = window.set_cursor_grab(CursorGrabMode::Locked).or_else(|_| window.set_cursor_grab(CursorGrabMode::Confined));
-            if let Err(e) = grabbed {
-                log::warn!("cannot capture the mouse: {e}");
-            }
-            window.set_cursor_visible(false);
-        } else {
-            let _ = window.set_cursor_grab(CursorGrabMode::None);
-            window.set_cursor_visible(true);
-        }
-        self.cursor_locked = want;
     }
 
-    /// Hand cursor over the Spark badge; opens the link when it was clicked.
-    fn apply_branding(&mut self) {
+    /// The cursor the game asked for; opens the link of the Spark badge when it was clicked.
+    fn apply_cursor(&mut self, event_loop: &ActiveEventLoop) {
         if self.world.branding.take_open_request() {
             open_url(SPARK_URL);
         }
-        let want = self.world.branding.badge_hovered && !self.cursor_locked;
-        if want != self.pointer {
-            if let Some(w) = &self.window {
-                w.set_cursor(if want { CursorIcon::Pointer } else { CursorIcon::Default });
-            }
-            self.pointer = want;
+        if let Some(window) = &self.window {
+            self.pointer.show(window, event_loop, &self.world);
         }
     }
 
-    /// Applies fullscreen / title changes requested through `world.window`.
+    /// Starts and stops the video the game (or `--record`) asked for.
+    fn sync_recording(&mut self) {
+        match self.world.recording.request.take() {
+            Some(Request::Start(settings)) => {
+                self.stop_recording();
+                self.world.recording.error = None;
+                match Recorder::start(&settings, false) {
+                    Ok(r) => {
+                        self.world.recording.active = Some(r.path().to_owned());
+                        self.recorder = Some(r);
+                    }
+                    Err(e) => {
+                        log::error!("recording: {e}");
+                        self.world.recording.error = Some(e);
+                    }
+                }
+            }
+            Some(Request::Stop) => self.stop_recording(),
+            None => {}
+        }
+        self.world.recording.seconds = self.recorder.as_ref().map_or(0.0, Recorder::seconds);
+    }
+
+    /// Hands the frames that came from the GPU to the video.
+    fn record_frames(&mut self, all: bool) {
+        let (Some(recorder), Some(renderer)) = (&mut self.recorder, &mut self.renderer) else { return };
+        let added =
+            renderer.recorded(all).and_then(|frames| frames.into_iter().try_for_each(|(number, image)| recorder.add(number, image)));
+        if let Err(e) = added {
+            self.recorder = None;
+            self.world.recording.active = None;
+            self.world.recording.error = Some(e);
+        }
+    }
+
+    fn stop_recording(&mut self) {
+        self.record_frames(true);
+        if let Some(mut recorder) = self.recorder.take() {
+            self.world.recording.error = recorder.finish().err();
+        }
+        self.world.recording.active = None;
+    }
+
+    /// Applies fullscreen / frame / title changes requested through `world.window`.
     fn apply_window(&mut self) {
         let Some(window) = &self.window else { return };
         if self.world.window.fullscreen != self.applied_fullscreen {
             self.applied_fullscreen = self.world.window.fullscreen;
             window.set_fullscreen(self.applied_fullscreen.then_some(Fullscreen::Borderless(None)));
+        }
+        if self.world.window.borderless != self.applied_borderless {
+            self.applied_borderless = self.world.window.borderless;
+            window.set_decorations(!self.applied_borderless);
+        }
+        if std::mem::take(&mut self.world.window.drag)
+            && let Err(e) = window.drag_window()
+        {
+            log::debug!("the window cannot be dragged: {e}");
         }
         if self.world.window.title != self.applied_title {
             self.applied_title = self.world.window.title.clone();
@@ -1454,6 +1721,9 @@ impl<G: Game> Runner<G> {
         if self.world.window.min_size != self.applied_min_size {
             self.applied_min_size = self.world.window.min_size;
             window.set_min_inner_size(self.applied_min_size.map(|(w, h)| winit::dpi::LogicalSize::new(w, h)));
+        }
+        if let Some(renderer) = &mut self.renderer {
+            renderer.set_vsync(self.world.window.vsync && !self.app.args.no_vsync);
         }
         if let Some((w, h)) = self.world.window.requested_size.take()
             && let Some(size) = window.request_inner_size(winit::dpi::LogicalSize::new(w, h))
@@ -1493,6 +1763,7 @@ impl<G: Game> Runner<G> {
                 if let Some(game) = self.game.as_mut() {
                     game.start(&mut self.world);
                 }
+                self.forget_debugger_pause();
                 self.last = Instant::now();
                 return;
             }
@@ -1511,6 +1782,7 @@ impl<G: Game> Runner<G> {
                 run_frame(game, &mut self.world, real);
                 self.frames.logic();
                 ran_logic = true;
+                self.forget_debugger_pause();
             }
             if let Some(text) = self.world.ui.take_clipboard_write()
                 && let Some(clipboard) = &mut self.clipboard
@@ -1538,15 +1810,26 @@ impl<G: Game> Runner<G> {
         let (gpu_name, stats) = self.renderer.as_ref().map(|r| (r.info().name.clone(), r.last_stats())).unwrap_or_default();
         if ran_logic {
             self.update_accessibility(false);
-            draw_debug_overlay(&mut self.world, &gpu_name, stats);
+            self.world.virtual_stats = stats.virtual_geometry;
+            spark_core::debug::draw_overlay(&mut self.world, &gpu_name, stats.draw_calls, stats.triangles);
         }
         self.apply_cursor_lock();
-        self.apply_branding();
+        self.apply_cursor(event_loop);
         self.apply_window();
+        self.sync_recording();
+        if let Some(renderer) = self.renderer.as_mut() {
+            self.windows.sync(event_loop, &mut self.world, renderer, self.icon.as_ref());
+        }
         let Some(renderer) = self.renderer.as_mut() else { return };
         let to_file = std::mem::take(&mut self.screenshot_requested);
         let capture = to_file || self.devtools.as_ref().is_some_and(Devtools::wants_screenshot);
-        match renderer.render_and_capture_if(&self.world, capture) {
+        let number = if capture { None } else { self.recorder.as_mut().and_then(Recorder::wants) };
+        let drawn = match number {
+            Some(number) => renderer.render_recorded(&self.world, number).map(|()| None),
+            None => renderer.render_and_capture_if(&self.world, capture),
+        };
+        self.world.window.headroom = renderer.headroom();
+        match drawn {
             // The adapter may need a moment to return after a driver reset.
             Err(e) if renderer.is_device_lost() => {
                 if let Err(last) = recover_gpu(|| renderer.recover(), std::thread::sleep) {
@@ -1589,6 +1872,8 @@ impl<G: Game> Runner<G> {
             }
             Ok(None) => {}
         }
+        self.record_frames(false);
+        let Some(renderer) = self.renderer.as_mut() else { return };
         if !renderer.presented() {
             // Occluded or being reconfigured: nothing was shown. The F12 request waits for a drawn frame; the
             // logic frame still counts for `--frames`, but it is not a drawn frame.
@@ -1643,6 +1928,8 @@ impl<G: Game> Runner<G> {
         if !self.shutdown.claim(reason.clone()) {
             return;
         }
+        self.stop_recording();
+        self.windows.close();
         // A minimized or occluded window can meet --frames without drawing. Expose both
         // counters so an automated capture can reject skipped presentations.
         if self.app.args.frames.is_some() {
@@ -1673,28 +1960,42 @@ impl<G: Game> ApplicationHandler<accesskit_winit::Event> for Runner<G> {
             return;
         }
         let (w, h) = output_size(&self.app);
-        let icon = self.app.icon.as_ref().and_then(|i| Icon::from_rgba(i.pixels.clone(), i.width, i.height).ok());
+        self.icon = self.app.icon.as_ref().and_then(|i| Icon::from_rgba(i.pixels.clone(), i.width, i.height).ok());
         let fullscreen = self.world.window.fullscreen;
         self.applied_fullscreen = fullscreen;
+        self.applied_borderless = self.world.window.borderless;
         let attributes = Window::default_attributes()
             .with_title(self.app.title.clone())
             .with_visible(false)
             // Logical size: the same window size on 100 % and 200 % (HiDPI / Retina) displays.
             .with_inner_size(winit::dpi::LogicalSize::new(w, h))
-            .with_window_icon(icon)
+            .with_window_icon(self.icon.clone())
+            .with_decorations(!self.world.window.borderless)
+            .with_theme(self.app.dialog.then_some(winit::window::Theme::Dark))
             .with_fullscreen(fullscreen.then_some(Fullscreen::Borderless(None)));
+        #[cfg(windows)]
+        let attributes = {
+            use winit::platform::windows::WindowAttributesExtWindows;
+            // Without a frame it still has the shadow and round corners of a window.
+            attributes.with_undecorated_shadow(true)
+        };
         let window = match event_loop.create_window(attributes) {
             Ok(w) => Arc::new(w),
             Err(e) => return self.fail(event_loop, format!("cannot create a window: {e}")),
         };
         self.accessibility = Some(accesskit_winit::Adapter::with_event_loop_proxy(event_loop, &window, self.access_proxy.clone()));
         window.set_visible(true);
+        if self.app.dialog {
+            window.focus_window();
+        }
         let size = window.inner_size();
-        let vsync = self.app.vsync && !self.app.args.no_vsync;
+        let vsync = self.world.window.vsync && !self.app.args.no_vsync;
         match Renderer::new_windowed(window.clone(), size.width.max(1), size.height.max(1), vsync) {
             Ok(r) => {
                 log::info!("Spark {VERSION} | GPU: {}", r.info());
                 r.configure_skinning(&mut self.world);
+                let gpu = r.info();
+                let _ = spark_core::crash::note("graphics", Some(&format!("{}, {}, {}", gpu.name, gpu.backend, gpu.driver)));
                 self.renderer = Some(r);
             }
             Err(e) => return self.fail(event_loop, e),
@@ -1710,10 +2011,14 @@ impl<G: Game> ApplicationHandler<accesskit_winit::Event> for Runner<G> {
                 let gpu = self.renderer.as_ref().map(|r| r.info().to_string()).unwrap_or_default();
                 self.devtools = Devtools::connect(addr, &gpu);
             }
+            if let (Some(d), Some(game)) = (&mut self.devtools, self.game.as_mut()) {
+                d.attach_debugger(game, Some(window.clone()), self.app.args.debug);
+            }
             if self.splash.is_none()
                 && let Some(game) = self.game.as_mut()
             {
                 game.start(&mut self.world);
+                self.forget_debugger_pause();
             }
         }
         self.last = Instant::now();
@@ -1721,13 +2026,21 @@ impl<G: Game> ApplicationHandler<accesskit_winit::Event> for Runner<G> {
         window.request_redraw();
     }
 
-    fn window_event(&mut self, event_loop: &ActiveEventLoop, _id: WindowId, event: WindowEvent) {
+    fn window_event(&mut self, event_loop: &ActiveEventLoop, id: WindowId, event: WindowEvent) {
+        if self.window.as_ref().is_some_and(|w| w.id() != id) {
+            if self.windows.event(id, &event, &mut self.world, self.renderer.as_mut()) && matches!(event, WindowEvent::Focused(_)) {
+                self.sync_window_input(self.window_minimized());
+                self.apply_cursor_lock();
+            }
+            return;
+        }
         if let (Some(adapter), Some(window)) = (&mut self.accessibility, &self.window) {
             adapter.process_event(window, &event);
         }
         if let WindowEvent::Focused(focused) = &event {
             self.focused = *focused;
             self.sync_window_input(self.window_minimized());
+            self.apply_cursor_lock();
             return;
         }
         if let WindowEvent::KeyboardInput { event: key, is_synthetic: false, .. } = &event
@@ -1795,7 +2108,7 @@ impl<G: Game> ApplicationHandler<accesskit_winit::Event> for Runner<G> {
 
     fn device_event(&mut self, _event_loop: &ActiveEventLoop, _id: DeviceId, event: DeviceEvent) {
         if let DeviceEvent::MouseMotion { delta } = event
-            && self.cursor_locked
+            && self.pointer.locked()
         {
             self.world.input.mouse_motion(spark_core::Vec2::new(delta.0 as f32, delta.1 as f32));
         }
@@ -1808,7 +2121,7 @@ impl<G: Game> ApplicationHandler<accesskit_winit::Event> for Runner<G> {
         let Some(w) = &self.window else { return };
         let minimized = self.window_minimized();
         // Minimized: ~20 updates per second, no rendering (saves battery / GPU).
-        let max_fps = if minimized { Some(20.0) } else { self.app.args.max_fps.or(self.app.max_fps) };
+        let max_fps = if minimized { Some(20.0) } else { self.app.args.max_fps.or(self.world.window.max_fps) };
         let now = Instant::now();
         match max_fps.filter(|f| *f > 0.0) {
             Some(_) if now < self.next_frame => {

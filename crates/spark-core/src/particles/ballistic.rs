@@ -22,13 +22,21 @@ pub(super) struct Batch {
 
 impl Batch {
     pub(super) fn supported(e: &Emitter) -> bool {
-        let s = e.spec;
-        s.rate == 0.0 && e.clock.due < 1.0 && s.life[0] == s.life[1] && s.drag == 0.0 && !s.local && s.blend == BlendMode::Additive
+        let s = &e.spec;
+        s.is_plain()
+            && s.size_curve.is_empty()
+            && s.colors.is_empty()
+            && s.rate == 0.0
+            && e.clock.due < 1.0
+            && s.life[0] == s.life[1]
+            && s.drag == 0.0
+            && !s.local
+            && s.blend == BlendMode::Additive
     }
 
     pub(super) fn new(e: &Emitter, shader: ShaderId) -> Self {
         Self {
-            spec: e.spec,
+            spec: e.spec.clone(),
             positions: Aabb::from_points(e.alive.iter().map(|p| p.pos)),
             velocities: Aabb::from_points(e.alive.iter().map(|p| p.vel)),
             age: 0.0,

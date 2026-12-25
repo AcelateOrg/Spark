@@ -53,7 +53,19 @@ pub fn kind_icon(doc: &SceneDocument, id: &NodeId) -> (&'static str, Color32) {
             };
             (glyph, theme::component_color("mesh"))
         }
-        NodeKind::Empty => (icon::EMPTY, theme::TEXT_DIM),
+        NodeKind::Empty => object()
+            .and_then(|node| {
+                Some(if node.water.is_some() {
+                    (icon::WATER, theme::component_color("water"))
+                } else if node.foliage.is_some() {
+                    (icon::FOLIAGE, theme::component_color("foliage"))
+                } else if node.terrain_spec.is_some() {
+                    (icon::TERRAIN, theme::component_color("terrain"))
+                } else {
+                    return None;
+                })
+            })
+            .unwrap_or((icon::EMPTY, theme::TEXT_DIM)),
     }
 }
 
@@ -384,12 +396,14 @@ impl HierarchyPanel {
                 .find(|k| input.consume_key(Modifiers::NONE, *k))
         });
         // Changing nodes that the filter hides would be a surprise.
-        let all_shown = (doc.selection().len() == 1 && self.filter.trim().is_empty())
-            || doc.selection().iter().all(|s| rows.iter().any(|r| &r.id == s));
+        let all_shown = || {
+            let shown: HashSet<_> = rows.iter().map(|r| &r.id).collect();
+            (doc.selection().len() == 1 && self.filter.trim().is_empty()) || doc.selection().iter().all(|s| shown.contains(s))
+        };
         for cmd in [Cmd::Rename, Cmd::Duplicate, Cmd::Delete] {
             if ui.input_mut(|i| keys::pressed(i, cmd))
                 && let Some(id) = doc.primary()
-                && (cmd == Cmd::Rename || all_shown)
+                && (cmd == Cmd::Rename || all_shown())
             {
                 actions.push(match cmd {
                     Cmd::Rename => Action::StartRename(id.clone()),
@@ -1170,7 +1184,8 @@ fn create_items(ui: &mut egui::Ui, parent: Option<&NodeId>, actions: &mut Vec<Ac
         (icon::SPHERE, t("hierarchy.sphere"), NewNode::sphere(), false),
         (icon::CYLINDER, t("hierarchy.cylinder"), NewNode::cylinder(), false),
         (icon::PLANE, t("hierarchy.plane"), NewNode::plane(), false),
-        (icon::QUAD, t("hierarchy.quad"), NewNode::quad(), true),
+        (icon::QUAD, t("hierarchy.quad"), NewNode::quad(), false),
+        (icon::MODEL, t("hierarchy.solid"), NewNode::Solid, true),
         (icon::POINT_LIGHT, t("hierarchy.point_light"), NewNode::PointLight, false),
         (icon::SPOT_LIGHT, t("hierarchy.spot_light"), NewNode::SpotLight, true),
         (icon::CAMERA, t("hierarchy.camera"), NewNode::Camera, false),

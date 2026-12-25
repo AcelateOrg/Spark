@@ -4,11 +4,16 @@ use std::collections::{HashMap, HashSet};
 use std::path::Path;
 
 use super::{Color32, ColorImage, Details, HEIGHT, MIB, Picture, WIDTH, read_local};
+use engine::solid::Solid;
 use engine::{Assets, Color, Mat4, MeshData, MeshSource, Quat, SceneFile, Transform, Vec2, Vec3};
 use spark_reflect::{Reflect, Value};
 
 const MAX_TRIANGLES: usize = 120_000;
 const MAX_NODES: usize = 2_048;
+/// Strands of one object and pieces of a strand: enough for the form of a coat.
+const STRANDS: u32 = 4_000;
+const STRAND_PIECES: u32 = 6;
+const COATS: usize = 16;
 
 fn document(root: &Path, path: &Path) -> Option<SceneFile> {
     let source = read_local(root, path, 2 * MIB)?;
@@ -53,6 +58,8 @@ pub(super) fn scene(root: &Path, path: &Path) -> Option<Picture> {
     }
     let mut models = Models::new(root);
     let mut parents = HashMap::new();
+    let mut solids = Solids::default();
+    let mut coats = Coats::new(root, &file);
     // SceneFile is in document order (parent before child). Omit invisible subtrees
     // and never instantiate physics, scripts, materials or the game just to browse.
     for node in &file.nodes {
@@ -69,15 +76,21 @@ pub(super) fn scene(root: &Path, path: &Path) -> Option<Picture> {
         let local = node.component("transform").and_then(|v| Transform::from_value(v).ok()).unwrap_or_default();
         let world = parent * Mat4::from_scale_rotation_translation(local.scale, local.rotation, local.position);
         parents.insert(node.id.clone(), world);
-        let Some(value) = node.component("mesh") else {
-            drawing.partial |= node.component("terrain").is_some();
-            continue;
-        };
-        let (mut recipe, _) = engine::doc::mesh_from_value(value).ok()?;
         let color = match node.component("material").and_then(|m| m.field("color")) {
             Some(Value::Color([r, g, b, a])) => Color::rgba(*r, *g, *b, *a),
             _ => Color::WHITE,
         };
+        if let Some(solid) = node.component("solid").and_then(|v| Solid::from_value(v).ok()) {
+            solids.add(node.id.clone(), node.parent.as_ref(), solid, world, color);
+            coats.add(node, world, None);
+            continue;
+        }
+        let Some(value) = node.component("mesh") else {
+            drawing.partial |= node.component("terrain").is_some();
+            coats.add(node, world, None);
+            continue;
+        };
+        let (mut recipe, _) = engine::doc::mesh_from_value(value).ok()?;
         // Surface grids and high segment counts don't change the silhouette at this resolution.
         match &mut recipe {
             MeshSource::Plane { surface, .. } | MeshSource::Box { surface, .. } | MeshSource::Quad { surface, .. } => *surface = false,
@@ -86,17 +99,135 @@ pub(super) fn scene(root: &Path, path: &Path) -> Option<Picture> {
         }
         if let Some(mesh) = recipe.build_primitive() {
             drawing.add(&mesh, world, color);
+            coats.add(node, world, Some(&mesh));
         } else if let MeshSource::Asset { asset, .. } = &recipe
             && models.load(asset).is_some()
             && let Ok(id) = recipe.resolve(&mut models.assets)
             && let Some(mesh) = models.assets.mesh(id)
         {
             drawing.add(mesh, world, color);
+            coats.add(node, world, Some(mesh));
         } else {
             drawing.partial = true;
         }
     }
+    solids.draw(&mut drawing);
+    coats.draw(&mut drawing);
     drawing.finish()
+}
+
+/// The solids of a scene in a world of their own: holes and joins need the parents.
+#[derive(Default)]
+struct Solids {
+    world: engine::World,
+    objects: HashMap<engine::NodeId, engine::ObjectId>,
+}
+
+impl Solids {
+    fn add(&mut self, node: engine::NodeId, parent: Option<&engine::NodeId>, solid: Solid, world: Mat4, color: Color) {
+        let scene = &mut self.world.scene;
+        let parent = parent.and_then(|p| self.objects.get(p)).copied();
+        let local = parent.map_or(world, |p| scene.world_matrix(p).inverse() * world);
+        let (scale, rotation, position) = local.to_scale_rotation_translation();
+        let mut object = engine::Object::empty();
+        object.transform = Transform { position, rotation, scale };
+        object.material.color = color;
+        object.solid = Some(solid);
+        let id = scene.add(object);
+        // The parent was added a moment ago and cannot be below its child.
+        let _ = scene.set_parent(id, parent);
+        self.objects.insert(node, id);
+    }
+
+    fn draw(mut self, drawing: &mut Drawing) {
+        if self.objects.is_empty() {
+            return;
+        }
+        engine::solid::sync(&mut self.world);
+        let scene = &self.world.scene;
+        for (id, object) in scene.iter() {
+            if let Some(mesh) = object.mesh.and_then(|m| self.world.assets.mesh(m)) {
+                drawing.add(mesh, scene.world_matrix(id), object.material.color);
+            }
+        }
+    }
+}
+
+/// Hair and fur of a scene, grown thin in a world of its own.
+struct Coats {
+    world: engine::World,
+    objects: HashMap<engine::NodeId, engine::ObjectId>,
+    /// No node of the scene has hair: nothing is copied.
+    none: bool,
+    left: usize,
+    partial: bool,
+}
+
+impl Coats {
+    fn new(root: &Path, file: &SceneFile) -> Self {
+        let mut world = engine::World::default();
+        world.assets.root = root.to_owned();
+        let none = !file.nodes.iter().any(|n| n.visible && n.component("hair").is_some());
+        Self { world, objects: HashMap::new(), none, left: COATS, partial: false }
+    }
+
+    fn add(&mut self, node: &engine::FileNode, world: Mat4, mesh: Option<&MeshData>) {
+        if self.none || !world.is_finite() {
+            return;
+        }
+        let parent = node.parent.as_ref().and_then(|p| self.objects.get(p)).copied();
+        let local = parent.map_or(world, |p| self.world.scene.world_matrix(p).inverse() * world);
+        let (scale, rotation, position) = local.to_scale_rotation_translation();
+        let mut object = engine::Object::empty();
+        object.transform = Transform { position, rotation, scale };
+        object.mesh = mesh.map(|m| self.world.assets.add_mesh(m.clone()));
+        if let Some(mut hair) = node.component("hair").and_then(|v| engine::hair::HairComponent::from_value(v).ok()) {
+            if self.left == 0 {
+                self.partial = true;
+            } else {
+                self.left -= 1;
+                self.thin(&mut hair);
+                object.hair = Some(Box::new(hair));
+            }
+        }
+        let id = self.world.scene.add(object);
+        let _ = self.world.scene.set_parent(id, parent);
+        self.objects.insert(node.id.clone(), id);
+    }
+
+    /// The same coat of few wide strands. Only small local files are read for it.
+    fn thin(&mut self, hair: &mut engine::hair::HairComponent) {
+        let full = if hair.density > 0.0 { engine::hair::MAX_STRANDS } else { hair.count };
+        let wide = full as f32 / STRANDS as f32;
+        hair.width = (hair.width * wide.max(1.0)).min(hair.length * 0.2).max(hair.width);
+        (hair.count, hair.density) = (full.min(STRANDS), 0.0);
+        hair.guides = hair.guides.min(64);
+        hair.segments = hair.segments.min(STRAND_PIECES);
+        let root = self.world.assets.root.clone();
+        for map in [&mut hair.density_map, &mut hair.length_map, &mut hair.direction_map, &mut hair.color_map] {
+            if !map.is_empty() && read_local(&root, &root.join(&map), 4 * MIB).is_none() {
+                map.clear();
+                self.partial = true;
+            }
+        }
+        // A picture must not start Blender.
+        let path = root.join(&hair.curves);
+        if !hair.curves.is_empty() && (engine::blend::is_blend(&path) || read_local(&root, &path, 12 * MIB).is_none()) {
+            hair.curves.clear();
+            self.partial = true;
+        }
+    }
+
+    fn draw(mut self, drawing: &mut Drawing) {
+        if self.none {
+            return;
+        }
+        self.world.prepare_view();
+        for (id, coat) in self.world.hairs.iter() {
+            drawing.hair(&engine::hair::lines(&self.world, id, STRANDS as usize), &coat.spec);
+        }
+        drawing.partial |= self.partial;
+    }
 }
 
 struct Models {
@@ -125,8 +256,12 @@ impl Models {
 
     fn prepare(&mut self, key: &str) -> Option<engine::ModelId> {
         let path = self.assets.root.join(key);
-        let bytes = read_local(&self.assets.root, &path, 12 * MIB)?;
+        let mut bytes = read_local(&self.assets.root, &path, 12 * MIB)?;
         let stamp = engine::vfs::modified(&path);
+        // Browsing a folder must not start Blender: a picture needs a model that was loaded once.
+        if engine::blend::is_blend(&path) {
+            bytes = engine::blend::cached(&path, &bytes)?;
+        }
         let bytes = model_source(&bytes)?;
         let model = engine::assets::PreparedModelWithStreams::from_bytes(path, stamp, &bytes).ok()?;
         self.assets.insert_prepared_model_with_streams(key, model).ok()
@@ -247,6 +382,35 @@ impl Drawing {
             let light = 0.68 + 0.39 * n.dot(Vec3::new(-0.46, 0.78, 0.42));
             let [r, g, b] = [r, g, b].map(|v| (v as f32 * light) as u8);
             self.triangles.push((points, Color32::from_rgb(r, g, b)));
+        }
+    }
+
+    /// Strands as strips that face the viewer.
+    fn hair(&mut self, lines: &[(Vec<Vec3>, [f32; 3])], spec: &engine::hair::HairComponent) {
+        let tilt = Quat::from_rotation_x(0.53) * Quat::from_rotation_y(-0.62);
+        let (root, tip) = (spec.color.to_linear(), spec.tip_color.to_linear());
+        for (line, tint) in lines {
+            let line: Vec<Vec3> = line.iter().map(|&p| tilt * p).collect();
+            let last = (line.len() - 1).max(1) as f32;
+            for (k, w) in line.windows(2).enumerate() {
+                if self.triangles.len() + 2 > MAX_TRIANGLES {
+                    self.partial = true;
+                    return;
+                }
+                let way = w[1] - w[0];
+                let side = Vec3::new(-way.y, way.x, 0.0).normalize_or_zero();
+                let half = |f: f32| side * (spec.width * 0.5 * (1.0 + (spec.tip_width - 1.0) * f * f));
+                let (a, b) = (half(k as f32 / last), half((k + 1) as f32 / last));
+                // A strand is brightest across the light.
+                let light = 0.55 + 0.5 * way.normalize_or_zero().cross(Vec3::new(-0.46, 0.78, 0.42)).length();
+                let at = (k as f32 + 0.5) / last;
+                let [red, green, blue] = std::array::from_fn(|i| {
+                    (engine::color::linear_to_srgb(root[i] + (tip[i] - root[i]) * at) * tint[i] * light * 255.0) as u8
+                });
+                let color = Color32::from_rgb(red, green, blue);
+                self.triangles.push(([w[0] - a, w[0] + a, w[1] + b], color));
+                self.triangles.push(([w[0] - a, w[1] + b, w[1] - b], color));
+            }
         }
     }
 

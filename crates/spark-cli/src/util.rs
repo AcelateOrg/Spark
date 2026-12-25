@@ -46,7 +46,7 @@ pub const CLI_USAGE_CODE: &str = "SPK-1400";
 /// `{"ok":false,"code":..,"error":..}` for usage / environment errors in `--json` mode. The code is the `SPK-` code the
 /// message starts with (`SPK-1403: ...`), or [`CLI_USAGE_CODE`] when it has none, so an agent can always branch on it.
 pub fn json_error(command: &str, message: &str) -> Value {
-    json!({ "command": command, "ok": false, "exit_code": EXIT_USAGE, "code": error_code(message), "error": message })
+    json!({ "command": command, "ok": false, "exit_code": EXIT_USAGE, "code": error_code(message), "error": plain_text(message) })
 }
 
 /// The leading registered `SPK-*` code of a message (numbered or named), or `None`.
@@ -236,7 +236,13 @@ pub fn walk_files(dir: &Path, enter: &dyn Fn(&str) -> bool, keep: &dyn Fn(&Path,
             }
         }
     }
+    // Mods belong to the player: they are not shipped, and a broken one is no mistake of the game.
+    let mods = dir.join("mods").is_dir() && spark_project::Manifest::load(dir).is_ok_and(|m| m.mods);
     go(dir, 0, enter, keep, out);
+    if mods {
+        let mods = dir.join("mods");
+        out.retain(|path| !path.starts_with(&mods));
+    }
 }
 
 /// Last `n` lines (log output of a child can be long; agents need the end).
@@ -247,8 +253,33 @@ pub fn tail(s: &str, n: usize) -> String {
 
 /// Strips the `\\?\` prefix Windows adds to canonical paths (agents and humans copy paths).
 pub fn plain_path(p: &Path) -> String {
-    let s = p.display().to_string();
-    s.strip_prefix(r"\\?\").map(str::to_string).unwrap_or(s)
+    engine::vfs::shown(p)
+}
+
+/// The same for the paths inside a message.
+pub fn plain_text(message: &str) -> String {
+    message.replace(r"\\?\UNC\", r"\\").replace(r"\\?\", "")
+}
+
+/// A path to paste into a shell.
+pub fn shell_path(p: &Path) -> String {
+    let s = plain_path(p);
+    if s.is_empty() || s.contains([' ', '(', ')', '&', ';', '\'']) { format!("\"{s}\"") } else { s }
+}
+
+/// The folder of a game and its `main.luau`, from the folder or the file a command was given.
+pub fn game_location(path: &Path) -> Result<(PathBuf, PathBuf), String> {
+    if !path.exists() {
+        return Err(format!("SPK-1403: game folder not found: '{}'", path.display()));
+    }
+    let main = if path.is_dir() { path.join("main.luau") } else { path.to_path_buf() };
+    let parent = main.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new("."));
+    let dir = parent.canonicalize().map_err(|e| format!("SPK-1403: game folder not found: '{}': {e}", parent.display()))?;
+    let main = dir.join(main.file_name().unwrap_or_default());
+    if !main.is_file() {
+        return Err(format!("SPK-1403: no main.luau in '{}' (create a game with: spark new {})", plain_path(&dir), shell_path(path)));
+    }
+    Ok((dir, main))
 }
 
 /// Runs `command args` as a child and wraps its human output in a JSON envelope:

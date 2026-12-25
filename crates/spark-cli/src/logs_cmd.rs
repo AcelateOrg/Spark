@@ -200,6 +200,9 @@ pub fn run(mut args: Vec<String>) -> i32 {
     if let Some(a) = args.iter().find(|a| a.starts_with('-') && a.as_str() != "-") {
         return usage(json, &format!("unexpected option '{a}'"));
     }
+    if let Some(more) = args.get(1) {
+        return usage(json, &format!("unexpected argument '{more}'"));
+    }
     let dir = PathBuf::from(args.first().map(String::as_str).unwrap_or("."));
     if !dir.is_dir() {
         return fail(

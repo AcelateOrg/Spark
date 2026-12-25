@@ -41,6 +41,7 @@ const KINDS: &[(&str, &str)] = &[
     ("glb", "model"),
     ("bin", "data"),
     ("fbx", "model"),
+    ("blend", "model"),
     ("obj", "model"),
     ("wgsl", "shader"),
     ("ogg", "audio"),
@@ -56,10 +57,14 @@ const KINDS: &[(&str, &str)] = &[
     ("csv", "data"),
     ("scene", "scene"),
     ("prefab", "prefab"),
+    ("blocks", "blocks"),
 ];
 
 /// The kind of a file by its extension (`None`: not an asset).
 pub fn kind_of(path: &str) -> Option<&'static str> {
+    if spark_core::shader_graph::is_graph_file(Path::new(path)) {
+        return Some("shader");
+    }
     let ext = path.rsplit_once('.')?.1.to_ascii_lowercase();
     if spark_core::ImageData::SOURCE_EXTENSIONS.contains(&ext.as_str()) {
         return Some("texture");
@@ -508,6 +513,11 @@ fn literal_context(prefix: &str, luau: bool) -> LiteralContext {
             | "normal_map"
             | "orm_map"
             | "emissive_map"
+            | "height_map"
+            | "detail_map"
+            | "detail_normal_map"
+            | "cookie"
+            | "profile"
             | "sheen_color_map"
             | "sheen_roughness_map"
             | "cubemap" => return Path,
@@ -609,7 +619,7 @@ fn luau_table_paths(text: &str, strings: Vec<std::ops::Range<usize>>) -> BTreeSe
                 (scope, key(&text[start..span.start])),
                 (Texture | Layer, "texture")
                     | (Maps | Layer, "normal_map")
-                    | (Maps, "orm_map" | "emissive_map")
+                    | (Maps, "orm_map" | "emissive_map" | "height_map" | "detail_map" | "detail_normal_map")
                     | (Terrain, "height" | "splat")
             )
         {
@@ -1482,6 +1492,7 @@ fn walk_sources(root: &Path, dir: &Path, out: &mut Vec<String>) {
         } else if kind.is_file()
             && SOURCE_EXTS.iter().any(|x| name.to_ascii_lowercase().ends_with(&format!(".{x}")))
             && !name.ends_with(".d.luau")
+            && !name.to_ascii_lowercase().ends_with(crate::EDITOR_SCRIPT)
             && let Ok(rel) = path.strip_prefix(root)
         {
             out.push(rel.to_string_lossy().replace('\\', "/"));

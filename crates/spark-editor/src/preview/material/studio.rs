@@ -165,6 +165,7 @@ impl Rig {
             direction: turn * Vec3::new(0.68, if sunset { -0.4 } else { -1. }, -0.86).normalize(),
             color: if sunset { Color::hex(0xffbb81) } else { Color::WHITE },
             intensity: key,
+            ..Default::default()
         };
         for (id, pos, tint, power) in [
             (self.fill, Vec3::new(1.7, 0.24, 1.3), Color::hex(0xe9efff), fill),
@@ -204,7 +205,7 @@ fn cyclorama() -> MeshData {
 
 /// Portable neutral reflection cards. The studio needs neither a project HDRI
 /// nor a network download. Spark prefilters these for each roughness level.
-fn light_box(face: usize) -> ImageData {
+pub(super) fn light_box(face: usize) -> ImageData {
     const SIDE: u32 = 32;
     let mut pixels = Vec::with_capacity((SIDE * SIDE * 4) as usize);
     for y in 0..SIDE {

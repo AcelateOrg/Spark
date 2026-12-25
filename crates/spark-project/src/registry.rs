@@ -4,6 +4,10 @@
 //! [[package]]
 //! name = "ui-kit"
 //! description = "Buttons and panels"
+//! author = "Somebody"                  # these are for people: see [`About`]
+//! license = "MIT"
+//! tags = ["ui", "2d"]
+//! preview = "previews/ui-kit.png"
 //! [[package.versions]]
 //! version = "1.2.0"
 //! git = "https://host/ui-kit.git"
@@ -21,6 +25,8 @@ use std::fmt;
 use std::path::{Path, PathBuf};
 
 use spark_core::sha256::Sha256;
+
+use crate::about::{About, PREVIEW_BYTES};
 
 /// Where an index comes from when `game.toml` has no `registry =`.
 ///
@@ -217,7 +223,7 @@ impl IndexVersion {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Package {
     pub name: String,
-    pub description: Option<String>,
+    pub about: About,
     pub versions: Vec<IndexVersion>,
 }
 
@@ -251,8 +257,9 @@ impl Index {
         for entry in entries {
             let entry = entry.as_table().ok_or("[[package]] must be a table")?;
             for key in entry.keys() {
-                if !matches!(key.as_str(), "name" | "description" | "versions") {
-                    return Err(format!("[[package]]: unknown key '{key}' (allowed: name, description, versions)"));
+                if !matches!(key.as_str(), "name" | "versions") && !crate::about::KEYS.contains(&key.as_str()) {
+                    let allowed = crate::about::KEYS.join(", ");
+                    return Err(format!("[[package]]: unknown key '{key}' (allowed: name, versions, {allowed})"));
                 }
             }
             let name = entry.get("name").and_then(toml::Value::as_str).ok_or("[[package]]: needs name = \"...\"")?.to_string();
@@ -262,12 +269,7 @@ impl Index {
             if packages.contains_key(&name) {
                 return Err(format!("package '{name}' is listed twice"));
             }
-            let description = match entry.get("description") {
-                None => None,
-                Some(value) => {
-                    Some(value.as_str().ok_or_else(|| format!("package '{name}': description must be a \"string\""))?.to_string())
-                }
-            };
+            let about = About::read(entry).map_err(|e| format!("package '{name}': {e}"))?;
             let versions = entry
                 .get("versions")
                 .and_then(toml::Value::as_array)
@@ -285,7 +287,7 @@ impl Index {
                     return Err(format!("package '{name}': version '{}' is listed twice", version.version));
                 }
             }
-            packages.insert(name.clone(), Package { name, description, versions: parsed });
+            packages.insert(name.clone(), Package { name, about, versions: parsed });
         }
         Ok(Self { packages })
     }
@@ -320,7 +322,7 @@ impl Index {
             if version.supports(engine_version)? {
                 return Ok(Selected {
                     name: package.name.clone(),
-                    description: package.description.clone(),
+                    description: package.about.description.clone(),
                     version: version.version.clone(),
                     git: version.git.clone(),
                     rev: version.rev.clone(),
@@ -336,22 +338,19 @@ impl Index {
         ))
     }
 
-    /// Packages whose name or description contains `word` (case-insensitive), with their newest compatible version.
+    /// Packages whose name, description, author or tags contain `word` (case-insensitive), with their newest compatible version.
     pub fn search(&self, word: &str, engine: &str) -> Vec<Hit> {
-        let word = word.to_ascii_lowercase();
+        let word = word.to_lowercase();
         self.packages
             .values()
-            .filter(|package| {
-                package.name.contains(&word)
-                    || package.description.as_deref().is_some_and(|description| description.to_ascii_lowercase().contains(&word))
-            })
+            .filter(|package| package.name.contains(&word) || package.about.mentions(&word))
             .map(|package| {
                 let newest = self
                     .newest_compatible(&package.name, engine)
                     .or_else(|| package.versions.iter().max_by_key(|version| version.parsed().ok()));
                 Hit {
                     name: package.name.clone(),
-                    description: package.description.clone(),
+                    description: package.about.description.clone(),
                     version: newest.map(|version| version.version.clone()),
                     spark: newest.and_then(|version| version.spark.clone()),
                 }
@@ -425,6 +424,8 @@ pub struct Loaded {
     pub source: String,
     /// The source could not be reached and the copy in [`CACHE_DIR`] was used.
     pub cached: bool,
+    /// Folder with the pictures the index names; a picture that is missing was missing in the index too.
+    pub pictures: PathBuf,
 }
 
 /// `registry = "..."` of `game.toml`, or [`DEFAULT_REGISTRY`].
@@ -459,38 +460,72 @@ pub fn load_with(game: &Path, source: Option<&str>) -> Result<Loaded, String> {
 
 pub(crate) fn load_source(game: &Path, source: &str) -> Result<Loaded, String> {
     let cache = cache_path(game, source);
-    match fetch(game, source) {
-        Ok(text) => {
+    let pictures = cache.with_extension("");
+    match Fetched::from(game, source).and_then(|fetched| Ok((fetched.text()?, fetched))) {
+        Ok((text, fetched)) => {
             let index = Index::parse(&text).map_err(|e| format!("registry '{source}': {e}"))?;
             write_cache(&cache, &text)?;
-            Ok(Loaded { index, source: source.to_string(), cached: false })
+            copy_pictures(&index, &fetched.dir, &pictures)?;
+            Ok(Loaded { index, source: source.to_string(), cached: false, pictures })
         }
         Err(fetch_error) => {
             let text = std::fs::read_to_string(&cache)
                 .map_err(|_| format!("registry '{source}': {fetch_error}; no cached index at {} (run once online)", cache.display()))?;
             let index = Index::parse(&text).map_err(|e| format!("cached registry {}: {e}", cache.display()))?;
-            Ok(Loaded { index, source: source.to_string(), cached: true })
+            Ok(Loaded { index, source: source.to_string(), cached: true, pictures })
         }
     }
 }
 
-fn fetch(game: &Path, source: &str) -> Result<String, String> {
-    let local = {
-        let path = Path::new(source);
-        if path.is_absolute() { path.to_path_buf() } else { game.join(path) }
-    };
-    if local.is_dir() {
-        let file = local.join(INDEX_FILE);
-        return std::fs::read_to_string(&file).map_err(|e| format!("{}: {e}", file.display()));
+/// The folder of an index: a local one, or a checkout that is deleted when this is dropped.
+struct Fetched {
+    dir: PathBuf,
+    checkout: bool,
+}
+
+impl Drop for Fetched {
+    fn drop(&mut self) {
+        if self.checkout {
+            let _ = std::fs::remove_dir_all(&self.dir);
+        }
     }
-    if !looks_like_git_url(source) {
-        return Err(format!("registry folder '{}' has no {INDEX_FILE}", local.display()));
+}
+
+impl Fetched {
+    fn from(game: &Path, source: &str) -> Result<Self, String> {
+        let dir = game.join(source);
+        if dir.is_dir() {
+            return Ok(Self { dir, checkout: false });
+        }
+        if !looks_like_git_url(source) {
+            return Err(format!("registry folder '{}' has no {INDEX_FILE}", dir.display()));
+        }
+        let (dir, _commit) = crate::packages::fetch_git(source, None, None)?;
+        Ok(Self { dir, checkout: true })
     }
-    let (dir, _commit) = crate::packages::fetch_git(source, None, None)?;
-    let file = dir.join(INDEX_FILE);
-    let text = std::fs::read_to_string(&file).map_err(|e| format!("{}: {e}", file.display()));
-    let _ = std::fs::remove_dir_all(&dir);
-    text
+
+    fn text(&self) -> Result<String, String> {
+        let file = self.dir.join(INDEX_FILE);
+        std::fs::read_to_string(&file).map_err(|e| format!("{}: {e}", file.display()))
+    }
+}
+
+/// Copies the pictures of the packages next to the cached index. A picture that cannot be used is left out: it must not
+/// keep anybody from installing a package.
+fn copy_pictures(index: &Index, from: &Path, to: &Path) -> Result<(), String> {
+    if to.exists() {
+        std::fs::remove_dir_all(to).map_err(|e| format!("{}: {e}", to.display()))?;
+    }
+    for path in index.packages.values().filter_map(|p| p.about.preview.as_ref()) {
+        let (source, target) = (from.join(path), to.join(path));
+        // A link could point anywhere on this machine.
+        let usable = std::fs::symlink_metadata(&source).is_ok_and(|m| m.is_file() && m.len() <= PREVIEW_BYTES);
+        if usable && let Some(folder) = target.parent() {
+            std::fs::create_dir_all(folder).map_err(|e| format!("{}: {e}", folder.display()))?;
+            std::fs::copy(&source, &target).map_err(|e| format!("{}: {e}", target.display()))?;
+        }
+    }
+    Ok(())
 }
 
 fn looks_like_git_url(source: &str) -> bool {
@@ -527,10 +562,22 @@ pub fn index_entry(dir: &Path, git: Option<&str>, rev: Option<&str>, spark: Opti
         None => crate::packages::git(&["remote", "get-url", "origin"], Some(dir))
             .map_err(|e| format!("{}: pass --git URL (no git remote): {e}", dir.display()))?,
     };
-    let rev = match rev {
-        Some(rev) => rev.to_string(),
-        None => crate::packages::git(&["rev-parse", "HEAD"], Some(dir))
-            .map_err(|e| format!("{}: pass --rev REV (not a git checkout): {e}", dir.display()))?,
+    let (rev, sha256) = match rev {
+        Some(rev) => (rev.to_string(), crate::packages::tree_hash(dir)?),
+        None => {
+            // The hash is of the committed files: that is what others download. The files in the folder can have
+            // edits, or the line ends of this system.
+            let whole = std::path::absolute(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+            let (checkout, commit) = crate::packages::fetch_git(&whole.to_string_lossy(), None, None)
+                .map_err(|e| format!("{}: pass --rev REV (not a git checkout): {e}", dir.display()))?;
+            let committed = crate::packages::read_package(&checkout).and_then(|i| Ok((i, crate::packages::tree_hash(&checkout)?)));
+            let _ = std::fs::remove_dir_all(&checkout);
+            let (committed, hash) = committed.map_err(|e| format!("the last commit: {e}"))?;
+            if committed != info {
+                return Err(format!("{}: commit {} first", dir.display(), crate::packages::PACKAGE_FILE));
+            }
+            (commit, hash)
+        }
     };
     let spark = match spark {
         Some(range) => {
@@ -539,34 +586,79 @@ pub fn index_entry(dir: &Path, git: Option<&str>, rev: Option<&str>, spark: Opti
         }
         None => info.spark.as_ref().map(|version| format!(">={version}")),
     };
-    let sha256 = crate::packages::tree_hash(dir)?;
     let version = IndexVersion { version: info.version.clone(), git, rev, sha256, spark };
-    let package = Package { name: info.name.clone(), description: info.description.clone(), versions: vec![version.clone()] };
+    let mut about = info.about;
+    // The index keeps the pictures together.
+    if let Some(path) = &mut about.preview {
+        let extension = path.rsplit_once('.').map_or("png", |(_, e)| e);
+        *path = format!("previews/{}.{}", info.name, extension.to_ascii_lowercase());
+    }
+    let package = Package { name: info.name, about, versions: vec![version.clone()] };
     Ok((version, package))
 }
 
 /// How [`index_entry`] is printed: a block that can be pasted into `index.toml`.
 pub fn index_entry_toml(package: &Package) -> String {
-    let mut out = String::from("[[package]]\n");
-    let line = |out: &mut String, key: &str, value: &str| {
-        out.push_str(key);
-        out.push_str(" = ");
-        out.push_str(&toml_edit::Value::from(value).to_string());
-        out.push('\n');
-    };
-    line(&mut out, "name", &package.name);
-    if let Some(description) = &package.description {
-        line(&mut out, "description", description);
-    }
+    let mut doc = toml_edit::DocumentMut::new();
+    // A fresh document has no entry that could be wrong.
+    let _ = insert_package(&mut doc, package);
+    doc.to_string()
+}
+
+fn insert_package(doc: &mut toml_edit::DocumentMut, package: &Package) -> Result<(), String> {
+    use toml_edit::{ArrayOfTables, Item, Table, value};
+    let list = doc.entry("package").or_insert(Item::ArrayOfTables(ArrayOfTables::new()));
+    let list = list.as_array_of_tables_mut().ok_or("write the packages as [[package]] tables")?;
+    let at = list.iter().position(|t| t.get("name").and_then(Item::as_str) == Some(&package.name));
+    let at = at.unwrap_or_else(|| {
+        let mut table = Table::new();
+        table["name"] = value(&package.name);
+        list.push(table);
+        list.len() - 1
+    });
+    let table = list.get_mut(at).ok_or("no such package")?;
+    package.about.write(table);
+    let versions = table.entry("versions").or_insert(Item::ArrayOfTables(ArrayOfTables::new()));
+    let versions = versions.as_array_of_tables_mut().ok_or("write the versions as [[package.versions]] tables")?;
     for version in &package.versions {
-        out.push_str("\n[[package.versions]]\n");
-        line(&mut out, "version", &version.version);
-        line(&mut out, "git", &version.git);
-        line(&mut out, "rev", &version.rev);
-        line(&mut out, "sha256", &version.sha256);
-        if let Some(spark) = &version.spark {
-            line(&mut out, "spark", spark);
+        if versions.iter().any(|t| t.get("version").and_then(Item::as_str) == Some(&version.version)) {
+            return Err(format!("version {} is already in the index; raise the version in package.toml", version.version));
         }
+        let mut table = Table::new();
+        let keys = [("version", &version.version), ("git", &version.git), ("rev", &version.rev), ("sha256", &version.sha256)];
+        for (key, text) in keys {
+            table[key] = value(text);
+        }
+        if let Some(spark) = &version.spark {
+            table["spark"] = value(spark);
+        }
+        versions.push(table);
     }
-    out
+    Ok(())
+}
+
+/// Adds the package to the index in the folder `index` (made when it is not there) with its picture. A published version
+/// never changes: other games have its hash in their lock.
+pub fn publish(dir: &Path, package: &Package, index: &Path) -> Result<(), String> {
+    let file = index.join(INDEX_FILE);
+    let text = match std::fs::read_to_string(&file) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(format!("{}: {e}", file.display())),
+        text => text.unwrap_or_default(),
+    };
+    let mut doc: toml_edit::DocumentMut = text.parse().map_err(|e: toml_edit::TomlError| format!("{}: {e}", file.display()))?;
+    insert_package(&mut doc, package).map_err(|e| format!("{}: package '{}': {e}", file.display(), package.name))?;
+    let text = doc.to_string();
+    Index::parse(&text).map_err(|e| format!("{}: {e}", file.display()))?;
+    let picture = crate::packages::read_package(dir)?.about.preview;
+    if let (Some(from), Some(to)) = (picture, &package.about.preview) {
+        let (from, to) = (dir.join(from), index.join(to));
+        if std::fs::metadata(&from).is_ok_and(|m| m.len() > PREVIEW_BYTES) {
+            return Err(format!("{}: a preview is at most {} MB", from.display(), PREVIEW_BYTES >> 20));
+        }
+        if let Some(folder) = to.parent() {
+            std::fs::create_dir_all(folder).map_err(|e| format!("{}: {e}", folder.display()))?;
+        }
+        std::fs::copy(&from, &to).map_err(|e| format!("{}: {e}", to.display()))?;
+    }
+    write_cache(&file, &text)
 }

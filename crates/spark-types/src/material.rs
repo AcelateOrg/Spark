@@ -1,11 +1,14 @@
+mod uvs;
 pub mod wire;
 
-use glam::Vec2;
+use glam::{Mat3, Vec2, Vec3};
 use spark_reflect::{Reflect, ReflectEnum};
 
 use crate::color::Color;
 use crate::handles::ShaderId;
 use crate::handles::TextureId;
+
+pub use uvs::{MapTable, MapUv, MapUvs};
 
 /// How a material is combined with what is behind it.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, ReflectEnum, serde::Serialize, serde::Deserialize)]
@@ -46,6 +49,39 @@ impl BlendMode {
     }
 }
 
+/// Whether an object turns to the camera by itself.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, ReflectEnum, serde::Serialize, serde::Deserialize)]
+pub enum Billboard {
+    #[default]
+    #[reflect(name = "none")]
+    None,
+    /// Faces the camera from every side: a glow, a name above a head.
+    #[reflect(name = "full")]
+    Full,
+    /// Turns around the vertical axis only: a tree, a character sprite.
+    #[reflect(name = "upright")]
+    Upright,
+}
+
+impl Billboard {
+    pub fn parse(s: &str) -> Option<Self> {
+        match s {
+            "none" => Some(Self::None),
+            "full" => Some(Self::Full),
+            "upright" => Some(Self::Upright),
+            _ => None,
+        }
+    }
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::None => "none",
+            Self::Full => "full",
+            Self::Upright => "upright",
+        }
+    }
+}
+
 /// glTF UV transform about the top-left origin: scale, rotate in radians, then translate.
 /// Independent of the underlying image: even the RGB and alpha of a packed map may use different UVs.
 #[derive(Clone, Copy, Debug, PartialEq, Reflect, serde::Serialize, serde::Deserialize)]
@@ -61,6 +97,16 @@ impl TextureTransform {
 
     pub fn is_finite(self) -> bool {
         self.offset.is_finite() && self.scale.is_finite() && self.rotation.is_finite()
+    }
+
+    /// Turns `(x, y, 1)` into the transformed coordinates.
+    pub fn matrix(self) -> Mat3 {
+        let (sin, cos) = self.rotation.sin_cos();
+        Mat3::from_cols(
+            Vec3::new(cos * self.scale.x, -sin * self.scale.x, 0.0),
+            Vec3::new(sin * self.scale.y, cos * self.scale.y, 0.0),
+            self.offset.extend(1.0),
+        )
     }
 }
 
@@ -164,6 +210,11 @@ pub struct Material {
     #[serde(default)]
     #[reflect(hidden, no_lua)]
     pub sheen_roughness_uv: TextureTransform,
+    /// Imported coordinates of the normal, ORM and emissive maps where they differ from the base texture's: another UV
+    /// set or a transform of their own. Applied after material tiling, like the fabric ones.
+    #[serde(default)]
+    #[reflect(hidden, no_lua)]
+    pub map_uvs: MapUvs,
     /// How much of the opaque scene behind the surface shows through (glass, water, ice): 0 = solid, 1 = fully
     /// transmissive. Turns the material transparent and PBR on (see [`Material::with_transmission`]).
     #[serde(default)]
@@ -203,6 +254,117 @@ pub struct Material {
     #[serde(default = "default_subsurface_thickness")]
     #[reflect(step = 0.001, no_lua)]
     pub subsurface_thickness: f32,
+    /// Render layers the object is on, one bit each ([`MAX_RENDER_LAYERS`] of them): a camera draws, a light lights and a
+    /// decal marks only objects that share a layer with it.
+    #[serde(default = "all_layers")]
+    #[reflect(lua = "render_layers")]
+    pub layers: u32,
+    /// A flat surface that shows the scene exactly: a mirror, a polished floor, still water. The scene is drawn once more
+    /// for it (see `RenderSettings::mirrors`). Only on flat meshes with a low roughness, when `pbr` is on.
+    #[serde(default)]
+    #[reflect(lua = "mirror")]
+    pub mirror: bool,
+    /// A thin film over the surface whose reflection changes color with the angle: soap bubbles, petrol on water, beetles,
+    /// tempered steel. 0 = none, 1 = full. Used when `pbr` is on.
+    #[serde(default)]
+    #[reflect(range = 0.0..=1.0, clamp, step = 0.01, lua = "iridescence")]
+    pub iridescence: f32,
+    /// Thickness of that film in nanometres. It sets the colors: 100 to 300 pale gold and blue, 300 to 600 vivid, above
+    /// 1000 pink and green bands.
+    #[serde(default = "default_film_thickness")]
+    #[reflect(range = 0.0..=2000.0, clamp, step = 5.0, lua = "iridescence_thickness")]
+    pub iridescence_thickness: f32,
+    /// Index of refraction of that film (1.33 = water and soap, 1.5 = oil and lacquer).
+    #[serde(default = "default_film_ior")]
+    #[reflect(range = 1.0..=3.0, clamp, step = 0.01, lua = "iridescence_ior")]
+    pub iridescence_ior: f32,
+    /// Stretches highlights along one direction of the surface: brushed metal, hair, a vinyl record. -1..1, 0 = round
+    /// highlights; positive stretches them along the texture's U, negative along V. Used when `pbr` is on.
+    #[serde(default)]
+    #[reflect(range = -1.0..=1.0, clamp, step = 0.01, lua = "anisotropy")]
+    pub anisotropy: f32,
+    /// Turns the stretch direction counter-clockwise from the texture's U, radians.
+    #[serde(default)]
+    #[reflect(unit = "rad", step = 0.01, lua = "anisotropy_rotation")]
+    pub anisotropy_rotation: f32,
+    /// Relief of the surface (R, 1 = on the surface, 0 = deepest): bricks and cobbles that hide each other when seen from
+    /// the side, without more triangles. Its depth is [`Self::height_scale`].
+    #[serde(default)]
+    #[reflect(readonly, transient, lua = "height_map")]
+    pub height_map: Option<TextureId>,
+    /// Depth of the height map as a share of one texture repeat (0.05 = a 5 cm deep joint on a 1 m tile).
+    #[serde(default = "default_height_scale")]
+    #[reflect(range = 0.0..=0.5, clamp, step = 0.005, lua = "height_scale")]
+    pub height_scale: f32,
+    /// Fine color repeated [`Self::detail_tiling`] times over the surface, for what the base texture is too coarse to
+    /// show up close. Middle gray changes nothing, darker darkens, brighter brightens.
+    #[serde(default)]
+    #[reflect(readonly, transient, lua = "detail_map")]
+    pub detail_map: Option<TextureId>,
+    /// Fine relief (a tangent-space normal map) at the same scale, added to the normal map.
+    #[serde(default)]
+    #[reflect(readonly, transient, lua = "detail_normal_map")]
+    pub detail_normal_map: Option<TextureId>,
+    /// Repeats of the detail maps over one repeat of the base texture.
+    #[serde(default = "default_detail_tiling")]
+    #[reflect(range = 0.01..=1000.0, clamp, step = 0.5, lua = "detail_tiling")]
+    pub detail_tiling: f32,
+    /// Strength of both detail maps, 0..1.
+    #[serde(default = "default_detail_strength")]
+    #[reflect(range = 0.0..=1.0, clamp, step = 0.01, lua = "detail_strength")]
+    pub detail_strength: f32,
+    /// Shifts the texture, in repeats: scrolling water, a frame of a sprite sheet. Only the part after the point counts.
+    #[serde(default)]
+    #[reflect(step = 0.01, lua = "offset")]
+    pub offset: Vec2,
+    /// The object turns to the camera by itself.
+    #[serde(default)]
+    #[reflect(lua = "billboard")]
+    pub billboard: Billboard,
+    /// Width of the line around the object, in pixels of a 1080 pixels high screen (0 = no outline).
+    #[serde(default)]
+    #[reflect(range = 0.0..=32.0, clamp, step = 0.5, lua = "outline_width")]
+    pub outline_width: f32,
+    /// Color of the outline.
+    #[serde(default = "default_outline_color")]
+    #[reflect(lua = "outline_color")]
+    pub outline_color: Color,
+    /// The outline shows through whatever stands in front of the object.
+    #[serde(default)]
+    #[reflect(lua = "outline_through")]
+    pub outline_through: bool,
+    /// How much the wind of the scene bends the object: 0 = not at all, 1 = like grass. It bends more towards the top.
+    #[serde(default)]
+    #[reflect(range = 0.0..=4.0, clamp, step = 0.05, lua = "wind")]
+    pub wind: f32,
+}
+
+/// Widest outline, see [`Material::outline_width`].
+pub const MAX_OUTLINE: f32 = 32.0;
+
+fn default_outline_color() -> Color {
+    Color::rgb(1.0, 0.8, 0.2)
+}
+
+/// Render layers an object, a light, a camera or a decal can be on.
+pub const MAX_RENDER_LAYERS: u32 = 20;
+/// Every render layer: the default of everything.
+pub const ALL_LAYERS: u32 = (1 << MAX_RENDER_LAYERS) - 1;
+
+fn all_layers() -> u32 {
+    ALL_LAYERS
+}
+
+fn default_height_scale() -> f32 {
+    0.05
+}
+
+fn default_detail_tiling() -> f32 {
+    8.0
+}
+
+fn default_detail_strength() -> f32 {
+    1.0
 }
 
 /// Mean free path of light inside a scattering material, metres (skin, wax: a few centimetres).
@@ -232,6 +394,14 @@ fn default_clearcoat_roughness() -> f32 {
     0.05
 }
 
+fn default_film_thickness() -> f32 {
+    400.0
+}
+
+fn default_film_ior() -> f32 {
+    1.33
+}
+
 fn default_ior() -> f32 {
     1.5
 }
@@ -257,8 +427,18 @@ const TRANSMISSION_TINT_FLOOR: f32 = 1e-4;
 
 /// The fields of a [`Material`] that hold assets: in scene files and commands they are project paths
 /// (`texture = "assets/wall.png"`, `"assets/robot.glb#2"` for the third texture inside a model).
-pub const MATERIAL_ASSETS: [&str; 7] =
-    ["texture", "shader", "normal_map", "orm_map", "emissive_map", "sheen_color_map", "sheen_roughness_map"];
+pub const MATERIAL_ASSETS: [&str; 10] = [
+    "texture",
+    "shader",
+    "normal_map",
+    "orm_map",
+    "emissive_map",
+    "sheen_color_map",
+    "sheen_roughness_map",
+    "height_map",
+    "detail_map",
+    "detail_normal_map",
+];
 
 impl Default for Material {
     fn default() -> Self {
@@ -289,6 +469,7 @@ impl Default for Material {
             sheen_roughness_map: None,
             sheen_color_uv: TextureTransform::IDENTITY,
             sheen_roughness_uv: TextureTransform::IDENTITY,
+            map_uvs: MapUvs::NONE,
             transmission: 0.0,
             ior: default_ior(),
             thickness: default_transmission_thickness(),
@@ -297,6 +478,25 @@ impl Default for Material {
             subsurface_color: Color::WHITE,
             subsurface_radius: DEFAULT_SUBSURFACE_RADIUS,
             subsurface_thickness: DEFAULT_SUBSURFACE_THICKNESS,
+            layers: ALL_LAYERS,
+            mirror: false,
+            iridescence: 0.0,
+            iridescence_thickness: default_film_thickness(),
+            iridescence_ior: default_film_ior(),
+            anisotropy: 0.0,
+            anisotropy_rotation: 0.0,
+            height_map: None,
+            height_scale: default_height_scale(),
+            detail_map: None,
+            detail_normal_map: None,
+            detail_tiling: default_detail_tiling(),
+            detail_strength: default_detail_strength(),
+            offset: Vec2::ZERO,
+            billboard: Billboard::None,
+            outline_width: 0.0,
+            outline_color: default_outline_color(),
+            outline_through: false,
+            wind: 0.0,
         }
     }
 }
@@ -304,13 +504,12 @@ impl Default for Material {
 impl Material {
     /// All referenced textures, including optional fabric maps. Used for validation and lifetime tracking.
     pub fn textures(&self) -> impl Iterator<Item = TextureId> {
-        [self.texture, self.normal_map, self.orm_map, self.emissive_map, self.sheen_color_map, self.sheen_roughness_map]
-            .into_iter()
-            .flatten()
+        let mut own = *self;
+        own.texture_slots_mut().map(|slot| *slot).into_iter().flatten()
     }
 
     /// The same slots as [`Self::textures`], including vacant ones, for asset remapping.
-    pub fn texture_slots_mut(&mut self) -> [&mut Option<TextureId>; 6] {
+    pub fn texture_slots_mut(&mut self) -> [&mut Option<TextureId>; 9] {
         [
             &mut self.texture,
             &mut self.normal_map,
@@ -318,7 +517,32 @@ impl Material {
             &mut self.emissive_map,
             &mut self.sheen_color_map,
             &mut self.sheen_roughness_map,
+            &mut self.height_map,
+            &mut self.detail_map,
+            &mut self.detail_normal_map,
         ]
+    }
+
+    /// The handle in one of the texture slots of [`MATERIAL_ASSETS`] (`None` for `shader` and unknown names too).
+    pub fn texture_slot(&self, field: &str) -> Option<TextureId> {
+        let mut own = *self;
+        own.texture_slot_mut(field).and_then(|slot| *slot)
+    }
+
+    /// One texture slot by its name in [`MATERIAL_ASSETS`].
+    pub fn texture_slot_mut(&mut self, field: &str) -> Option<&mut Option<TextureId>> {
+        Some(match field {
+            "texture" => &mut self.texture,
+            "normal_map" => &mut self.normal_map,
+            "orm_map" => &mut self.orm_map,
+            "emissive_map" => &mut self.emissive_map,
+            "sheen_color_map" => &mut self.sheen_color_map,
+            "sheen_roughness_map" => &mut self.sheen_roughness_map,
+            "height_map" => &mut self.height_map,
+            "detail_map" => &mut self.detail_map,
+            "detail_normal_map" => &mut self.detail_normal_map,
+            _ => return None,
+        })
     }
 
     /// Lit, solid color.
@@ -493,6 +717,73 @@ impl Material {
     /// [`DEFAULT_SUBSURFACE_THICKNESS`].
     pub fn with_subsurface_thickness(mut self, thickness: f32) -> Self {
         self.subsurface_thickness = if thickness.is_nan() { 0.0 } else { thickness.clamp(0.0, MAX_SUBSURFACE_THICKNESS) };
+        self
+    }
+
+    /// A flat mirror. A material that was not PBR becomes polished metal in its color; one that was keeps its look and
+    /// reflects as much as its roughness and metalness allow.
+    pub fn with_mirror(mut self) -> Self {
+        self.mirror = true;
+        if !self.pbr {
+            (self.pbr, self.metallic, self.roughness) = (true, 1.0, 0.0);
+        }
+        self
+    }
+
+    /// A thin film that reflects other colors from other angles (`amount` 0..1), `thickness` nanometres thick with index
+    /// of refraction `ior`; turns PBR shading on.
+    pub fn with_iridescence(mut self, amount: f32, thickness: f32, ior: f32) -> Self {
+        self.iridescence = unit(amount);
+        self.iridescence_thickness = if thickness.is_finite() { thickness.clamp(0.0, 2000.0) } else { default_film_thickness() };
+        self.iridescence_ior = if ior.is_finite() { ior.clamp(1.0, 3.0) } else { default_film_ior() };
+        self.pbr = true;
+        self
+    }
+
+    /// Stretched highlights (`amount` -1..1 along the texture's U, turned by `rotation` radians); turns PBR shading on.
+    pub fn with_anisotropy(mut self, amount: f32, rotation: f32) -> Self {
+        self.anisotropy = if amount.is_nan() { 0.0 } else { amount.clamp(-1.0, 1.0) };
+        self.anisotropy_rotation = if rotation.is_finite() { rotation } else { 0.0 };
+        self.pbr = true;
+        self
+    }
+
+    /// Relief from a height map, `depth` of one texture repeat deep (clamped to 0..0.5).
+    pub fn with_height_map(mut self, map: Option<TextureId>, depth: f32) -> Self {
+        self.height_map = map;
+        self.height_scale = if depth.is_nan() { 0.0 } else { depth.clamp(0.0, 0.5) };
+        self
+    }
+
+    /// Shows one frame of a sheet of `columns` x `rows` equal frames, counted from 0 along the rows from the top left.
+    /// Frames past the end start over.
+    pub fn with_frame(mut self, columns: u32, rows: u32, frame: u32) -> Self {
+        let (columns, rows) = (columns.max(1), rows.max(1));
+        let frame = frame % columns.saturating_mul(rows);
+        self.tiling = Vec2::new(1.0 / columns as f32, 1.0 / rows as f32);
+        self.offset = Vec2::new((frame % columns) as f32, (frame / columns) as f32) * self.tiling;
+        self
+    }
+
+    /// A line around the object, `width` pixels wide on a 1080 pixels high screen; `through` shows it behind walls too.
+    pub fn with_outline(mut self, color: Color, width: f32, through: bool) -> Self {
+        self.outline_width = if width.is_nan() { 0.0 } else { width.clamp(0.0, MAX_OUTLINE) };
+        self.outline_color = color;
+        self.outline_through = through;
+        self
+    }
+
+    /// Bends in the wind of the scene (0 = stiff, 1 = like grass).
+    pub fn with_wind(mut self, amount: f32) -> Self {
+        self.wind = if amount.is_nan() { 0.0 } else { amount.clamp(0.0, 4.0) };
+        self
+    }
+
+    /// Fine color and relief repeated `tiling` times over one repeat of the base texture.
+    pub fn with_detail(mut self, color: Option<TextureId>, normal: Option<TextureId>, tiling: f32) -> Self {
+        self.detail_map = color;
+        self.detail_normal_map = normal;
+        self.detail_tiling = if tiling.is_finite() { tiling.clamp(0.01, 1000.0) } else { default_detail_tiling() };
         self
     }
 

@@ -1,0 +1,13 @@
+[package]
+name = "spark-luau-debug"
+description = "Breakpoints, stepping and stack inspection for the Luau VM of Spark Engine."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+homepage.workspace = true
+repository.workspace = true
+
+[dependencies]
+mlua = { workspace = true, features = ["luau-jit"] }

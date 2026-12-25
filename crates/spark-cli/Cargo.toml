@@ -22,7 +22,7 @@ engine = { package = "spark", path = "../spark" }
 # game.toml, project detection, the `spark new` template (shared with Spark Editor).
 spark-project.workspace = true
 # `spark check`: compiles every .luau module (syntax check without running it).
-mlua.workspace = true
+mlua = { workspace = true, features = ["luau-jit"] }
 # JSON output of every command, the MCP server.
 serde_json.workspace = true
 # `spark migrate`: .scene / .prefab files (ADR 0003).
@@ -35,10 +35,20 @@ spark-api.workspace = true
 image.workspace = true
 flate2 = "1"
 tar = "0.4"
+memchr = "2"
 zip = { version = "9.0.5", default-features = false, features = ["deflate"] }
 texpresso = "2"
 meshopt = "0.6"
 bytemuck.workspace = true
+ring = "0.17"
+# The files a native module is written with.
+spark-native.workspace = true
+spark-middleware.workspace = true
+# `spark relay`: the meeting server.
+spark-net.workspace = true
+socket2 = "0.6"
 
 [target.'cfg(windows)'.dependencies]
+# `spark native build`: where Visual Studio keeps its compiler.
+find-msvc-tools = "0.1.13"
 windows-sys = { version = "0.61", features = ["Win32_System_LibraryLoader", "Win32_Foundation"] }

@@ -381,7 +381,7 @@ impl Brush {
                 }
             }
             if edge > 135. {
-                let label = format!("X →    Z ↓   ·   0 – {:.1} m", self.metres() * 255.);
+                let label = format!("X →    Z ↓   ·   0 – {:.1} {}", self.metres() * 255., crate::i18n::t("units.m"));
                 let galley = painter.layout_no_wrap(label, egui::FontId::monospace(11.5), Color32::WHITE);
                 let at = rect.left_bottom() + vec2(9., -galley.size().y - 9.);
                 painter.rect_filled(egui::Rect::from_min_size(at, galley.size()).expand(4.), 3., Color32::from_black_alpha(180));

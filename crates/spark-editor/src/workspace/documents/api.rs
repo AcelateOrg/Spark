@@ -22,8 +22,64 @@ fn add_field(out: &mut Catalog, name: String, ty: &str, doc: String, page: Optio
     out.insert(name, Entry { signature, doc, page });
 }
 
-fn load() -> Catalog {
-    let registry = spark_api::api();
+/// The names a script can use: the API of games, or the one of editor extensions.
+pub(super) struct Api {
+    pub catalog: Catalog,
+    editor: bool,
+}
+
+/// `editor`: for an extension of the editor.
+pub(super) fn of(editor: bool) -> &'static Api {
+    static GAME: OnceLock<Api> = OnceLock::new();
+    static EDITOR: OnceLock<Api> = OnceLock::new();
+    if editor {
+        EDITOR.get_or_init(|| {
+            let mut catalog = load(spark_api::editor_api());
+            for entry in catalog.values_mut() {
+                entry.page = Some("editor-extensions");
+            }
+            // The values that both kinds of scripts have.
+            let shared = ["vec3", "length", "normalize", "dot", "cross", "distance", "lerp", "Quat", "Color"];
+            catalog.extend(
+                load(spark_api::api())
+                    .into_iter()
+                    .filter(|(name, _)| name.split(['.', ':']).next().is_some_and(|first| shared.contains(&first))),
+            );
+            Api { catalog, editor }
+        })
+    } else {
+        GAME.get_or_init(|| Api { catalog: load(spark_api::api()), editor })
+    }
+}
+
+impl Api {
+    pub fn get(&self, word: &str) -> Option<(&str, &Entry)> {
+        self.catalog.get_key_value(&self.canonical(word)).map(|(name, entry)| (name.as_str(), entry))
+    }
+
+    /// The name in the catalog for a known receiver only. A custom hero:move() is not necessarily Object:move().
+    pub fn canonical(&self, word: &str) -> String {
+        const GAME: &[(&str, &str)] = &[("self.object", "Object"), ("camera", "Camera")];
+        // The names of the arguments in the guide and in the template.
+        const EDITOR: &[(&str, &str)] = &[
+            ("editor.scene", "EditorScene"),
+            ("scene", "EditorScene"),
+            ("ui", "EditorUi"),
+            ("draw", "EditorDraw"),
+            ("canvas", "EditorCanvas"),
+            ("node", "EditorNode"),
+        ];
+        let known = if self.editor { EDITOR } else { GAME };
+        for (receiver, class) in known {
+            if let Some(tail) = word.strip_prefix(receiver).filter(|s| s.starts_with([':', '.'])) {
+                return format!("{class}{tail}");
+            }
+        }
+        word.to_owned()
+    }
+}
+
+fn load(registry: spark_api::Api) -> Catalog {
     let mut out = Catalog::new();
     for function in registry.functions {
         let page = page_of("fn", &function.name);
@@ -57,11 +113,6 @@ fn load() -> Catalog {
     out
 }
 
-pub(super) fn catalog() -> &'static Catalog {
-    static DATA: OnceLock<Catalog> = OnceLock::new();
-    DATA.get_or_init(load)
-}
-
 /// The generated sheets spell a class receiver in lower camel case. Only
 /// match an entire name, so e.g. find does not jump to find_all.
 pub(super) fn guide_line(source: &str, name: &str) -> u32 {
@@ -86,15 +137,4 @@ pub(super) fn guide_line(source: &str, name: &str) -> u32 {
         }
     }
     heading.unwrap_or(1)
-}
-
-/// Known receivers only. A custom hero:move() is not necessarily Object:move().
-pub(super) fn canonical(word: &str) -> String {
-    if let Some(tail) = word.strip_prefix("self.object").filter(|s| s.starts_with([':', '.'])) {
-        format!("Object{tail}")
-    } else if let Some(tail) = word.strip_prefix("camera").filter(|s| s.starts_with([':', '.'])) {
-        format!("Camera{tail}")
-    } else {
-        word.to_owned()
-    }
 }

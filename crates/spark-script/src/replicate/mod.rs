@@ -48,6 +48,8 @@ pub(crate) const SPAWN: &str = "spark:spawn";
 pub(crate) const DESPAWN: &str = "spark:despawn";
 pub(crate) const OWNER: &str = "spark:owner";
 pub(crate) const RPC: &str = "spark:rpc";
+/// The new player has every spawn. After a change of the host, what was not among them is gone.
+pub(crate) const SPAWNED: &str = "spark:spawned";
 const KEY_FRAME: Duration = Duration::from_secs(1);
 /// States kept per object for interpolation.
 const HISTORY: usize = 16;
@@ -93,7 +95,7 @@ impl Pose {
     }
 }
 
-/// Position in whole millimetres (what the wire keeps).
+/// A replicated object on the host.
 pub(super) struct Sent {
     pub(super) node: NodeId,
     pub(super) oid: ObjectId,
@@ -115,7 +117,16 @@ pub(super) struct Sent {
     pub(super) rot: [i16; 4],
     pub(super) scale: Vec3,
     pub(super) fields: Vec<u8>,
+    /// (tick, pose as sent), oldest first, for [`rewind`]. An object that stands still has one.
+    pub(super) past: VecDeque<(f64, PastPose)>,
+    /// Taken over from the old host, whose `validate` is unknown here: `net.replicate` may be called for it once more.
+    pub(super) inherited: bool,
+    /// It could not be sent to a new player, and that was reported.
+    pub(super) failed: bool,
 }
+
+/// Position, rotation and scale on the wire's precision, so it does not depend on the origin of the world.
+pub(super) type PastPose = ([i32; 3], [i16; 4], Vec3);
 
 /// A replicated object on a client.
 pub(super) struct Received {
@@ -142,6 +153,12 @@ pub(super) struct Received {
     pub(super) error: f32,
     /// Owned: the position error still to be removed, a little each frame (`net.correction_speed`).
     pub(super) shift: Vec3,
+    /// The options of the host and what its bodies are, should this client become the host.
+    pub(super) sync: Vec<String>,
+    pub(super) always: bool,
+    pub(super) bodies: Vec<(ObjectId, spark_core::physics::BodyKind)>,
+    /// The host changed and the new one did not mention this object yet.
+    pub(super) stale: bool,
 }
 
 impl Received {
@@ -160,6 +177,10 @@ impl Received {
             last_ack: None,
             error: 0.0,
             shift: Vec3::ZERO,
+            sync: Vec::new(),
+            always: false,
+            bodies: Vec::new(),
+            stale: false,
         }
     }
 }
@@ -186,22 +207,95 @@ pub(super) fn advance_sequence(previous: &mut Option<u32>, sequence: u32) -> boo
 /// must still learn that motion stopped even after another peer has caught up.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 struct PendingState {
+    /// Changed since it was last sent.
     mask: u8,
+    /// Sent again only in case it was lost: it waits behind the changes ([`Client::turn`]).
+    refresh: u8,
     followups: u8,
+    /// The object itself has not been sent yet ([`Client::arriving`]). It goes out as it is then, so changes do not count.
+    waiting: bool,
 }
 
 impl PendingState {
-    const FULL: Self = Self { mask: ALL, followups: 0 };
+    /// The client has just got the object as it is. `inherited`: it kept its own copy, which may be a little off.
+    fn after_spawn(inherited: bool) -> Self {
+        let (mask, refresh) = if inherited { (ALL, 0) } else { (0, ALL) };
+        Self { mask, refresh, followups: 0, waiting: false }
+    }
+
+    fn parts(&self) -> u8 {
+        self.mask | self.refresh
+    }
 }
+
+/// Parts (POS, ROT, ...) of each object (by number) not sent yet. A flat list: every change of every object is noted for
+/// every client.
+#[derive(Default)]
+pub(super) struct Dirty(Vec<PendingState>);
+
+impl Dirty {
+    fn entry(&mut self, index: u16) -> &mut PendingState {
+        let i = usize::from(index);
+        if i >= self.0.len() {
+            self.0.resize(i + 1, PendingState::default());
+        }
+        &mut self.0[i]
+    }
+
+    fn insert(&mut self, index: u16, state: PendingState) {
+        *self.entry(index) = state;
+    }
+
+    fn get_mut(&mut self, index: u16) -> Option<&mut PendingState> {
+        self.0.get_mut(usize::from(index)).filter(|p| p.parts() != 0)
+    }
+
+    fn remove(&mut self, index: u16) {
+        if let Some(p) = self.0.get_mut(usize::from(index)) {
+            *p = PendingState::default();
+        }
+    }
+
+    /// What is changed, or else what is only to be refreshed: from `cursor` to the end, then from the start.
+    fn ordered(&self, cursor: u16, kind: Kind) -> impl Iterator<Item = (u16, u8, Kind)> {
+        let (before, after) = self.0.split_at(usize::from(cursor).min(self.0.len()));
+        let from = before.len();
+        let after = after.iter().enumerate().map(move |(i, p)| (i + from, p));
+        after
+            .chain(before.iter().enumerate())
+            .filter(move |(_, p)| if kind == Kind::Change { p.mask != 0 } else { p.mask == 0 && p.refresh != 0 })
+            .map(move |(i, p)| (i as u16, p.parts(), kind))
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Kind {
+    Change,
+    Refresh,
+}
+
+/// One send in so many begins with the refreshes, so that they go on when the changes alone would fill the line.
+const REFRESH_TURN: u8 = 4;
+
+/// Bytes that may wait for a player before the next object is sent: far from what makes it "too slow", and enough for a
+/// second of a fast line.
+const SPAWNS_AHEAD: usize = 256 * 1024;
 
 /// What one client still has to get.
 #[derive(Default)]
 pub(super) struct Client {
-    /// Parts (POS, ROT, ...) of each object (by number) not sent yet.
-    dirty: BTreeMap<u16, PendingState>,
+    /// Objects to be sent, in the order of `Replication::sent`. Thousands at once would be more than a line takes.
+    pub(super) arriving: VecDeque<u16>,
+    /// It heard that it has everything there was when it came.
+    pub(super) complete: bool,
+    dirty: Dirty,
     pub(super) last_key: Option<f64>,
     pub(super) credit: f64,
-    pub(super) cursor: u16,
+    /// Where the next send goes on, for each [`Kind`].
+    cursor: [u16; 2],
+    turn: u8,
+    /// A change did not fit into the last send: it gets what is saved up since.
+    blocked: bool,
 }
 
 impl Client {
@@ -211,7 +305,10 @@ impl Client {
     }
 
     fn changed(&mut self, index: u16, mask: u8, moved: bool) {
-        let pending = self.dirty.entry(index).or_default();
+        let pending = self.dirty.entry(index);
+        if pending.waiting {
+            return;
+        }
         pending.mask |= mask;
         if moved {
             // The first equal sample supplies zero velocity. A second covers one
@@ -222,28 +319,51 @@ impl Client {
 
     fn sent_or_skipped(&mut self, index: u16, sent: bool) {
         if sent
-            && let Some(pending) = self.dirty.get_mut(&index)
+            && let Some(pending) = self.dirty.get_mut(index)
             && pending.followups > 0
         {
             pending.mask = POS;
+            pending.refresh = 0;
             pending.followups -= 1;
         } else {
-            self.dirty.remove(&index);
+            self.dirty.remove(index);
         }
     }
 
-    fn ordered_dirty(&self) -> impl Iterator<Item = (&u16, u8)> {
-        self.dirty.range(self.cursor..).chain(self.dirty.range(..self.cursor)).map(|(i, entry)| (i, entry.mask))
+    /// The object will be sent when there is room for it.
+    fn queue(&mut self, index: u16) {
+        self.dirty.insert(index, PendingState { waiting: true, ..PendingState::default() });
+        self.arriving.push_back(index);
+    }
+
+    pub(super) fn is_waiting(&mut self, index: u16) -> bool {
+        self.dirty.entry(index).waiting
+    }
+
+    fn refresh(&mut self, index: u16) {
+        let pending = self.dirty.entry(index);
+        if !pending.waiting {
+            pending.refresh = ALL;
+        }
+    }
+
+    /// The changes, then the refreshes: a thousand still objects must not hold up the one that moves.
+    fn ordered_dirty(&self) -> impl Iterator<Item = (u16, u8, Kind)> {
+        let refresh_first = self.turn == 0 && !self.blocked;
+        let order = if refresh_first { [Kind::Refresh, Kind::Change] } else { [Kind::Change, Kind::Refresh] };
+        order.into_iter().flat_map(|kind| self.dirty.ordered(self.cursor[kind as usize], kind))
     }
 }
 
 pub(crate) struct Replication {
+    /// Client: the origin of the world the poses in `received` were written for.
+    pub(super) origin: Vec3,
     /// Host: in replication order (parents before children).
     pub(super) sent: Vec<Sent>,
     pub(super) next_index: u16,
     pub(super) next_incarnation: u32,
     pub(super) next_sequence: u32,
-    /// Host: players that have every spawn.
+    /// Host: players that get the objects.
     pub(super) clients: BTreeMap<u32, Client>,
     pub(super) last_send: Option<f64>,
     /// Client: by the host's number.
@@ -260,6 +380,8 @@ pub(crate) struct Replication {
     pub correction_speed: f64,
     /// Client: a disagreement bigger than this (metres) is a snap, never smoothed.
     pub snap_distance: f64,
+    /// Host: the furthest [`rewind`] goes back, in seconds.
+    pub max_rewind: f64,
     /// Client: when its owned objects were last sent.
     pub(super) last_own_send: Option<f64>,
 }
@@ -271,6 +393,26 @@ impl Default for Replication {
 }
 
 impl Replication {
+    /// Client: the origin of the world may have moved since the poses came in.
+    pub(super) fn follow_origin(&mut self, lua: &Lua) -> LuaResult<()> {
+        with(lua, |w| {
+            let by = self.origin - w.origin.at();
+            if by == Vec3::ZERO {
+                return Ok(());
+            }
+            self.origin = w.origin.at();
+            for r in self.received.values_mut().filter(|r| spark_core::origin::carries(&w.scene, r.oid)) {
+                r.last.pos += by;
+                r.history.iter_mut().for_each(|(_, pose)| pose.pos += by);
+                r.pending.iter_mut().for_each(|(_, pose)| pose.pos += by);
+                if let Some((_, pose)) = &mut r.last_ack {
+                    pose.pos += by;
+                }
+            }
+            Ok(())
+        })
+    }
+
     /// How many objects are replicated (host: sent, client: received).
     pub(crate) fn len(&self) -> usize {
         self.sent.len().max(self.received.len())
@@ -300,6 +442,7 @@ impl Replication {
             relevance: self.relevance,
             correction_speed: self.correction_speed,
             snap_distance: self.snap_distance,
+            max_rewind: self.max_rewind,
             ..Self::new()
         }
     }
@@ -312,10 +455,12 @@ impl Replication {
         self.relevance = other.relevance;
         self.correction_speed = other.correction_speed;
         self.snap_distance = other.snap_distance;
+        self.max_rewind = other.max_rewind;
     }
 
     pub(crate) fn new() -> Self {
         Self {
+            origin: Vec3::ZERO,
             sent: Vec::new(),
             next_index: 0,
             next_incarnation: 0,
@@ -330,6 +475,7 @@ impl Replication {
             relevance: None,
             correction_speed: 20.0,
             snap_distance: 4.0,
+            max_rewind: 0.5,
             last_own_send: None,
         }
     }
@@ -339,17 +485,20 @@ impl Replication {
 /// Options of `net.replicate`.
 pub(crate) struct Options {
     pub sync: Vec<String>,
-    pub owner: u32,
+    /// `None`: the host.
+    pub owner: Option<u32>,
     pub validate: Option<mlua::Function>,
     pub always: bool,
 }
 
 mod client;
 mod codec;
+mod heir;
 mod host;
 
 pub(crate) use client::{client_frame, client_message, client_send_owned, client_states, prediction};
-pub(crate) use host::{correct, host_frame, host_owned, replicate};
+pub(crate) use heir::{expect_host, take_over};
+pub(crate) use host::{correct, host_frame, past_places, prepare_owned, replicate, take_move};
 pub(crate) fn owner(rep: &Replication, oid: ObjectId) -> Option<u32> {
     if let Some(s) = rep.sent.iter().find(|s| s.oid == oid) {
         return Some(s.owner);
@@ -366,30 +515,33 @@ pub(crate) fn node_of(lua: &Lua, rep: &Replication, oid: ObjectId) -> LuaResult<
 }
 
 /// Runs an RPC that arrived: `self:<method>(peer, args...)` of the object's script. Anything wrong (no such object, a
-/// method that is not an `rpc_` one, a failing method) is reported, never fatal for the receiver.
-pub(crate) fn run_rpc(lua: &Lua, rep: &Replication, from: u32, data: &Json) -> LuaResult<()> {
-    let (Some(node), Some(method)) = (data.get("node").and_then(Json::as_str), data.get("m").and_then(Json::as_str)) else { return Ok(()) };
+/// method that is not an `rpc_` one, a failing method) is the `Some` of the result, never fatal for the receiver.
+pub(crate) fn run_rpc(lua: &Lua, rep: &Replication, from: u32, data: &Json) -> LuaResult<Option<String>> {
+    let (Some(node), Some(method)) = (data.get("node").and_then(Json::as_str), data.get("m").and_then(Json::as_str)) else {
+        return Ok(None);
+    };
+    let shown: String = method.chars().filter(|c| !c.is_control()).take(64).collect();
     if !method.starts_with("rpc_") {
-        log::warn!("net: player {from} called \"{method}\", which is not an rpc_ method; ignored");
-        return Ok(());
+        return Ok(Some(format!("\"{shown}\" is not an rpc_ method; ignored")));
     }
-    let Ok(node) = NodeId::new(node) else { return Ok(()) };
-    let Some(oid) = with(lua, |w| Ok(w.find_node(&node)))? else { return Ok(()) };
+    let Ok(node) = NodeId::new(node) else { return Ok(None) };
+    let Some(oid) = with(lua, |w| Ok(w.find_node(&node)))? else { return Ok(None) };
     if !is_replicated(rep, oid) {
-        return Ok(());
+        return Ok(None);
     }
     let Some((this, f)) = crate::object_scripts::method(lua, oid, method)? else {
-        log::warn!("net: rpc \"{method}\" from player {from}: the object's script has no such method");
-        return Ok(());
+        return Ok(Some(format!("rpc \"{shown}\": the object's script has no such method")));
     };
+    let given = data.get("a").and_then(Json::as_array).map(Vec::as_slice).unwrap_or_default();
     let mut args = vec![Value::Table(this), Value::Integer(from as mlua::Integer)];
-    for a in data.get("a").and_then(Json::as_array).map(Vec::as_slice).unwrap_or_default() {
-        args.push(codec::decode_field(lua, a)?);
+    for a in given {
+        match codec::decode_field(lua, a) {
+            Ok(v) => args.push(v),
+            Err(e) => return Ok(Some(format!("rpc \"{shown}\": {e}"))),
+        }
     }
-    if let Err(e) = f.call::<()>(mlua::MultiValue::from_vec(args)) {
-        log::error!("net: rpc \"{method}\" from player {from}: {e}");
-    }
-    Ok(())
+    let result = crate::debugger::call::<()>(lua, &f, mlua::MultiValue::from_vec(args));
+    Ok(result.err().map(|e| format!("rpc \"{shown}\": {e}")))
 }
 
 /// The arguments of an RPC as JSON.

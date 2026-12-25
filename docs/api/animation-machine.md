@@ -2,7 +2,7 @@
 
 > A node's animator component: states, transitions, blend spaces and event payloads, authored in the scene file.
 
-Spark 1.0.1. Generated from `docs/api/_guide.md` and `docs/spark.d.luau`; do not edit this page. Change the
+Spark 1.0.2. Generated from `docs/api/_guide.md` and `docs/spark.d.luau`; do not edit this page. Change the
 source and run `SPARK_BLESS=1 cargo test -p spark-api`. Router: [SPARK_API.md](../SPARK_API.md); all names:
 [API_REFERENCE.md](../API_REFERENCE.md).
 
@@ -30,6 +30,9 @@ events = [
   state by a parameter; `y = "strafe"` with a `y` in every sample gives it two axes, the same points `blend2d` takes.
   A `clip` and a `blend_space` in one state is an error; the machine is checked when the level loads, and an unknown
   clip or state names what the model has.
+- `parent = "move"` puts a state into the group `move`, a state without a clip; `start` and `remember` work as in `obj:animate`.
+  `inertial = true` in a transition keeps the speed of the body. `place = [x, y]` is where the editor's State graph draws the state.
+- `springs` and `constraints` take the lists of `obj:spring_bones` and `obj:constrain_bones`; an entry without a bone does nothing.
 - Each state can carry `layers = [{ name = "arm", clip = "reach", mask = ["hand.R"], weight = 0.5, order = 2 }]`.
   A layer starts on state entry, not on every frame, and ends on exit. Layers accept `speed`, `looping`, `fade`
   (seconds to fade in), `additive`, `mask` (bone subtrees, empty means the whole rig), `weight` and `order`.

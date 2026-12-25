@@ -42,6 +42,11 @@ pub trait Game {
         Ok(())
     }
 
+    /// The game itself, for a runner that knows its type (the devtools connect a script game with its debugger).
+    fn as_any_mut(&mut self) -> Option<&mut dyn std::any::Any> {
+        None
+    }
+
     /// The error that currently stops the game, if any (a script error shown on screen).
     /// Tools like Spark Editor display it; `None` = running fine.
     fn error(&self) -> Option<&str> {
@@ -58,7 +63,7 @@ pub trait Game {
 /// `world.phases`: the declaration and the run are the same frame (the tests assert it for every frame kind, and a
 /// debug build re-checks it at the end of the frame).
 ///
-/// `world.profile` is off by default; when a caller enables it, every phase is timed with [`std::time::Instant`].
+/// `world.profile` is off by default; when a caller enables it, every phase is timed with [`crate::clock::Instant`].
 /// Profiling adds no allocation per frame and reads no clock when it is disabled.
 pub fn run_frame<G: Game + ?Sized>(game: &mut G, world: &mut World, real_dt: f32) {
     world.time.advance(real_dt);
@@ -79,6 +84,8 @@ fn run_frame_after_advance<G: Game + ?Sized>(game: &mut G, world: &mut World) {
     let steps = world.time.fixed_steps();
     world.phases.begin_frame(steps);
     let mut t = world.profile.mark();
+    crate::console::begin(world);
+    world.input.advance(world.time.unscaled_dt);
     // As it was when the frame began: the key that ends the pause belongs to the pause.
     let paused = world.time.is_paused();
     world.phases.enter(FramePhase::RenderPreparation);
@@ -86,7 +93,9 @@ fn run_frame_after_advance<G: Game + ?Sized>(game: &mut G, world: &mut World) {
     let internal = world.render.internal_size(w, h);
     world.canvas.begin_frame(internal);
     world.branding.begin_frame();
+    crate::windows::begin_frame(world);
     world.profile.record(Phase::Other, t);
+    crate::origin::update(world);
     // `time.frame` still counts the frame that ended: the events belong to it.
     t = world.profile.mark();
     world.phases.enter(FramePhase::Cleanup);
@@ -137,7 +146,8 @@ fn run_frame_after_advance<G: Game + ?Sized>(game: &mut G, world: &mut World) {
     let dt = world.time.dt;
     world.phases.enter(FramePhase::Ui);
     t = world.profile.mark();
-    world.ui.begin(&world.canvas, &world.input);
+    world.ui.dt = world.time.unscaled_dt;
+    world.ui.begin(&world.canvas, world.input.devices());
     world.profile.record(Phase::Other, t);
     world.phases.enter(FramePhase::ObjectScripts);
     t = world.profile.mark();
@@ -152,7 +162,14 @@ fn run_frame_after_advance<G: Game + ?Sized>(game: &mut G, world: &mut World) {
     world.profile.record(Phase::Scene, t);
     world.phases.enter(FramePhase::Animation);
     t = world.profile.mark();
+    crate::sequence::update(world, dt);
+    crate::audio::emitter::update(world);
+    crate::subtitles::update(world, dt);
+    crate::lips::update(world, dt);
     crate::animation::update(world, dt);
+    crate::garment::update(world, dt);
+    crate::hair::update(world, dt);
+    crate::crowd::update(world, dt);
     // Skinning and IK have written the final bone transforms, including frames with no fixed step.
     crate::cloth::sync_pins(world);
     crate::video::update(world, dt);
@@ -166,10 +183,12 @@ fn run_frame_after_advance<G: Game + ?Sized>(game: &mut G, world: &mut World) {
     t = world.profile.mark();
     world.scene.sync_camera_from_node();
     crate::camera_rig::update(world, dt);
+    crate::sequence::apply_camera(world);
     crate::atmosphere::update(world);
     world.profile.record(Phase::Other, t);
     world.phases.enter(FramePhase::Particles);
     t = world.profile.mark();
+    world.prepare_view();
     crate::particles::update(world, dt);
     crate::trail::update(world, dt);
     crate::particles2d::update(world, dt);
@@ -178,12 +197,17 @@ fn run_frame_after_advance<G: Game + ?Sized>(game: &mut G, world: &mut World) {
     t = world.profile.mark();
     game.draw(world);
     crate::particles2d::draw(world);
+    crate::lightmap::update(world);
     world.profile.record(Phase::Scripts, t);
     world.phases.enter(FramePhase::Ui);
     t = world.profile.mark();
+    crate::subtitles::draw(world);
     world.ui.end();
+    world.canvas.finish();
     world.phases.enter(FramePhase::Cleanup);
+    world.input.show();
     world.input.end_frame();
+    crate::windows::end_frame(world);
     if paused {
         world.input.drop_carried();
     }

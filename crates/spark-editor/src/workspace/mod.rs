@@ -10,24 +10,36 @@ mod assistant;
 mod chrome;
 mod commands;
 mod console;
+mod debugger;
+mod debugging;
 mod dialogs;
 mod documents;
 mod drawer;
 mod explorer;
+mod extension_host;
 pub(crate) use explorer::file_kind;
 mod export_plan;
 mod game;
+mod git;
 mod history;
 mod intake;
 mod launch;
 mod layout;
 mod layout_profiles;
 mod menus;
+mod packages;
 mod palette;
 mod problems;
 mod profiler;
 mod project_options;
 mod search;
+mod sequencer;
+pub(crate) use sequencer::Moment;
+mod data_table;
+mod file_view;
+mod interface;
+mod shader_graph;
+mod state_graph;
 mod terrain_brush;
 mod tilemap;
 mod transfer;
@@ -78,6 +90,16 @@ pub enum ImportPin {
 /// Every command of the workspace.
 #[derive(Clone, Debug)]
 pub enum Action {
+    /// A change of the packages.
+    Package(packages::work::Task),
+    /// Asks for a folder with a package.
+    PackageFolder,
+    /// Shows the files of a package in the project tree.
+    OpenPackage(String),
+    /// Something for Git to do.
+    Git(git::run::Task),
+    /// Opens a file by its path in the repository.
+    GitOpen(String),
     OpenFile(PathBuf),
     /// A command of the shared registry.
     Cmd(crate::keys::Cmd),
@@ -147,6 +169,10 @@ pub enum Action {
     /// Close without asking (after "discard" in the unsaved dialog).
     ForceClose(PathBuf),
     NewFile(PathBuf),
+    NewInterface(PathBuf),
+    NewData(PathBuf),
+    NewGraph(PathBuf),
+    NewMap(PathBuf),
     NewFolder(PathBuf),
     /// An empty list opens the picker. A drop skips the picker, never the confirmation.
     ImportAssets {
@@ -177,7 +203,7 @@ pub enum Action {
     Check,
     /// Save this Luau buffer only, then check the on-disk project.
     CheckDocument(PathBuf),
-    Build,
+    Build(game::Platform),
     ShowTab(Tab),
     /// Focus the warning/error records linked to one Check or Build.
     ShowRun(u64),
@@ -207,6 +233,12 @@ pub enum Action {
     /// Continue with the unsaved edits of the last session, or drop them.
     RestoreSceneDraft(SceneDraft),
     DiscardSceneDraft(SceneDraft),
+    /// Run a command of an extension.
+    ExtensionCommand(crate::extensions::CommandKey),
+    /// Let the extensions of this project run, or stop them.
+    TrustExtensions(bool),
+    ReloadExtensions,
+    NewExtension,
     ManageLayouts,
     SaveLayoutAs,
     ApplyLayout(String),
@@ -244,8 +276,16 @@ pub enum Tab {
     Console,
     Problems,
     Debug,
+    /// Changes, commits, branches and conflicts of the project.
+    Git,
+    /// Code and assets from the package index.
+    Packages,
+    /// The script debugger: call stack, values, watches and breakpoints.
+    Debugger,
     /// Per-phase CPU time of the in-editor game (the same frame report `spark profile` exports).
     Profiler,
+    /// The `sequence` of an object: keys, clips, sounds, events and cameras over time.
+    Timeline,
     Scene,
     /// The game drawn inside the editor: fly camera + Play mode.
     Viewport,
@@ -261,8 +301,12 @@ pub enum Tab {
     MaterialPreview,
     /// The selected node's model clips (or its saved animator), scrubbed on a timeline.
     AnimationPreview,
+    /// The states and transitions of the selected node's animator.
+    StateGraph,
     /// The selected node's emitter, simulated off the game loop.
     ParticlePreview,
+    /// A panel of an extension: `tools/scatter.editor.luau#Scatter`.
+    Extension(String),
     /// The AI assistant: a chat that uses the engine's MCP tools and edits the open scene with undo.
     Assistant,
 }
@@ -284,6 +328,9 @@ enum Dialog {
         files: Vec<PathBuf>,
     },
     TerrainBrush(Box<terrain_brush::Brush>),
+    /// The project has extensions that never ran on this machine.
+    Extensions(Vec<String>),
+    NewMap(Box<tilemap::create::Form>),
     ExportPlan(Box<export_plan::Preview>),
     NewFile {
         dir: PathBuf,
@@ -363,6 +410,11 @@ pub struct Workspace {
     console: Console,
     problems: Problems,
     profiler: ProfilerPanel,
+    git: git::GitPanel,
+    packages: packages::PackagesPanel,
+    debugger: debugger::ScriptDebugger,
+    /// Continuing goes back to the Game tab that was visible before the pause.
+    debug_return: bool,
     game: GameSession,
     viewport: Viewport,
     assets: AssetPreviews,
@@ -395,8 +447,13 @@ pub struct Workspace {
     palette: Palette,
     search: search::TextSearch,
     history: history::HistoryPanel,
+    sequencer: sequencer::TimelinePanel,
+    state_graph: state_graph::StateGraphPanel,
     /// What the editor remembers about this project outside of it.
     local: crate::project_state::Store,
+    extensions: crate::extensions::Extensions,
+    /// The question about them was shown in this session.
+    extensions_asked: bool,
     marks_due: bool,
     clipboard: Option<crate::scene::document::Clipboard>,
     /// Names of the copied nodes, for the system clipboard.
@@ -464,6 +521,9 @@ fn first_scene(root: &Path) -> Option<PathBuf> {
 
 impl Workspace {
     pub fn open(project: Project, settings: &Settings, toasts: &mut Toasts) -> Self {
+        let local = crate::project_state::Store::load(&project.root);
+        let state = &local.state;
+        let extensions = crate::extensions::Extensions::open(&project.root, state.extensions, &state.extension_settings);
         let mut ws = Self {
             explorer: Explorer::new(&project.root, &project.title),
             game: GameSession::new(&project.root),
@@ -506,7 +566,15 @@ impl Workspace {
             palette: Palette::default(),
             search: Default::default(),
             history: Default::default(),
-            local: crate::project_state::Store::load(&project.root),
+            sequencer: Default::default(),
+            state_graph: Default::default(),
+            extensions,
+            extensions_asked: false,
+            git: git::GitPanel::default(),
+            packages: packages::PackagesPanel::default(),
+            debugger: debugger::ScriptDebugger::new(&local.state.debugger),
+            debug_return: false,
+            local,
             marks_due: false,
             clipboard: None,
             clipboard_text: None,
@@ -602,6 +670,11 @@ impl Workspace {
             "new_file" => {
                 self.handle(Action::NewFile(self.project.root.clone()), settings, toasts);
             }
+            step if step.starts_with("new_map:") => {
+                let mut form = tilemap::create::Form::new(self.project.root.clone());
+                form.preset(&step["new_map:".len()..]);
+                self.open_dialog(Dialog::NewMap(Box::new(form)));
+            }
             "new_folder" => {
                 self.handle(Action::NewFolder(self.project.root.clone()), settings, toasts);
             }
@@ -655,18 +728,46 @@ impl Workspace {
                 self.profiler.profile_gpu = step == "profiler_gpu";
                 self.show_tab(Tab::Profiler);
             }
-            step if step.starts_with("tilemap:") || step.starts_with("asset:") => {
+            "state_graph" => {
+                if let Some(doc) = &mut self.scene {
+                    let id = doc.world.scene.iter().find(|(_, o)| o.animator.is_some()).and_then(|(id, _)| doc.id_of(id));
+                    doc.set_selection(id.into_iter().collect());
+                }
+                self.show_tab(Tab::StateGraph);
+            }
+            step if step == "timeline" || step.starts_with("timeline:") => {
+                if let Some(doc) = &mut self.scene {
+                    let id = doc.world.scene.iter().find(|(_, o)| o.sequence.is_some()).and_then(|(id, _)| doc.id_of(id));
+                    doc.set_selection(id.into_iter().collect());
+                }
+                self.sequencer.show(step.strip_prefix("timeline:").and_then(|s| s.parse().ok()).unwrap_or(0.));
+                self.show_tab(Tab::Timeline);
+            }
+            step if step.starts_with("tilemap:")
+                || step.starts_with("asset:")
+                || step.starts_with("interface:")
+                || step.starts_with("graph:")
+                || step.starts_with("data:") =>
+            {
                 let Some((kind, relative)) = step.split_once(':') else { return };
+                // `interface:file#id` also selects an element, `data:file#row.column` a cell.
+                let (relative, element) = relative.split_once('#').unwrap_or((relative, ""));
                 let path = self.project.root.join(relative);
                 if let Ok(file) = path.canonicalize()
                     && self.project.root.canonicalize().is_ok_and(|root| file.starts_with(root))
                     && match kind {
                         "tilemap" => tilemap::is_map(&file),
+                        "interface" => interface::is_interface(&file),
+                        "data" => data_table::is_data(&file),
+                        "graph" => shader_graph::is_graph(&file),
                         "asset" => assets::kind(&file).is_some(),
                         _ => false,
                     }
                 {
                     self.open_file(&path, None, toasts);
+                    if let Some(doc) = self.docs.iter_mut().find(|doc| !element.is_empty() && doc.path == path) {
+                        doc.select_element(element);
+                    }
                 }
             }
             "play" | "first_frame" | "external" => {
@@ -690,6 +791,28 @@ impl Workspace {
                 self.show_tab(Tab::Debug);
             }
             "debug" => self.show_tab(Tab::Debug),
+            step if step.starts_with("extensions") || step.starts_with("panel:") || step.starts_with("command:") => {
+                self.extension_step(step);
+            }
+            "debugger" => self.show_tab(Tab::Debugger),
+            "git" => self.show_tab(Tab::Git),
+            "packages" => self.show_tab(Tab::Packages),
+            step if step.starts_with("packages:") => {
+                self.show_tab(Tab::Packages);
+                self.packages.choose(&step[9..]);
+            }
+            step if step.starts_with("git:") => {
+                self.show_tab(Tab::Git);
+                let mut actions = Vec::new();
+                self.git.show_for_shot(&step[4..], &mut actions);
+                for action in actions {
+                    if let Action::Git(task) = action {
+                        self.git_task(task, toasts);
+                    }
+                }
+            }
+            // `debug:break:<file>:<line>` and others, see `ScriptDebugger::prepare_shot`.
+            step if step.starts_with("debug:") => self.debugger.prepare_shot(&step["debug:".len()..]),
             "problems" => self.show_tab(Tab::Problems),
             "console" => self.show_tab(Tab::Console),
             "check" if !self.has_unsaved() => {
@@ -710,6 +833,43 @@ impl Workspace {
                     && let Err(error) = self.open_terrain_brush(target)
                 {
                     log::warn!("terrain preview unavailable: {error}");
+                }
+            }
+            // `solid:<object>:<draw|faces|points|knife>`
+            step if step.starts_with("solid:") => {
+                let mut parts = step.split(':').skip(1);
+                let (name, tool) = (parts.next().unwrap_or(""), parts.next().unwrap_or(""));
+                let Some(doc) = &mut self.scene else { return };
+                let rows = crate::scene::hierarchy::build_rows(doc, |_, _| true);
+                if let Some(row) = rows.iter().find(|r| doc.display_name(&r.id) == name) {
+                    doc.select(row.id.clone());
+                }
+                if let Err(e) = self.scene_view.shape_for_shot(doc, tool) {
+                    log::warn!("solid: {e}");
+                }
+            }
+            // `build:<object>:<paint|box|erase>[:done]`
+            step if step.starts_with("build:") => {
+                let mut parts = step.split(':').skip(1);
+                let (name, tool, done) = (parts.next().unwrap_or(""), parts.next().unwrap_or(""), parts.next().is_some());
+                let Some(doc) = &mut self.scene else { return };
+                let rows = crate::scene::hierarchy::build_rows(doc, |_, _| true);
+                let Some(row) = rows.iter().find(|r| doc.display_name(&r.id) == name) else { return };
+                doc.select(row.id.clone());
+                if let Err(e) = self.scene_view.build_for_shot(doc, tool, done) {
+                    log::warn!("build: {e}");
+                }
+            }
+            // `paint:<object>:<tool>[:done]`
+            step if step.starts_with("paint:") => {
+                let mut parts = step.split(':').skip(1);
+                let (name, tool, done) = (parts.next().unwrap_or(""), parts.next().unwrap_or(""), parts.next().is_some());
+                let Some(doc) = &mut self.scene else { return };
+                let rows = crate::scene::hierarchy::build_rows(doc, |_, _| true);
+                let Some(row) = rows.iter().find(|r| doc.display_name(&r.id) == name) else { return };
+                doc.select(row.id.clone());
+                if let Err(e) = self.scene_view.paint_for_shot(doc, tool, done) {
+                    log::warn!("paint: {e}");
                 }
             }
             step if step.starts_with("import:") => {
@@ -812,8 +972,9 @@ impl Workspace {
                 && self.viewport.play_active()
                 && !self.viewport.is_paused()
                 && (!self.viewport.has_fps_sample() || (tab_visible(&self.dock, &Tab::Profiler) && self.profiler.warming_up())))
-            || (self.game.is_running() && self.game.fps().is_none())
+            || (self.game.is_running() && self.game.fps().is_none() && !self.debugger.paused())
             || self.game.is_checking()
+            || self.debugger.shot_waiting()
             || matches!(&self.dialog, Some(Dialog::ExportPlan(preview)) if preview.loading())
             || self.active_doc.as_deref().is_some_and(|path| {
                 tab_visible(&self.dock, &Tab::Doc(path.to_owned())) && self.docs.get(path).is_some_and(documents::Document::tiles_loading)
@@ -838,6 +999,18 @@ impl Workspace {
         matches!(&self.dialog, Some(Dialog::TerrainBrush(brush)) if brush.pending())
     }
 
+    /// Puts brush strokes of the scene view into the document. `false` when they could not be stored.
+    pub(super) fn finish_paint(&mut self, toasts: &mut Toasts) -> bool {
+        let Some(doc) = &mut self.scene else { return true };
+        match self.scene_view.finish_paint(doc) {
+            Ok(()) => true,
+            Err(e) => {
+                toasts.error(e);
+                false
+            }
+        }
+    }
+
     pub(super) fn editing_scene(&self) -> bool {
         self.inspector.editing() || self.hierarchy.editing()
     }
@@ -846,7 +1019,11 @@ impl Workspace {
     /// be committed even if the scene's saved revision is still current.
     fn pending_files(&self) -> Vec<PathBuf> {
         let mut files: Vec<_> = self.docs.iter().filter(|d| d.is_dirty()).map(|d| d.path.clone()).collect();
-        if let Some(scene) = self.scene.as_ref().filter(|s| s.is_dirty() || self.editing_scene() || self.material_preview.pending()) {
+        if let Some(scene) = self
+            .scene
+            .as_ref()
+            .filter(|s| s.is_dirty() || self.editing_scene() || self.scene_view.paint_pending() || self.material_preview.pending())
+        {
             files.push(scene.path().to_owned());
         }
         files.sort();
@@ -870,6 +1047,7 @@ impl Workspace {
         self.editing_scene()
             || self.pending_brush()
             || self.material_preview.pending()
+            || self.scene_view.paint_pending()
             || self.docs.any_dirty()
             || self.scene.as_ref().is_some_and(SceneDocument::is_dirty)
     }
@@ -883,6 +1061,8 @@ impl Workspace {
                     toasts.warning(w);
                 }
                 self.drafts.remove_scene(doc.path(), SceneDraftKind::Visual);
+                let path = doc.path().to_owned();
+                self.extensions.saved(&path, Some(doc));
                 true
             }
             Err(e) => {
@@ -893,7 +1073,7 @@ impl Workspace {
                 {
                     match self.drafts.write_scene(doc.path(), SceneDraftKind::Visual, &text, doc.disk_revision(), true) {
                         Ok(()) => self.drafted = doc.revision(),
-                        Err(e) => toasts.error(format!("Cannot keep a recovery draft: {e}")),
+                        Err(e) => toasts.error(tf("scene.draft_failed", &[("error", &e)])),
                     }
                 }
                 if conflict {
@@ -1035,7 +1215,7 @@ impl Workspace {
     }
 
     /// Writes what is unsaved as drafts (for the case that the editor does not get to ask).
-    fn write_drafts(&mut self) {
+    pub fn write_drafts(&mut self) {
         for doc in self.docs.iter().filter(|d| d.is_dirty()) {
             if let Err(e) = doc.write_draft(&self.drafts, false) {
                 log::warn!("draft: {e}");

@@ -1,6 +1,6 @@
 # Spark
 
-> Spark 1.0.1 is a native game engine with Luau scripting, a desktop editor and command-line tools.
+> Spark 1.0.2 is a native game engine with Luau scripting, a desktop editor and command-line tools.
 
 ## Start here
 
@@ -38,6 +38,8 @@
 - [Terrain](docs/api/terrain.md): Scene heightmaps and `terrain.create`: chunked LOD, height sampling, sculpting and collision.
 - [Vehicles](docs/api/vehicles.md): Raycast-wheel cars: wheels and springs, engine and gearbox, tyres, grip and per-wheel telemetry.
 - [Cloth](docs/api/cloth.md): Deterministic Verlet flags, capes and curtains: pins, wind, gusts, sphere colliders and particle readback.
+- [Hair and fur](docs/api/hair.md): Strands that grow on a mesh or come from a file: simulated guides, wind, curls, fur, colors and highlights.
+- [Soft bodies](docs/api/soft-bodies.md): Jelly, rubber, clay and balloons: meshes that bend, squash and spring back, with pins, pushes and pressure.
 - [Trails, lines and splines](docs/api/trails.md): Camera-facing and ground ribbons, standalone polylines, smooth splines, path following and extruded meshes.
 - [2D physics](docs/api/physics-2d.md): The XY solver: Y-down gravity, bodies, joints and queries.
 - [2D drawing and pictures](docs/api/drawing.md): 2D drawing, Tiled tile and object layers, the virtual screen, screenshots and inspection.
@@ -47,14 +49,16 @@
 - [Video playback](docs/api/video.md): Engine-native `.spv` clips with an optional soundtrack: load, draw on a material, seek, loop and end.
 - [Networking and Discord](docs/api/networking.md): Multiplayer join, peer identities, reconnects, messages, the dedicated server and Discord presence.
 - [Assets, scenes and localization](docs/api/assets.md): Asset ids, texture import profiles, scenes and prefabs, localization and loading.
-- [Streamed worlds](docs/api/world-streaming.md): A folder of `.scene` cells loaded around the camera: split a level, budget loading, cell events and stats.
+- [Streamed worlds](docs/api/world-streaming.md): A folder of `.scene` cells loaded around the camera: split a level, budget loading, cell events, stats and a moving origin for huge maps.
 - [Saving, window and platform](docs/api/save-misc.md): Save slots, concurrent writes, `--save-file`, platforms, the window, the debug overlay and remaining globals.
 - [Diagnosis and scenario tests](docs/api/tooling.md): Diagnosis codes, the scene map and headless scenario tests.
+- [Editor extensions](docs/api/editor-extensions.md): Scripts that extend the editor: commands, panels, inspector sections, marks and handles in the scene view.
 - [Lint (spark lint)](docs/api/lint.md): Static warnings for code that compiles but does nothing: key/action mix-ups, use after destroy, noisy light without TAA and more.
 - [Benchmarks and render counters](docs/api/bench-report.md): Frame times, resources and what the 3D pass and the 2D canvas drew.
 
 ## For AI agents
 
+- [Debugging](docs/DEBUGGING.md) shows breakpoints, stepping and values, in Spark Editor and through `spark debug`.
 - [MCP server](docs/MCP.md) lists every `spark mcp` tool, its arguments and the build, check and diagnose loop.
 - [Pitfalls](docs/PITFALLS.md) names the mistakes agents make most in this engine and the fix for each.
 

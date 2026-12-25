@@ -48,6 +48,8 @@ pub struct Settings {
     pub editor_font_size: f32,
     /// Explicit `spark` executable (`None` = auto-detect).
     pub spark_path: Option<PathBuf>,
+    /// The Blender that reads `.blend` files (`None` = auto-detect).
+    pub blender_path: Option<PathBuf>,
     /// Save files automatically when the editor loses focus / before running the game.
     pub save_before_run: bool,
     /// Run `spark check` after every save.
@@ -76,6 +78,7 @@ impl Default for Settings {
             keymap: Default::default(),
             editor_font_size: 14.0,
             spark_path: None,
+            blender_path: None,
             save_before_run: true,
             check_on_save: false,
             show_hidden_files: false,
@@ -254,18 +257,37 @@ impl Settings {
             }
             Ok(())
         }
-        update(&base.language, &self.language, &mut disk.language)?;
-        update(&base.ui_scale, &self.ui_scale, &mut disk.ui_scale)?;
-        update(&base.play_key, &self.play_key, &mut disk.play_key)?;
-        update(&base.keymap, &self.keymap, &mut disk.keymap)?;
-        update(&base.editor_font_size, &self.editor_font_size, &mut disk.editor_font_size)?;
-        update(&base.spark_path, &self.spark_path, &mut disk.spark_path)?;
-        update(&base.save_before_run, &self.save_before_run, &mut disk.save_before_run)?;
-        update(&base.check_on_save, &self.check_on_save, &mut disk.check_on_save)?;
-        update(&base.show_hidden_files, &self.show_hidden_files, &mut disk.show_hidden_files)?;
-        update(&base.projects_dir, &self.projects_dir, &mut disk.projects_dir)?;
-        update(&base.ai_endpoint, &self.ai_endpoint, &mut disk.ai_endpoint)?;
-        update(&base.unrecognized, &self.unrecognized, &mut disk.unrecognized)?;
+        // Named one by one: a field that is not merged would never reach the file.
+        let Self {
+            language,
+            ui_scale,
+            play_key,
+            keymap,
+            editor_font_size,
+            spark_path,
+            blender_path,
+            save_before_run,
+            check_on_save,
+            show_hidden_files,
+            projects_dir,
+            ai_endpoint,
+            unrecognized,
+            recent: _,
+            layout_profiles: _,
+        } = base;
+        update(language, &self.language, &mut disk.language)?;
+        update(ui_scale, &self.ui_scale, &mut disk.ui_scale)?;
+        update(play_key, &self.play_key, &mut disk.play_key)?;
+        update(keymap, &self.keymap, &mut disk.keymap)?;
+        update(editor_font_size, &self.editor_font_size, &mut disk.editor_font_size)?;
+        update(spark_path, &self.spark_path, &mut disk.spark_path)?;
+        update(blender_path, &self.blender_path, &mut disk.blender_path)?;
+        update(save_before_run, &self.save_before_run, &mut disk.save_before_run)?;
+        update(check_on_save, &self.check_on_save, &mut disk.check_on_save)?;
+        update(show_hidden_files, &self.show_hidden_files, &mut disk.show_hidden_files)?;
+        update(projects_dir, &self.projects_dir, &mut disk.projects_dir)?;
+        update(ai_endpoint, &self.ai_endpoint, &mut disk.ai_endpoint)?;
+        update(unrecognized, &self.unrecognized, &mut disk.unrecognized)?;
         // Merge per name, not per catalog. Check the source of a rename too: never resurrect a
         // profile that another editor window already removed or replaced.
         let old = &base.layout_profiles;
@@ -323,6 +345,8 @@ impl Settings {
                 update(&old.browser.favorites, &next.browser.favorites, &mut merged.browser.favorites)?;
                 update(&old.browser.recent_files, &next.browser.recent_files, &mut merged.browser.recent_files)?;
                 update(&old.browser.card_size, &next.browser.card_size, &mut merged.browser.card_size)?;
+                update(&old.browser.folder_view, &next.browser.folder_view, &mut merged.browser.folder_view)?;
+                update(&old.browser.single_click, &next.browser.single_click, &mut merged.browser.single_click)?;
                 merged
             } else {
                 next.clone()

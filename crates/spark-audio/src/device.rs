@@ -79,6 +79,13 @@ pub trait DeviceHost: Send + 'static {
     fn open(&mut self) -> Result<AudioManager<Self::Backend>, NoDevice>;
 }
 
+/// Everything that is heard goes through here.
+fn main_track() -> kira::track::MainTrackBuilder {
+    let mut track = kira::track::MainTrackBuilder::new();
+    track.add_effect(crate::tap::TapBuilder);
+    track
+}
+
 /// The default output device of this machine, through cpal.
 pub struct CpalHost;
 
@@ -86,7 +93,8 @@ impl DeviceHost for CpalHost {
     type Backend = kira::backend::cpal::CpalBackend;
 
     fn open(&mut self) -> Result<AudioManager<Self::Backend>, NoDevice> {
-        AudioManager::<Self::Backend>::new(AudioManagerSettings::default()).map_err(cpal_no_device)
+        let settings = AudioManagerSettings { main_track_builder: main_track(), ..Default::default() };
+        AudioManager::<Self::Backend>::new(settings).map_err(cpal_no_device)
     }
 }
 
@@ -127,8 +135,14 @@ impl DeviceProbe for kira::backend::cpal::CpalBackend {
     }
 
     fn stream_error(&mut self) -> Option<String> {
+        use kira::backend::cpal::cpal::ErrorKind::{DeviceChanged, RealtimeDenied, Xrun};
         let mut reported = None;
         while let Some(error) = self.pop_error() {
+            // The stream goes on after these: a late buffer is one click, and a reopened device would stop every sound.
+            if matches!(error.kind(), Xrun | DeviceChanged | RealtimeDenied) {
+                log::debug!("audio stream: {error}");
+                continue;
+            }
             reported = Some(error.to_string());
         }
         reported
@@ -238,6 +252,7 @@ impl DeviceHost for SilentDevice {
         }
         let settings = AudioManagerSettings::<SilentBackend> {
             backend_settings: SilentSettings { state: Arc::clone(&self.state) },
+            main_track_builder: main_track(),
             ..Default::default()
         };
         let manager = AudioManager::<Self::Backend>::new(settings)

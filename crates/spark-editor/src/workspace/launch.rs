@@ -1,5 +1,6 @@
 //! A single review of the exact dirty paths for any explicit disk-backed run.
 //! Save-on-run is the default choice, not a way around conflicts or draft recovery.
+use super::game::Platform;
 use super::{Action, Dialog, Workspace};
 use crate::i18n::t;
 use crate::theme::dialog::{self, Actions, Choice};
@@ -16,7 +17,7 @@ enum Target {
     External,
     Reload,
     Check,
-    Build,
+    Build(Platform),
 }
 
 impl Target {
@@ -29,7 +30,7 @@ impl Target {
             Action::Run | Action::Restart => Self::External,
             Action::Reload => Self::Reload,
             Action::Check => Self::Check,
-            Action::Build => Self::Build,
+            Action::Build(platform) => Self::Build(*platform),
             _ => return None,
         })
     }
@@ -42,7 +43,7 @@ impl Target {
             Self::External => Action::Run,
             Self::Reload => Action::Reload,
             Self::Check => Action::Check,
-            Self::Build => Action::Build,
+            Self::Build(platform) => Action::Build(platform),
         }
     }
 }
@@ -64,7 +65,8 @@ impl LaunchReview {
             Target::External => "game.run_devtools",
             Target::Reload => "game.reload",
             Target::Check => "game.check",
-            Target::Build => "game.build",
+            Target::Build(Platform::Desktop) => "game.build",
+            Target::Build(Platform::Browser) => "game.build_web",
         })
     }
 
@@ -73,7 +75,7 @@ impl LaunchReview {
             if self.target == Target::Snapshot {
                 ui.label(t("viewport.capture_hint"));
             }
-            if self.target == Target::Build {
+            if matches!(self.target, Target::Build(_)) {
                 self.save = true;
             } else {
                 ui.radio_value(&mut self.save, true, t("studio.save_run"));
@@ -87,7 +89,7 @@ impl LaunchReview {
                 ui.add(egui::Label::new(path.strip_prefix(root).unwrap_or(path).display().to_string()).wrap());
             }
         });
-        let confirm = if self.target == Target::Build { t("studio.save_build") } else { self.title() };
+        let confirm = if matches!(self.target, Target::Build(_)) { t("studio.save_build") } else { self.title() };
         match Actions::new(confirm).show(ui) {
             Choice::Primary => actions.push(Action::ConfirmLaunch(self.clone())),
             Choice::Cancel => {}
@@ -123,7 +125,7 @@ impl Workspace {
             return Some((action, previous.save));
         }
         // A newly dirty tab was never offered for saving. Ask again for the new set.
-        self.open_dialog(Dialog::Launch(LaunchReview { target, files, save: target == Target::Build || default_save }));
+        self.open_dialog(Dialog::Launch(LaunchReview { target, files, save: matches!(target, Target::Build(_)) || default_save }));
         None
     }
 

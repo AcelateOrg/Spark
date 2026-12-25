@@ -25,6 +25,7 @@
 //! A frame blob is a sequence of tokens. `TOKEN_REPEAT` writes one RGBA colour `count` times; `TOKEN_LITERAL`
 //! writes `count` raw RGBA pixels. Both counts are u16 so a 320x180 solid frame needs a handful of tokens.
 
+pub mod avi;
 mod player;
 
 use std::fmt;

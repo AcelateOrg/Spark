@@ -16,7 +16,7 @@
 //! | `SPK-11xx` | static analysis | `spark check` (syntax, `--types`, asset references and unknown API names) and `spark lint` |
 //! | `SPK-12xx` | scene load | `spark check` while loading every `.scene` / `.prefab` |
 //! | `SPK-13xx` | packages | `spark check` and `spark test` (package health and `spark.lock`) |
-//! | `SPK-14xx` | CLI tools | any command that cannot run (`1400`), `spark logs` (`1401`), `spark state-diff` (`1402`), `spark map` (`1403`) and `spark build --web` (`1406`-`1408`) |
+//! | `SPK-14xx` | CLI tools | any command that cannot run (`1400`), `spark logs` (`1401`), `spark state-diff` (`1402`), `spark map` (`1403`), `spark build --web` (`1406`-`1408`) and `spark build --for` (`1409`) |
 //! | `SPK-15xx` | render device | `spark_render::init` (the GPU is refused at startup) and `spark_render::resources` (a frame over the instance binding) |
 //! | `SPK-1404`/`1405` | snapshot | `spark state-diff --restore` (a snapshot from another build, an unreadable file) |
 //! | `SPK-16xx` | assets | `spark assets --validate`, `spark import` and `spark build` (cache, GUID, registry, shipping and profile errors) |
@@ -226,7 +226,7 @@ define_codes! {
 
     NoisyWithoutTaa => "SPK-1108", Check,
         "SSGI or volumetric light without TAA",
-        "`graphics.ssgi` or `graphics.volumetric_light` is on while `graphics.taa` is off, so the rays are visible as noise.",
+        "`graphics.ssgi`, `graphics.rt_gi` or `graphics.volumetric_light` is on while `graphics.taa` is off, so the rays are visible as noise.",
         "Set `graphics.taa = true`; it smooths the rays, and the effect is subtle at low values.";
 
     DecalNoDepth => "SPK-1109", Check,
@@ -248,6 +248,11 @@ define_codes! {
         "Asset path with the wrong letter case",
         "A script, scene, prefab or `game.toml` names an asset whose path differs from the file on disk only in letter case.",
         "Write the path exactly as the file is named; on a case-sensitive filesystem the current path is missing.";
+
+    UnreadableText => "SPK-1113", Check,
+        "File that is not text",
+        "A script, scene, prefab or `game.toml` is not UTF-8 or cannot be opened, so `spark lint` checked nothing in it.",
+        "Save the file as UTF-8, or make it readable.";
 
     SceneLoad => "SPK-1200", SceneLoad,
         "Scene or prefab cannot load",
@@ -290,9 +295,9 @@ define_codes! {
         "Point `state-diff --restore` at a snapshot this build wrote; `--snapshot-out` writes a fresh one.";
 
     WebSourcesMissing => "SPK-1406", Cli,
-        "Spark sources not found for `spark build --web`",
-        "`spark build --web` compiles the engine from a checkout, so it needs the repository; it was not next to the binary or in `SPARK_SOURCE_DIR`.",
-        "Run it from a Spark source checkout, or set `SPARK_SOURCE_DIR` to the repository root.";
+        "No engine for browsers",
+        "`spark build --web` found no `web` folder of the same Spark version next to the program (a release has one), and no Spark sources to compile it from.",
+        "Install a release of Spark, or set `SPARK_SOURCE_DIR` to a checkout of the sources.";
 
     WebEmscriptenMissing => "SPK-1407", Cli,
         "Emscripten SDK not found for `spark build --web`",
@@ -304,10 +309,15 @@ define_codes! {
         "The web export needs the wasm-bindgen CLI that matches the engine's crate; it was not on `PATH`, in `SPARK_WASM_BINDGEN` or in `target/tmp/wbg`.",
         "Install it with `cargo install wasm-bindgen-cli --version 0.2.129`, or set `SPARK_WASM_BINDGEN` to the executable.";
 
+    PlayerMissing => "SPK-1409", Cli,
+        "No Spark program for the system of the build",
+        "`spark build --for` packs the game behind the `spark` program of the other system, and neither that program nor its release archive was found.",
+        "Download the archive the message names from the release of the same Spark version and put it into one of the folders it lists.";
+
     DeviceRefused => "SPK-1501", Render,
         "GPU cannot run Spark",
-        "The 3D pass needs 3 storage buffers per shader stage, a 1797152-byte storage binding and 19 sampled textures per stage. The current wgpu OpenGL backend exposes only 16 sampled textures.",
-        "Clear WGPU_BACKEND, update the GPU driver and run `spark doctor`. Use Vulkan on Linux, DirectX 12 or Vulkan on Windows. A host opening its own GPU device must request sufficient limits.";
+        "The 3D pass needs 6 storage buffers per shader stage, a 2709536-byte storage binding and 26 sampled textures per stage. The current wgpu OpenGL backend exposes only 16 sampled textures.",
+        "Clear WGPU_BACKEND, update the GPU driver and run `spark doctor`. Use Vulkan on Linux, DirectX 12 or Vulkan on Windows, Metal on macOS, a browser with WebGPU for a web build. A host opening its own GPU device must request sufficient limits.";
 
     InstanceBudget => "SPK-1502", Render,
         "Frame exceeds the instance binding",

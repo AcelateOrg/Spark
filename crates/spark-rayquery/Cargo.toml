@@ -1,0 +1,13 @@
+[package]
+name = "spark-rayquery"
+description = "Spark Engine: the one unsafe promise wgpu asks for before it hands out experimental ray queries."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+homepage.workspace = true
+repository.workspace = true
+
+[dependencies]
+wgpu.workspace = true

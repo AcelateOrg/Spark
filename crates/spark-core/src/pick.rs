@@ -23,7 +23,7 @@ fn ray_box(o: Vec3, inv_d: Vec3, min: Vec3, max: Vec3) -> Option<f32> {
 }
 
 /// Two-sided Möller–Trumbore. Returns `t` along the (unnormalized) ray.
-fn ray_tri(o: Vec3, d: Vec3, a: Vec3, b: Vec3, c: Vec3) -> Option<f32> {
+pub(crate) fn ray_tri(o: Vec3, d: Vec3, a: Vec3, b: Vec3, c: Vec3) -> Option<f32> {
     let e1 = b - a;
     let e2 = c - a;
     let p = d.cross(e2);
@@ -131,6 +131,14 @@ impl World {
         }
         cands.sort_by(|a, b| a.0.total_cmp(&b.0));
         let mut best: Option<PickHit> = None;
+        for (id, _) in self.scene.objects().filter(|(id, o)| o.blocks.is_some() && vis[id.index() as usize]) {
+            let limit = best.map_or(max, |h| h.distance);
+            if ignore.is_none_or(|ig| !self.under(id, ig))
+                && let Some(hit) = crate::blocks::build::raycast(self, id, origin, d, limit, false)
+            {
+                best = Some(PickHit { object: id, point: hit.point, normal: hit.normal, distance: hit.distance });
+            }
+        }
         for (tbox, id, owner) in cands {
             let limit = best.map_or(max, |h| h.distance);
             if tbox > limit {
@@ -160,6 +168,14 @@ impl World {
             let inv = m.inverse();
             let lo = inv.transform_point3(origin);
             let ld = inv.transform_vector3(d);
+            if let Some(body) = self.solids.body(id) {
+                if let Some(hit) = body.raycast(lo, ld, limit) {
+                    let n = inv.transpose().transform_vector3(hit.normal).normalize_or_zero();
+                    let normal = if n.dot(d) > 0.0 { -n } else { n };
+                    best = Some(PickHit { object: owner, point: origin + d * hit.distance, normal, distance: hit.distance });
+                }
+                continue;
+            }
             let mut local_best: Option<(f32, Vec3)> = None;
             let pos = |i: u32| {
                 if let Some((job, source, skin)) = gpu_skin {

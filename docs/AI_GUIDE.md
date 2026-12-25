@@ -102,6 +102,7 @@ spark screenshot . --frames 120 --out shot.png
 | Copy a working pattern | [Recipes](GAME_RECIPES.md) for 3D and 2D movement, navigation, menus, pickups and scenario tests |
 | Add static type checking | [Type definitions](spark.d.luau) with luau-lsp installed, then `spark check . --types` |
 | Write a shader | The [shader guide](SPARK_SHADERS.md) |
+| Pause a script and look at its values | [Debugging](DEBUGGING.md): breakpoints in Spark Editor, or `spark debug` for a DAP client |
 | Drive the whole loop from an MCP client | The [MCP server](MCP.md) page: every tool, its arguments and its result shape |
 | Avoid the mistakes that waste a session | [Pitfalls](PITFALLS.md): symptom, cause and fix, with the page that owns each rule |
 

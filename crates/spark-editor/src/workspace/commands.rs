@@ -34,8 +34,11 @@ impl Workspace {
             return;
         }
         let mut found = Vec::new();
+        if self.debugger.paused() {
+            found.extend(ui.input_mut(|i| keys::take(i, Scope::Paused, typing, |_| true)));
+        }
         let document = self.context_doc();
-        let map = self.visible_map().filter(|path| self.docs.get(path).is_some_and(|d| d.is_tilemap()));
+        let map = self.visible_map().filter(|path| self.docs.get(path).is_some_and(|d| d.is_visual()));
         if document.is_some() && map.is_none() {
             found.extend(ui.input_mut(|i| keys::take(i, Scope::Code, typing, |_| true)));
         }
@@ -72,6 +75,10 @@ impl Workspace {
         let own_back = files || module;
         found.extend(ui.input_mut(|i| keys::take(i, Scope::Global, typing, |cmd| !(own_back && matches!(cmd, Cmd::Back | Cmd::Forward)))));
         actions.extend(found.into_iter().map(Action::Cmd));
+        // After the keys of the editor, so an extension cannot take one of them away.
+        if !typing && let Some(key) = self.extensions.pressed(&ctx) {
+            actions.push(Action::ExtensionCommand(key));
+        }
         // The extra mouse buttons go back and forward, like in a browser. The Project panel takes them over its own list.
         for (button, cmd) in [(egui::PointerButton::Extra1, Cmd::Back), (egui::PointerButton::Extra2, Cmd::Forward)] {
             if ui.input(|i| i.pointer.button_pressed(button)) && self.hovered_tab != Some(Tab::Explorer) {
@@ -149,6 +156,13 @@ impl Workspace {
             C::Pause | C::Step => need(controls, t("why.not_running")),
             C::Restart => need(!matches!(state, GameState::Stopped | GameState::Stopping), t("why.not_running")),
             C::Reload => need(self.game.is_connected() && self.game.state() != GameState::Stopping, t("why.not_connected")),
+            C::ToggleBreakpoint => need(self.debug_line().is_some(), t("debugger.no_script")),
+            C::DebugContinue | C::StepOver | C::StepInto | C::StepOut => need(self.debugger.paused(), t("debugger.not_paused")),
+            C::RunToCursor => {
+                need(self.debugger.paused(), t("debugger.not_paused"))?;
+                need(self.debug_line().is_some(), t("debugger.no_script"))
+            }
+            C::DebugPause => need(self.debugger.running() && !self.debugger.paused(), t("why.not_running")),
             C::FirstFrame => need(state == GameState::Stopped, t("why.running")),
             C::Check => need(!self.game.is_checking(), t("game.checking")),
             C::ReopenTab => need(!self.closed_tabs.is_empty(), t("why.no_closed_tab")),
@@ -228,6 +242,12 @@ impl Workspace {
             C::FirstFrame => Action::FirstFrame,
             C::Reload => Action::Reload,
             C::Check => Action::Check,
+            C::Debugger => Action::ShowTab(Tab::Debugger),
+            C::Git => Action::ShowTab(Tab::Git),
+            C::ToggleBreakpoint | C::RunToCursor | C::DebugContinue | C::DebugPause | C::StepOver | C::StepInto | C::StepOut => {
+                self.debug_command(cmd);
+                return None;
+            }
             C::FilesCopy
             | C::FilesCut
             | C::FilesPaste
@@ -667,6 +687,7 @@ impl Workspace {
         self.inspector.favorites.clone_from(&self.local.state.favorites);
         self.inspector.folded = self.local.state.folded.iter().cloned().collect();
         self.scene_view.restore_marks(self.local.state.view.clone(), marks.bookmarks);
+        self.scene_view.start_view(doc);
     }
 
     /// Puts what changed this frame into the project's local file.

@@ -6,12 +6,50 @@ use std::ops::Range;
 
 use spark_core::ObjectId;
 
+/// Hashes the small keys of a frame, which nobody outside chooses: several times faster than the default.
+pub(crate) type Mixed = std::hash::BuildHasherDefault<Mixer>;
+
+#[derive(Default)]
+pub(crate) struct Mixer(u64);
+
+impl std::hash::Hasher for Mixer {
+    fn finish(&self) -> u64 {
+        // The table takes its place from the low bits and its tag from the high ones.
+        self.0 ^ (self.0 >> 32)
+    }
+    fn write(&mut self, bytes: &[u8]) {
+        for part in bytes.chunks(8) {
+            let mut word = [0; 8];
+            word[..part.len()].copy_from_slice(part);
+            self.write_u64(u64::from_le_bytes(word));
+        }
+    }
+    fn write_u8(&mut self, n: u8) {
+        self.write_u64(n.into());
+    }
+    fn write_u16(&mut self, n: u16) {
+        self.write_u64(n.into());
+    }
+    fn write_u32(&mut self, n: u32) {
+        self.write_u64(n.into());
+    }
+    fn write_u64(&mut self, n: u64) {
+        self.0 = (self.0.rotate_left(23) ^ n).wrapping_mul(0x9E37_79B9_7F4A_7C15);
+    }
+    fn write_usize(&mut self, n: usize) {
+        self.write_u64(n as u64);
+    }
+}
+
+/// An object and which of its records: a second one while levels of detail swap, one per level for an instance set.
+pub(crate) type SlotKey = (ObjectId, u8);
+
 /// In Scene::iter order (strictly increasing object index), also the order of the candidate array.
 /// The free list and the live rows together always cover 0..high_water with no gaps or duplicates.
 #[derive(Default)]
 pub(crate) struct ObjectSlots {
-    rows: Vec<(ObjectId, u32)>,
-    next: Vec<(ObjectId, u32)>,
+    rows: Vec<(SlotKey, u32)>,
+    next: Vec<(SlotKey, u32)>,
     free: Vec<u32>,
 }
 
@@ -26,7 +64,7 @@ impl ObjectSlots {
 
     /// Keep surviving generations in place. Retire *all* old rows before assigning new ones:
     /// replacing a high-index node with a low-index node must not temporarily double the allocation.
-    pub(crate) fn sync(&mut self, ids: impl ExactSizeIterator<Item = ObjectId> + Clone) {
+    pub(crate) fn sync(&mut self, ids: impl ExactSizeIterator<Item = SlotKey> + Clone) {
         if self.rows.len() == ids.len() && self.rows.iter().map(|r| r.0).eq(ids.clone()) {
             return;
         }
@@ -34,9 +72,10 @@ impl ObjectSlots {
         let mut old = self.rows.iter().copied().peekable();
         self.next.clear();
         self.next.reserve(ids.len());
+        let place = |k: SlotKey| (k.0.index(), k.1);
         for id in ids {
-            debug_assert!(self.next.last().is_none_or(|r| r.0.index() < id.index()));
-            while old.peek().is_some_and(|r| r.0.index() < id.index()) {
+            debug_assert!(self.next.last().is_none_or(|r| place(r.0) < place(id)));
+            while old.peek().is_some_and(|r| place(r.0) < place(id)) {
                 if let Some((_, slot)) = old.next() {
                     self.free.push(slot);
                 }

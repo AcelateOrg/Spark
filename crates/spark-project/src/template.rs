@@ -30,7 +30,7 @@ exclude = {EXCLUDE}
 const CLAUDE: &str = "# CLAUDE.md\n\nRead AGENTS.md for the game workflow.\n";
 
 const GITIGNORE: &str = "dist/\nscreenshots/\nerror.log\n.spark-packages.guard\n.spark-packages.lock\n.spark-packages.marker-tmp\n.spark-install-*/\n.spark-package-scratch-*/\n.spark-registry/\n.spark-write.guard\n.spark-write-*.tmp\n";
-const GITATTRIBUTES: &str = "# Spark's package lock records exact bytes.\n/packages/** -text\n/spark.lock -text\n";
+const GITATTRIBUTES: &str = "# Spark's package lock records exact bytes.\n/packages/** -text\n/spark.lock -text\n# Scenes are merged node by node: run `spark merge --install` once.\n*.scene merge=spark\n*.prefab merge=spark\n";
 
 const AGENTS: &str = r#"# Working on this Spark game
 
@@ -62,7 +62,9 @@ pub const DOCS: &[(&str, &str)] = &[
     ("docs/SPARK_API.md", include_str!("../../../docs/SPARK_API.md")),
     ("docs/SPARK_SHADERS.md", include_str!("../../../docs/SPARK_SHADERS.md")),
     ("docs/spark.d.luau", include_str!("../../../docs/spark.d.luau")),
+    ("docs/editor.d.luau", include_str!("../../../docs/editor.d.luau")),
     ("docs/API_REFERENCE.md", include_str!("../../../docs/API_REFERENCE.md")),
+    ("docs/DEBUGGING.md", include_str!("../../../docs/DEBUGGING.md")),
     ("docs/MCP.md", include_str!("../../../docs/MCP.md")),
     ("docs/PITFALLS.md", include_str!("../../../docs/PITFALLS.md")),
     ("docs/api/getting-started.md", include_str!("../../../docs/api/getting-started.md")),
@@ -102,6 +104,7 @@ pub const DOCS: &[(&str, &str)] = &[
     ("docs/api/assets.md", include_str!("../../../docs/api/assets.md")),
     ("docs/api/save-misc.md", include_str!("../../../docs/api/save-misc.md")),
     ("docs/api/tooling.md", include_str!("../../../docs/api/tooling.md")),
+    ("docs/api/editor-extensions.md", include_str!("../../../docs/api/editor-extensions.md")),
     ("docs/api/lint.md", include_str!("../../../docs/api/lint.md")),
     ("docs/api.json", include_str!("../../../docs/api.json")),
     ("llms.txt", include_str!("../../../llms.txt")),
@@ -127,7 +130,8 @@ const LUAURC: &str = r#"{
 const VSCODE: &str = r#"{
     "luau-lsp.platform.type": "standard",
     "luau-lsp.types.definitionFiles": {
-        "@spark": "docs/spark.d.luau"
+        "@spark": "docs/spark.d.luau",
+        "@editor": "docs/editor.d.luau"
     },
     "luau-lsp.sourcemap.enabled": false,
     "luau-lsp.require.mode": "relativeToFile",

@@ -20,7 +20,7 @@ pub enum GpuProfile {
     Desktop,
     /// The minimum / limited profile: the conservative WebGL2 baseline, used only when the adapter cannot accept
     /// the desktop request (a GL / ANGLE adapter, or one whose reported limits are below that baseline). It is not a
-    /// web target: Spark 1.0 has no web export, and a device that cannot grant the three storage buffers of the
+    /// fallback for old browsers: a device that cannot grant the storage buffers of the
     /// 3D pass (`init::STORAGE_BUFFERS`) is refused by `init::check_storage` whatever profile it was opened with. GPU skinning is still enabled
     /// when the adapter happens to offer storage buffers and compute.
     Downlevel,
@@ -113,7 +113,10 @@ fn request_for(profile: GpuProfile, caps: &AdapterCaps) -> DeviceRequest {
         GpuProfile::Desktop => (base_features() | desktop_features()) & caps.features,
         GpuProfile::Downlevel => base_features() & caps.features,
     };
+    let rays = profile == GpuProfile::Desktop && crate::raytrace::supported(caps.features, &caps.limits);
+    let features = if rays { features | crate::raytrace::features() } else { features };
     let limits = match profile {
+        GpuProfile::Desktop if rays => ray_limits(desktop_limits(&caps.limits), &caps.limits),
         GpuProfile::Desktop => desktop_limits(&caps.limits),
         GpuProfile::Downlevel => downlevel_limits(&caps.limits),
     };
@@ -162,6 +165,24 @@ fn desktop_limits(adapter: &wgpu::Limits) -> wgpu::Limits {
     wanted.or_worse_values_from(adapter)
 }
 
+/// What ray queries need on top: acceleration structures and a list of pictures one shader can choose from.
+fn ray_limits(limits: wgpu::Limits, adapter: &wgpu::Limits) -> wgpu::Limits {
+    wgpu::Limits {
+        max_binding_array_elements_per_shader_stage: adapter.max_binding_array_elements_per_shader_stage,
+        ..limits.using_acceleration_structure_values(adapter.clone())
+    }
+}
+
+/// Features a host that opens the device itself should ask for, with the token wgpu wants for the experimental ones.
+/// Its limits must be the adapter's own.
+pub fn shared_device_features(adapter: &wgpu::Adapter) -> (wgpu::Features, wgpu::ExperimentalFeatures) {
+    let mut features = crate::ViewProfiler::features(adapter.features());
+    if crate::raytrace::supported(adapter.features(), &adapter.limits()) {
+        features |= crate::raytrace::features();
+    }
+    (features, spark_rayquery::token(features))
+}
+
 /// The conservative WebGL2 baseline the limited profile starts from, with the storage-buffer and compute limits
 /// raised only when the adapter really offers them (that is what keeps GPU skinning available on a GL adapter with
 /// SSBO support).
@@ -171,7 +192,7 @@ fn downlevel_limits(adapter: &wgpu::Limits) -> wgpu::Limits {
         && adapter.max_compute_invocations_per_workgroup >= 64
         && adapter.max_compute_workgroup_size_x >= 64
     {
-        limits.max_storage_buffers_per_shader_stage = 4;
+        limits.max_storage_buffers_per_shader_stage = adapter.max_storage_buffers_per_shader_stage.min(8);
         limits.max_storage_buffer_binding_size = adapter.max_storage_buffer_binding_size.min(128 * 1024 * 1024);
         limits.max_compute_workgroup_size_x = 64;
         limits.max_compute_workgroup_size_y = 1;
@@ -216,6 +237,7 @@ fn features_list(features: wgpu::Features) -> String {
         (wgpu::Features::INDIRECT_FIRST_INSTANCE, "indirect-first-instance"),
         (wgpu::Features::MULTIVIEW, "multiview"),
         (wgpu::Features::PIPELINE_CACHE, "pipeline-cache"),
+        (wgpu::Features::EXPERIMENTAL_RAY_QUERY, "ray-queries"),
         (wgpu::Features::TEXTURE_COMPRESSION_BC, "bc-textures"),
         (wgpu::Features::TEXTURE_ADAPTER_SPECIFIC_FORMAT_FEATURES, "adapter-format-features"),
     ];
@@ -233,13 +255,16 @@ pub(crate) const GRID_Y: u32 = 9;
 pub(crate) const GRID_Z: u32 = 24;
 pub(crate) const CLUSTER_COUNT: usize = (GRID_X * GRID_Y) as usize * GRID_Z as usize;
 pub(crate) const MAX_CLUSTER_LIGHTS: usize = 128;
+/// Most decals one cluster lists; the newest win.
+pub(crate) const MAX_CLUSTER_DECALS: usize = 64;
 /// A probe uses one conservative cluster for all six faces. Bound the direct-light work per captured fragment.
 pub(crate) const MAX_CAPTURE_LIGHTS: usize = 16;
 const _: () = assert!(MAX_CAPTURE_LIGHTS > 0 && MAX_CAPTURE_LIGHTS <= MAX_LIGHTS && MAX_CAPTURE_LIGHTS <= MAX_CLUSTER_LIGHTS);
 pub(crate) const HEADER_WORDS: usize = 8;
-pub(crate) const RANGE_WORDS: usize = 2;
+/// Offset and count of the lights, then of the decals.
+pub(crate) const RANGE_WORDS: usize = 4;
 pub(crate) const INDEX_BASE: usize = HEADER_WORDS + RANGE_WORDS * CLUSTER_COUNT;
-pub(crate) const INDEX_WORDS: usize = CLUSTER_COUNT * MAX_CLUSTER_LIGHTS;
+pub(crate) const INDEX_WORDS: usize = CLUSTER_COUNT * (MAX_CLUSTER_LIGHTS + MAX_CLUSTER_DECALS);
 pub(crate) const CLUSTER_BUFFER_WORDS: usize = INDEX_BASE + INDEX_WORDS;
 pub(crate) const CLUSTER_BUFFER_SIZE: u64 = CLUSTER_BUFFER_WORDS as u64 * 4;
 
@@ -269,7 +294,12 @@ pub(crate) const MAX_CASCADES: usize = 4;
 pub(crate) const MAX_LIGHTS: usize = spark_core::Light::MAX_VISIBLE;
 pub(crate) const LIGHT_BINDING: u32 = 6;
 pub(crate) const MAX_SHADOWED: usize = spark_core::Light::MAX_SHADOWED;
-pub(crate) const SHADOW_FACES: usize = MAX_SHADOWED * 6;
+/// Shadow map tiles of all lamps of a frame: one per spot light, six per point or rectangle light.
+pub(crate) const MAX_LAMP_FACES: usize = 512;
+/// Records the shaders look up by number (`spark_records` in `sky.wgsl`): the lamp faces, then the decals.
+pub(crate) const RECORDS_BINDING: u32 = 21;
+/// Pictures of decals and lights ([`crate::images`]).
+pub(crate) const IMAGES_BINDING: u32 = 14;
 pub(crate) const LIGHT_SHADOW_NEAR: f32 = 0.05;
 pub(crate) const CLUSTER_BINDING: u32 = 10;
 pub(crate) const INDIRECT_ARGS_WORDS: usize = 5;

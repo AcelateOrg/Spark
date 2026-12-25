@@ -1,7 +1,7 @@
 //! Luau's independent XY physics world. XY values use Luau vectors with Z = 0 on output.
 
 use mlua::{Lua, Table, UserData, UserDataFields, UserDataMethods, Value};
-use spark_core::physics2d::{self, Body2d, CharacterConfig2d, ColliderPart2d, Hit2d, Joint2d, Shape2d};
+use spark_core::physics2d::{self, Body2d, CharacterConfig2d, ColliderPart2d, Hit2d, Joint2d, Outline2d, Shape2d};
 use spark_core::{BodyKind, JointKind, JointMotor, ObjectId, QueryOptions, Vec2, World};
 
 use crate::convert::*;
@@ -15,6 +15,7 @@ pub(crate) const BODY2D_KEYS: &[&str] = &[
     "size",
     "radius",
     "height",
+    "points",
     "colliders",
     "mass",
     "friction",
@@ -26,11 +27,12 @@ pub(crate) const BODY2D_KEYS: &[&str] = &[
     "damping",
     "angular_damping",
     "ccd",
+    "solver_iterations",
     "velocity",
     "angular_velocity",
 ];
 /// Keys of one entry in a 2D `colliders` array; the same list `ColliderPart2d` declares.
-pub(crate) const PART2D_KEYS: &[&str] = &["shape", "size", "radius", "height", "position", "rotation"];
+pub(crate) const PART2D_KEYS: &[&str] = &["shape", "size", "radius", "height", "points", "position", "rotation"];
 
 pub(crate) fn xy(v: &Value, what: &str) -> LuaResult<Vec2> {
     Ok(to_vec3(v, what)?.truncate())
@@ -51,6 +53,7 @@ struct ShapeSpec {
     size: Option<Vec2>,
     radius: Option<f32>,
     height: Option<f32>,
+    points: Option<Outline2d>,
 }
 
 impl ShapeSpec {
@@ -60,6 +63,12 @@ impl ShapeSpec {
             "size" => self.size = Some(xy(v, what)?),
             "radius" => self.radius = Some(to_num(v, what)?),
             "height" => self.height = Some(to_num(v, what)?),
+            "points" => {
+                let Value::Table(list) = v else { return Err(rt(format!("{what}: expected a list of points"))) };
+                let points =
+                    list.sequence_values::<Value>().map(|p| crate::convert::to_vec2(&p?, what)).collect::<LuaResult<Vec<Vec2>>>()?;
+                self.points = Some(Outline2d::new(&points).map_err(|e| rt(format!("{what}: {e}")))?);
+            }
             _ => return Ok(false),
         }
         Ok(true)
@@ -72,12 +81,14 @@ impl ShapeSpec {
             "box" => Shape2d::Box { size: self.size.unwrap_or(Vec2::ONE) },
             "circle" => Shape2d::Circle { radius },
             "capsule" => Shape2d::Capsule { radius, height: self.height.unwrap_or(2.0) },
-            _ => return Err(rt(format!("{what}: unknown shape '{name}' (use box, circle or capsule)"))),
+            "polygon" => Shape2d::Polygon { points: self.points.ok_or_else(|| rt(format!("{what}: a polygon needs points")))? },
+            _ => return Err(rt(format!("{what}: unknown shape '{name}' (use box, circle, capsule or polygon)"))),
         };
         if let Some(wrong) = [
             ("size", self.size.is_some(), name == "box"),
-            ("radius", self.radius.is_some(), name != "box"),
+            ("radius", self.radius.is_some(), matches!(name, "circle" | "capsule")),
             ("height", self.height.is_some(), name == "capsule"),
+            ("points", self.points.is_some(), name == "polygon"),
         ]
         .into_iter()
         .find(|&(_, given, allowed)| given && !allowed)
@@ -144,6 +155,7 @@ pub(crate) fn to_body(v: &Value, what: &str) -> LuaResult<Body2d> {
             "damping" => b.linear_damping = non_negative(to_num(&v, &field)?, &field)?,
             "angular_damping" => b.angular_damping = non_negative(to_num(&v, &field)?, &field)?,
             "ccd" => b.ccd = to_bool(&v, &field)?,
+            "solver_iterations" => b.solver_iterations = to_iterations(&v, &field)?,
             "velocity" => {
                 b.velocity = xy(&v, &field)?;
                 has_velocity = true;
@@ -294,7 +306,7 @@ fn query_shape(v: &Value, what: &str) -> LuaResult<Shape2d> {
             for pair in t.pairs::<String, Value>() {
                 let (k, v) = pair?;
                 if !shape.read(&k, &v, &format!("{what}.{k}"))? {
-                    return Err(rt(format!("{what}: unknown key '{k}' (allowed: shape, size, radius, height)")));
+                    return Err(rt(format!("{what}: unknown key '{k}' (allowed: shape, size, radius, height, points)")));
                 }
             }
         }

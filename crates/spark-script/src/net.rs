@@ -11,14 +11,14 @@
 use std::cell::RefCell;
 
 use mlua::{ErrorContext, Function, Lua, MetaMethod, Table, UserData, UserDataFields, UserDataMethods, Value};
-use spark_net::{Channel, Event, HostConfig, Net, Target};
+use spark_net::{Channel, Event, HostConfig, Invite, Net, Target};
 
 use crate::convert::*;
 
 const HANDLERS: &str = "spark.net.handlers";
 
 /// Names `net.on` takes besides message names.
-const BUILT_IN: [&str; 2] = ["join", "leave"];
+const BUILT_IN: [&str; 3] = ["join", "leave", "migrate"];
 
 #[derive(Default)]
 struct State {
@@ -40,6 +40,8 @@ struct State {
     lab: Option<spark_net::NetLab>,
     /// Message names without a handler that were already reported.
     unhandled: std::collections::BTreeSet<String>,
+    /// Host: how many messages of each player made a handler fail.
+    failures: std::collections::BTreeMap<u32, u64>,
 }
 
 /// Most names the "no handler" warning is written for: the names come from the network.
@@ -75,6 +77,34 @@ impl UserData for NetRef {
         // Host: its fixed-step tick. Client: the host's tick now (estimated), the shared time base of a match.
         f.add_field_method_get("tick", |lua, _| {
             Ok(state(lua)?.borrow().net.as_ref().filter(|n| !n.is_closed() && !n.is_joining()).map(Net::tick))
+        });
+        f.add_field_method_get("host_key", |lua, _| Ok(state(lua)?.borrow().net.as_ref().and_then(Net::host_key)));
+        f.add_field_method_get("invite", |lua, _| {
+            let s = state(lua)?;
+            let s = s.borrow();
+            Ok(s.net.as_ref().and_then(Net::invite).map(|invite| invite.line()))
+        });
+        f.add_field_method_get("reach", |lua, _| {
+            let reach = {
+                let s = state(lua)?;
+                let s = s.borrow();
+                match s.net.as_ref().filter(|n| n.is_host() && !n.is_closed()) {
+                    Some(net) => net.reach(),
+                    None => return Ok(Value::Nil),
+                }
+            };
+            let t = lua.create_table()?;
+            let errors = lua.create_table()?;
+            t.set("asking", reach.asking)?;
+            for (name, way) in [("address", reach.router), ("code", reach.server)] {
+                match way {
+                    Some(Ok(value)) => t.set(name, value)?,
+                    Some(Err(why)) => errors.push(why)?,
+                    None => {}
+                }
+            }
+            t.set("errors", errors)?;
+            Ok(Value::Table(t))
         });
         f.add_field_method_get("port", |lua, _| Ok(state(lua)?.borrow().net.as_ref().map(Net::port)));
         f.add_field_method_get("send_rate", |lua, _| Ok(state(lua)?.borrow().rep.send_rate));
@@ -119,6 +149,22 @@ impl UserData for NetRef {
             state(lua)?.try_borrow_mut().map_err(|_| rt("spark: net is busy (nested call)"))?.rep.correction_speed = v;
             Ok(())
         });
+        f.add_field_method_get("view_tick", |lua, _| {
+            let s = state(lua)?;
+            let s = s.borrow();
+            Ok(s.net.as_ref().filter(|n| !n.is_closed() && !n.is_joining()).map(|n| {
+                let behind = if n.is_host() { 0.0 } else { s.rep.interpolation * n.tick_rate() };
+                (n.tick() - behind).max(0.0)
+            }))
+        });
+        f.add_field_method_get("max_rewind", |lua, _| Ok(state(lua)?.borrow().rep.max_rewind));
+        f.add_field_method_set("max_rewind", |lua, _, v: f64| {
+            if !(0.0..=2.0).contains(&v) {
+                return Err(rt(format!("net.max_rewind: seconds net.rewind may go back, 0 to 2, got {v}")));
+            }
+            state(lua)?.try_borrow_mut().map_err(|_| rt("spark: net is busy (nested call)"))?.rep.max_rewind = v;
+            Ok(())
+        });
         f.add_field_method_get("snap_distance", |lua, _| Ok(state(lua)?.borrow().rep.snap_distance));
         f.add_field_method_set("snap_distance", |lua, _, v: f64| {
             if !(0.001..=1000.0).contains(&v) {
@@ -132,19 +178,44 @@ impl UserData for NetRef {
     }
 
     fn add_methods<M: UserDataMethods<Self>>(m: &mut M) {
+        m.add_function("rewind", rewind);
+        m.add_function("relayed", |lua, peer: f64| {
+            let peer = whole(peer, 1, u32::MAX, "net.relayed: peer")?;
+            Ok(state(lua)?.borrow().net.as_ref().is_some_and(|n| n.is_relayed(peer)))
+        });
         m.add_function("host", |lua, opts: Option<Table>| {
             check_allowed(lua, "net.host")?;
-            let mut cfg = HostConfig { port: 7777, max_players: 8, public: false, game: String::new(), password: None };
+            let mut cfg = HostConfig {
+                port: 7777,
+                max_players: 8,
+                public: false,
+                game: String::new(),
+                password: None,
+                secret: None,
+                migrate: false,
+                web: false,
+                server: None,
+                open_port: false,
+            };
             if let Some(t) = &opts {
-                check_keys(t, "net.host", &["port", "max_players", "public", "password"])?;
+                check_keys(
+                    t,
+                    "net.host",
+                    &["port", "max_players", "public", "password", "secret", "migrate", "web", "server", "open_port"],
+                )?;
                 if let Some(p) = t.get::<Option<f64>>("port")? {
                     cfg.port = whole(p, 0, 65535, "net.host: port")? as u16;
                 }
                 if let Some(n) = t.get::<Option<f64>>("max_players")? {
                     cfg.max_players = whole(n, 1, spark_net::MAX_PLAYERS, "net.host: max_players")?;
                 }
+                cfg.migrate = t.get::<Option<bool>>("migrate")?.unwrap_or(false);
+                cfg.web = t.get::<Option<bool>>("web")?.unwrap_or(false);
                 cfg.public = t.get::<Option<bool>>("public")?.unwrap_or(false);
                 cfg.password = t.get::<Option<String>>("password")?;
+                cfg.secret = t.get::<Option<String>>("secret")?;
+                cfg.server = t.get::<Option<String>>("server")?;
+                cfg.open_port = t.get::<Option<bool>>("open_port")?.unwrap_or(false);
             }
             let s = state(lua)?;
             let mut s = crate::convert::try_mut(&s, "net")?;
@@ -158,6 +229,9 @@ impl UserData for NetRef {
                     cfg.port = p;
                 }
                 cfg.public |= serve.public;
+            }
+            if !cfg.public && (cfg.server.is_some() || cfg.open_port) {
+                return Err(rt("net.host: server and open_port need public = true"));
             }
             // The old (closed) session goes first: in the lab its port is free again.
             s.net = None;
@@ -177,9 +251,11 @@ impl UserData for NetRef {
         });
         m.add_function("join", |lua, (addr, opts): (String, Option<Table>)| {
             check_allowed(lua, "net.join")?;
-            let mut password = None;
+            let (mut password, mut key, mut server) = (None, None, None);
             if let Some(t) = &opts {
-                check_keys(t, "net.join", &["password"])?;
+                check_keys(t, "net.join", &["password", "key", "server"])?;
+                server = t.get::<Option<String>>("server")?;
+                key = t.get::<Option<String>>("key")?;
                 password = t.get::<Option<String>>("password")?;
             }
             let s = state(lua)?;
@@ -192,7 +268,14 @@ impl UserData for NetRef {
             s.net = None;
             let net = match &s.lab {
                 Some(lab) => lab.join(&addr, &game, password.as_deref()),
-                None => Net::join(&addr, &game, password.as_deref()),
+                None => match server {
+                    Some(server) => Net::join_code(&addr, &server, &game, password.as_deref()),
+                    None if Invite::is_line(&addr) => {
+                        let invite = addr.parse::<Invite>().map_err(|()| rt("net.join: this invite is damaged or not complete"))?;
+                        Net::join_invite(&invite, &game, password.as_deref())
+                    }
+                    None => Net::join(&addr, &game, password.as_deref(), key.as_deref()),
+                },
             }
             .map_err(|e| net_err("net.join", e))?;
             s.session_epoch = s.session_epoch.wrapping_add(1);
@@ -244,8 +327,8 @@ impl UserData for NetRef {
         m.add_function("replicate", |lua, (obj, opts): (mlua::UserDataRef<crate::types::Obj>, Option<Table>)| {
             let sync = crate::replicate::sync_option(opts.as_ref())?;
             let owner = match opts.as_ref().map(|t| t.get::<Option<f64>>("owner")).transpose()?.flatten() {
-                Some(o) => whole(o, 1, u32::MAX, "net.replicate: owner")?,
-                None => spark_net::HOST,
+                Some(o) => Some(whole(o, 1, u32::MAX, "net.replicate: owner")?),
+                None => None,
             };
             let validate = opts.as_ref().map(|t| t.get::<Option<Function>>("validate")).transpose()?.flatten();
             let always = opts.as_ref().map(|t| t.get::<Option<bool>>("always")).transpose()?.flatten().unwrap_or(false);
@@ -322,7 +405,12 @@ impl UserData for NetRef {
             let net = s.net.as_mut().ok_or_else(|| rt("net.kick: not hosting"))?;
             net.kick(whole(peer, 1, u32::MAX, "net.kick: peer")?).map_err(|e| net_err("net.kick", e))
         });
-        m.add_function("close", |lua, ()| {
+        m.add_function("close", |lua, opts: Option<Table>| {
+            let mut migrate = true;
+            if let Some(t) = &opts {
+                check_keys(t, "net.close", &["migrate"])?;
+                migrate = t.get::<Option<bool>>("migrate")?.unwrap_or(true);
+            }
             let s = state(lua)?;
             let mut s = crate::convert::try_mut(&s, "net")?;
             s.session_epoch = s.session_epoch.wrapping_add(1);
@@ -331,10 +419,11 @@ impl UserData for NetRef {
             let net = s.net.take();
             drop(s);
             if let Some(mut n) = net {
-                n.close();
+                if migrate { n.close() } else { n.finish() }
             }
             previous.clear_received(lua)
         });
+        m.add_function("new_secret", |_, ()| Ok(spark_net::new_secret()));
         m.add_function("stats", |lua, peer: f64| {
             let peer = whole(peer, 1, u32::MAX, "net.stats: peer")?;
             let st = state(lua)?.borrow().net.as_ref().and_then(|n| n.stats(peer));
@@ -356,6 +445,11 @@ impl UserData for NetRef {
                 "reconnecting",
                 "tick",
                 "port",
+                "host_key",
+                "invite",
+                "reach",
+                "relayed",
+                "new_secret",
                 "host",
                 "join",
                 "send",
@@ -370,6 +464,9 @@ impl UserData for NetRef {
                 "bandwidth",
                 "relevance",
                 "interpolation",
+                "view_tick",
+                "max_rewind",
+                "rewind",
                 "prediction",
                 "replicate",
                 "replicated",
@@ -380,6 +477,69 @@ impl UserData for NetRef {
             Err(rt(format!("net has no member '{k}'{}", hint(&k, &known))))
         });
     }
+}
+
+/// `net.rewind(peer, fn, { tick = })`: runs `fn` while every replicated object stands where `peer` saw it when it sent
+/// the message that is being handled. Returns what `fn` returned.
+fn rewind(lua: &Lua, (peer, f, opts): (f64, Function, Option<Table>)) -> LuaResult<mlua::MultiValue> {
+    let peer = whole(peer, 1, u32::MAX, "net.rewind: peer")?;
+    let mut tick = None;
+    if let Some(t) = &opts {
+        check_keys(t, "net.rewind", &["tick"])?;
+        tick = t.get::<Option<f64>>("tick")?.filter(|t| t.is_finite());
+    }
+    let places = {
+        let s = state(lua)?;
+        let s = s.borrow();
+        let net = s.net.as_ref().filter(|n| n.is_host() && !n.is_closed()).ok_or_else(|| rt("net.rewind: only the host rewinds"))?;
+        if peer == spark_net::HOST || net.is_gone(peer) {
+            // The host sees the present. For someone who left with this message it will do too.
+            Vec::new()
+        } else {
+            let link = net.stats(peer).ok_or_else(|| rt(format!("net.rewind: no player {peer} (players: {:?})", net.peers())))?;
+            let (now, rate) = (net.tick(), net.tick_rate());
+            // Half a round trip for the message, and the client shows others `interpolation` seconds late.
+            let guess = now - (link.rtt.as_secs_f64() * 0.5 + s.rep.interpolation) * rate;
+            // A client may say what it saw, but not reach further back than the game allows.
+            let at = tick.unwrap_or(guess).clamp(now - s.rep.max_rewind * rate, now);
+            crate::replicate::past_places(lua, &s.rep, peer, at)?
+        }
+    };
+    let past = with(lua, |w| spark_core::rewind::rewind(w, &places).map_err(|e| rt(format!("net.rewind: {e}"))))?;
+    let result = f.call(());
+    with(lua, |w| {
+        spark_core::rewind::restore(w, past);
+        Ok(())
+    })?;
+    result
+}
+
+/// What a handler of the game made of a message. On a host, data of one player must not stop the match for everyone, so a
+/// failure is reported and the game goes on. A test still fails, and so does a client: there it is the host's data.
+fn from_player(lua: &Lua, from: u32, name: &str, result: LuaResult<()>) -> LuaResult<()> {
+    let Err(e) = result else { return Ok(()) };
+    let e = e.context(format!("in net.on(\"{name}\")"));
+    {
+        let s = state(lua)?;
+        let s = s.borrow();
+        if !s.net.as_ref().is_some_and(Net::is_host) || s.lab.is_some() {
+            return Err(e);
+        }
+    }
+    complain(lua, from, &e.to_string())
+}
+
+/// Reports what is wrong with the messages of a player.
+fn complain(lua: &Lua, from: u32, why: &str) -> LuaResult<()> {
+    let s = state(lua)?;
+    let mut s = crate::convert::try_mut(&s, "net")?;
+    let count = s.failures.entry(from).or_insert(0);
+    *count += 1;
+    // A player that sends nonsense every frame must not fill the log either.
+    if count.is_power_of_two() {
+        log::error!("net: a message of player {from} failed ({count} so far), the game goes on: {why}");
+    }
+    Ok(())
 }
 
 /// Names that start with `spark:` belong to the engine (replication).
@@ -428,12 +588,6 @@ pub(crate) fn configure(lua: &Lua, on: bool, lab: Option<spark_net::NetLab>) {
     }
 }
 
-#[cfg(target_arch = "wasm32")]
-fn check_allowed(_lua: &Lua, what: &str) -> LuaResult<()> {
-    Err(rt(format!("{what}: networking is not available in the browser build (experimental web target)")))
-}
-
-#[cfg(not(target_arch = "wasm32"))]
 fn check_allowed(lua: &Lua, what: &str) -> LuaResult<()> {
     if state(lua)?.borrow().allowed {
         Ok(())
@@ -461,7 +615,8 @@ pub(crate) fn install(lua: &Lua, g: &Table) -> LuaResult<()> {
 pub(crate) fn dispatch(lua: &Lua) -> LuaResult<()> {
     let Some(s) = lua.app_data_ref::<RefCell<State>>() else { return Ok(()) };
     if s.borrow().net.is_none() {
-        return Ok(());
+        // Hearing oneself needs no session.
+        return crate::voice::frame(lua);
     }
     // The host's tick is its count of fixed steps (game time / fixed_dt).
     let (tick, rate) = with(lua, |w| {
@@ -490,7 +645,14 @@ pub(crate) fn dispatch(lua: &Lua) -> LuaResult<()> {
                 let (mut rep, epoch) = take_rep(&s);
                 drop(s);
                 let r = if name == crate::replicate::RPC {
-                    crate::replicate::run_rpc(lua, &rep, from, &data)
+                    match crate::replicate::run_rpc(lua, &rep, from, &data) {
+                        Ok(Some(why)) => {
+                            restore_rep(lua, rep, epoch)?;
+                            complain(lua, from, &why)?;
+                            continue;
+                        }
+                        r => r.map(|_| ()),
+                    }
                 } else if !is_host && from == spark_net::HOST {
                     crate::replicate::client_message(lua, &mut rep, &name, &data, me)
                 } else {
@@ -499,27 +661,13 @@ pub(crate) fn dispatch(lua: &Lua) -> LuaResult<()> {
                 restore_rep(lua, rep, epoch)?;
                 r?;
             }
+            Event::Raw { from, bytes, .. } if bytes.first() == Some(&spark_net::voice::TAG) => crate::voice::received(lua, from, bytes)?,
             Event::Raw { from, bytes, .. } => {
                 let s = state(lua)?;
                 let is_host = s.borrow().net.as_ref().is_some_and(Net::is_host);
                 if is_host {
-                    // The moves of an owner; validate runs game code, so the state is not borrowed meanwhile.
-                    let (mut rep, epoch) = take_rep(&s);
-                    let mut net = crate::convert::try_mut(&s, "net")?.net.take();
                     drop(s);
-                    let r = match net.as_mut() {
-                        Some(n) => crate::replicate::host_owned(lua, &mut rep, n, from, &bytes),
-                        None => Ok(()),
-                    };
-                    {
-                        let s = state(lua)?;
-                        let mut st = crate::convert::try_mut(&s, "net")?;
-                        if st.session_epoch == epoch {
-                            st.net = net;
-                        }
-                    }
-                    restore_rep(lua, rep, epoch)?;
-                    r?;
+                    owner_moves(lua, from, &bytes, epoch)?;
                     continue;
                 }
                 if from != spark_net::HOST {
@@ -533,7 +681,27 @@ pub(crate) fn dispatch(lua: &Lua) -> LuaResult<()> {
             }
             Event::Join(peer) => {
                 if let Some(f) = handlers.raw_get::<Option<Function>>("join")? {
-                    f.call::<()>(peer).map_err(|e| e.context("in net.on(\"join\")"))?;
+                    crate::debugger::call::<()>(lua, &f, peer).map_err(|e| e.context("in net.on(\"join\")"))?;
+                }
+            }
+            Event::Migrate(player) => {
+                let s = state(lua)?;
+                let (is_host, rate) = s.borrow().net.as_ref().map_or((false, 60.0), |n| (n.is_host(), n.tick_rate()));
+                let (mut rep, epoch) = take_rep(&s);
+                drop(s);
+                let r = if is_host {
+                    crate::replicate::take_over(lua, &mut rep, player, rate)
+                } else {
+                    crate::replicate::expect_host(&mut rep);
+                    Ok(())
+                };
+                restore_rep(lua, rep, epoch)?;
+                r?;
+                crate::convert::try_mut(&*state(lua)?, "net")?.failures.clear();
+                crate::voice::gone(lua, player)?;
+                crate::voice::gone(lua, spark_net::HOST)?;
+                if let Some(f) = handlers.raw_get::<Option<Function>>("migrate")? {
+                    crate::debugger::call::<()>(lua, &f, player).map_err(|e| e.context("in net.on(\"migrate\")"))?;
                 }
             }
             Event::Leave(peer, reason) => {
@@ -551,14 +719,16 @@ pub(crate) fn dispatch(lua: &Lua) -> LuaResult<()> {
                 if let Some(rep) = previous {
                     rep.clear_received(lua)?;
                 }
+                crate::convert::try_mut(&*state(lua)?, "net")?.failures.remove(&peer);
+                crate::voice::gone(lua, peer)?;
                 if let Some(f) = handlers.raw_get::<Option<Function>>("leave")? {
-                    f.call::<()>((peer, reason)).map_err(|e| e.context("in net.on(\"leave\")"))?;
+                    crate::debugger::call::<()>(lua, &f, (peer, reason)).map_err(|e| e.context("in net.on(\"leave\")"))?;
                 }
             }
             Event::Message { from, name, data, .. } => match handlers.raw_get::<Option<Function>>(name.as_str())? {
                 Some(f) => {
-                    let value = crate::save::json_to_lua(lua, &data)?;
-                    f.call::<()>((from, value)).map_err(|e| e.context(format!("in net.on(\"{name}\")")))?;
+                    let result = crate::save::json_to_lua(lua, &data).and_then(|value| crate::debugger::call::<()>(lua, &f, (from, value)));
+                    from_player(lua, from, &name, result)?;
                 }
                 None => {
                     let s = state(lua)?;
@@ -570,8 +740,61 @@ pub(crate) fn dispatch(lua: &Lua) -> LuaResult<()> {
             },
         }
     }
+    crate::voice::frame(lua)?;
     replication_frame(lua)?;
     overlay(lua)
+}
+
+/// Whether this is the host, and the players a voice can go to. `None`: no session.
+pub(crate) fn voices(lua: &Lua) -> LuaResult<Option<(bool, Vec<u32>)>> {
+    let s = state(lua)?;
+    let s = s.borrow();
+    Ok(s.net.as_ref().filter(|n| !n.is_closed() && !n.is_joining()).map(|n| (n.is_host(), n.peers())))
+}
+
+pub(crate) fn send_voice(lua: &Lua, to: u32, packet: &[u8]) -> LuaResult<()> {
+    let s = state(lua)?;
+    let mut s = crate::convert::try_mut(&s, "net")?;
+    if let Some(net) = &mut s.net {
+        // Not said is better than an error in the middle of a sentence.
+        let _ = net.send_raw(to, packet, Channel::Unreliable);
+    }
+    Ok(())
+}
+
+/// Host: the moves an owner sent. `validate` is game code and may use `net`, so nothing is borrowed while it runs.
+fn owner_moves(lua: &Lua, from: u32, bytes: &[u8], epoch: u64) -> LuaResult<()> {
+    let moves = crate::replicate::prepare_owned(lua, &mut crate::convert::try_mut(&*state(lua)?, "net")?.rep, from, bytes)?;
+    for m in moves {
+        let ok = match &m.validate {
+            // A broken validate refuses (and is reported), it never lets a move through.
+            // Like obj.rotation: Euler angles in radians.
+            Some(f) => match crate::debugger::call::<Value>(lua, f, (from, vv(m.pos), vv(euler(m.rot)))) {
+                Ok(v) => !matches!(v, Value::Boolean(false) | Value::Nil),
+                Err(e) => {
+                    log::error!("net.replicate validate: {e}");
+                    false
+                }
+            },
+            None => true,
+        };
+        if session_epoch(lua)? != epoch {
+            return Ok(());
+        }
+        let s = state(lua)?;
+        let mut st = crate::convert::try_mut(&s, "net")?;
+        let State { net, rep, .. } = &mut *st;
+        // `validate` may have destroyed the object or taken it away from the player.
+        if crate::replicate::owner(rep, m.oid) != Some(from) {
+            continue;
+        }
+        if ok {
+            crate::replicate::take_move(lua, &m)?;
+        } else if let Some(net) = net.as_mut() {
+            crate::replicate::correct(lua, rep, net, m.oid)?;
+        }
+    }
+    Ok(())
 }
 
 /// Takes the replication state out (game code is about to run), leaving a placeholder with the same settings.

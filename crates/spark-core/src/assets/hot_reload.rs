@@ -33,6 +33,11 @@ impl Assets {
                 paths.insert(path.clone());
             }
         }
+        for (path, &id) in &self.shader_paths {
+            if self.shader(id).is_some_and(|s| s.includes.iter().any(|file| changes.contains(file))) {
+                paths.insert(path.clone());
+            }
+        }
         let mut meshes = HashSet::new();
         let mut errors = Vec::new();
         for path in paths {
@@ -44,14 +49,40 @@ impl Assets {
         (meshes, errors)
     }
 
+    /// Reads pictures (textures and cubemaps) again whose files changed while a game runs; their handles stay. Looks at
+    /// `most` files per call and goes on from there with the next one, so a game with thousands of them does not stall.
+    /// Returns the files read, and those that could not be (the previous picture stays).
+    pub fn refresh_pictures(&mut self, from: &mut usize, most: usize) -> Vec<(PathBuf, Result<(), String>)> {
+        let count = self.texture_paths.len() + self.cubemap_paths.len();
+        if count == 0 {
+            return Vec::new();
+        }
+        let start = *from % count;
+        *from = start + most.min(count);
+        let part = self.texture_paths.keys().chain(self.cubemap_paths.keys()).cycle().skip(start).take(most.min(count));
+        // A file that is gone, or being replaced, keeps its picture.
+        let changed: BTreeSet<PathBuf> =
+            part.filter(|path| crate::vfs::modified(path).is_some() && !self.unchanged(path)).cloned().collect();
+        changed
+            .into_iter()
+            .map(|path| {
+                let result = self.refresh_document_file(&path).map(drop);
+                if result.is_err() {
+                    // Tried again when it is saved again.
+                    self.stamp(&path);
+                }
+                (path, result)
+            })
+            .collect()
+    }
+
     fn refresh_document_file(&mut self, path: &Path) -> Result<Vec<MeshId>, String> {
         let relative = self.relative(path);
         let mut fresh = Self { root: self.root.clone(), confine: self.confine, asset_memory_limit: self.asset_memory_limit, ..Self::new() };
         let texture = self.texture_paths.get(path).copied().map(|id| fresh.load_texture(&relative).map(|_| id)).transpose()?;
         let cube = self.cubemap_paths.get(path).copied().map(|id| fresh.load_cubemap(&relative).map(|_| id)).transpose()?;
         if let Some(&id) = self.shader_paths.get(path) {
-            let code = crate::vfs::read_string(&self.resolve(&relative)?)?;
-            self.shaders[id.0 as usize].recompile(&code)?;
+            self.reload_shader(id, &self.resolve(&relative)?)?;
         }
         // Models are a different file type. Decode in their own asset arrays before remapping any handles.
         let meshes =
@@ -128,9 +159,8 @@ impl Assets {
                 }
                 self.meshes[first.0 as usize] = mesh;
                 for &slot in &slots {
-                    self.mesh_versions[slot.0 as usize] += 1;
+                    self.renew_mesh(slot.0 as usize);
                 }
-                self.mesh_edits += 1;
                 updated.extend(slots);
                 mesh_ids.push(first);
             } else {

@@ -254,6 +254,17 @@ impl CameraRig {
         }
     }
 
+    fn shift(&mut self, by: Vec3) {
+        self.smoothed_position += by;
+        self.smoothed_look += by;
+        if let Some(target) = &mut self.last_target {
+            *target += by;
+        }
+        if let Some(transition) = &mut self.transition {
+            transition.from.position += by;
+        }
+    }
+
     /// A follow rig with explicit damping (`0` = instant).
     pub fn follow(target: ObjectId, offset: Vec3, position_damping: f32, look_damping: f32, look_ahead: f32) -> Self {
         Self::new(CameraRigMode::Follow { target, offset, position_damping, look_damping, look_ahead })
@@ -401,6 +412,12 @@ pub struct CameraRigs {
 }
 
 impl CameraRigs {
+    pub(crate) fn shift(&mut self, by: Vec3) {
+        if let Some((_, rig)) = &mut self.active {
+            rig.shift(by);
+        }
+    }
+
     /// Makes `rig` the active rig and returns the handle id.
     pub fn create(&mut self, rig: CameraRig) -> u64 {
         self.next_id += 1;

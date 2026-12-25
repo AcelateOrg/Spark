@@ -13,7 +13,7 @@ use std::collections::HashMap;
 use std::fs::File;
 use std::io::{Read, Seek, SeekFrom};
 use std::path::{Component, Path, PathBuf};
-use std::sync::{Mutex, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError, RwLock};
 
 use crate::clock::SystemTime;
 
@@ -62,31 +62,148 @@ pub fn web_file_count() -> usize {
 }
 
 fn from_web(path: &Path) -> Option<Vec<u8>> {
+    if let Some(written) = crate::web_disk::read(path) {
+        return Some(written);
+    }
     let files = WEB_FILES.lock().unwrap_or_else(|p| p.into_inner());
     files.as_ref().and_then(|f| f.get(&key_of(path)).cloned())
 }
 
 fn web_contains(path: &Path) -> bool {
+    if crate::web_disk::size(path).is_some() {
+        return true;
+    }
     let files = WEB_FILES.lock().unwrap_or_else(|p| p.into_inner());
     files.as_ref().is_some_and(|f| f.contains_key(&key_of(path)))
 }
 
+/// Whether the page fetched a file below this folder.
+pub fn web_has_dir(path: &Path) -> bool {
+    let prefix = format!("{}/", key_of(path).trim_end_matches('/'));
+    let files = WEB_FILES.lock().unwrap_or_else(|p| p.into_inner());
+    files.as_ref().is_some_and(|f| f.keys().any(|key| key.starts_with(&prefix)))
+}
+
+/// The files of a mod: a folder on disk or one packed file.
+pub enum ModFiles {
+    Pack(Pack),
+    /// Lower-case name ('/' separated) and where the file is.
+    Folder(HashMap<String, PathBuf>),
+}
+
+impl ModFiles {
+    /// The files under `dir` as they are now; links are not followed.
+    pub fn folder(dir: &Path) -> Self {
+        fn walk(dir: &Path, prefix: &str, out: &mut HashMap<String, PathBuf>) {
+            for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+                let Ok(kind) = entry.file_type() else { continue };
+                let name = format!("{prefix}{}", entry.file_name().to_string_lossy().to_lowercase());
+                if kind.is_dir() {
+                    walk(&entry.path(), &format!("{name}/"), out);
+                } else if kind.is_file() {
+                    out.insert(name, entry.path());
+                }
+            }
+        }
+        let mut files = HashMap::new();
+        walk(dir, "", &mut files);
+        Self::Folder(files)
+    }
+
+    pub fn contains(&self, name: &str) -> bool {
+        match self {
+            Self::Pack(p) => p.contains(name),
+            Self::Folder(f) => f.contains_key(name),
+        }
+    }
+
+    pub fn read(&self, name: &str) -> Option<Result<Vec<u8>, String>> {
+        match self {
+            Self::Pack(p) => p.read(name),
+            Self::Folder(f) => f.get(name).map(|path| read_disk(path)),
+        }
+    }
+
+    fn any_under(&self, prefix: &str) -> bool {
+        match self {
+            Self::Pack(p) => p.entries.keys().any(|k| k.starts_with(prefix)),
+            Self::Folder(f) => f.keys().any(|k| k.starts_with(prefix)),
+        }
+    }
+}
+
+struct Addon {
+    root_key: String,
+    /// `mods/<id>/`: where its files are seen.
+    prefix: String,
+    files: ModFiles,
+}
+
+/// Mods in the order they were mounted: a later one wins.
+static MODS: RwLock<Vec<Arc<Addon>>> = RwLock::new(Vec::new());
+
+/// Files of a mod under this folder stand in for the game's own.
+const REPLACE: &str = "replace/";
+/// The game keeps these whatever a mod brings: they say what the game may do.
+const KEPT: &[&str] = &["game.toml"];
+
+/// Makes the files of a mod part of the game at `root`: as `mods/<id>/...`, and those under `replace/` in place of the
+/// game's. `id` is a plain folder name in small letters.
+pub fn mount_mod(root: &Path, id: &str, files: ModFiles) {
+    let addon = Addon { root_key: key_of(root), prefix: format!("mods/{id}/"), files };
+    MODS.write().unwrap_or_else(PoisonError::into_inner).push(Arc::new(addon));
+}
+
+/// The mod that serves `path`, its number and the name of the file in it.
+fn from_mod(path: &Path) -> Option<(usize, Arc<Addon>, String)> {
+    let mods = MODS.read().unwrap_or_else(PoisonError::into_inner);
+    let root = &mods.first()?.root_key;
+    let key = key_of(path);
+    let name = if path.is_relative() { key.as_str() } else { key.strip_prefix(root.as_str())?.strip_prefix('/')? };
+    mods.iter().enumerate().rev().find_map(|(i, m)| {
+        let inside = match name.strip_prefix(&m.prefix) {
+            Some(own) => own.to_string(),
+            None if KEPT.contains(&name) => return None,
+            None => format!("{REPLACE}{name}"),
+        };
+        m.files.contains(&inside).then(|| (i, m.clone(), inside))
+    })
+}
+
+/// True when a mod serves the file at `path`.
+pub fn in_mod(path: &Path) -> bool {
+    from_mod(path).is_some()
+}
+
+/// True when a mod has files in the folder `name` (relative to the game).
+pub fn mod_has_dir(name: &str) -> bool {
+    let name = format!("{}/", name.trim_end_matches('/').to_lowercase());
+    MODS.read().unwrap_or_else(PoisonError::into_inner).iter().any(|m| match name.strip_prefix(&m.prefix) {
+        Some(own) => m.files.any_under(own),
+        None => m.files.any_under(&format!("{REPLACE}{name}")),
+    })
+}
+
 impl Pack {
-    /// The pack embedded in the running executable, if any.
+    /// The pack embedded in the running executable, if any. In a macOS bundle it is a file of its own ([`BUNDLED`]).
     pub fn embedded() -> Option<Pack> {
-        Self::open(&std::env::current_exe().ok()?).ok().flatten()
+        let exe = std::env::current_exe().ok()?;
+        let own = Self::open(&exe).ok().flatten();
+        #[cfg(target_os = "macos")]
+        let own = own.or_else(|| Self::open(&exe.parent()?.parent()?.join(BUNDLED)).ok().flatten());
+        own
     }
 
     /// Reads the pack at the end of `path` (`Ok(None)` = the file has no pack).
     pub fn open(path: &Path) -> Result<Option<Pack>, String> {
-        let err = |e: std::io::Error| format!("cannot read pack '{}': {e}", path.display());
+        let err = |e: std::io::Error| format!("cannot read pack '{}': {e}", shown(path));
         let mut f = File::open(path).map_err(err)?;
         let Some((start, index)) = footer(&mut f).map_err(err)? else { return Ok(None) };
+        let len = pack_end(&mut f).map_err(err)?;
         f.seek(SeekFrom::Start(index)).map_err(err)?;
-        let len = f.metadata().map_err(err)?.len();
         let mut buf = Vec::new();
         (&mut f).take(len - FOOTER - index).read_to_end(&mut buf).map_err(err)?;
-        let bad = || format!("'{}': damaged game pack (rebuild with spark build)", path.display());
+        let bad = || format!("'{}': damaged game pack (rebuild with spark build)", shown(path));
         let mut r = Reader(&buf);
         let count = r.u32().ok_or_else(bad)?;
         let mut entries = HashMap::new();
@@ -127,6 +244,26 @@ impl Pack {
         self.read_bounded(name, MAX_FILE_BYTES)
     }
 
+    /// A piece of one packed file. Compressed entries have to be unpacked whole first.
+    fn read_range(&self, name: &str, offset: u64, len: usize) -> Option<Result<Vec<u8>, String>> {
+        let e = self.entries.get(&name.to_lowercase())?;
+        let damaged = || format!("'{name}' is damaged in the game pack (rebuild with spark build)");
+        let inside = offset.checked_add(len as u64).is_some_and(|end| end <= e.size)
+            && self.start.checked_add(e.offset).and_then(|o| o.checked_add(e.stored)).is_some_and(|end| end <= self.index_start);
+        if !inside {
+            return Some(Err(damaged()));
+        }
+        if e.deflate {
+            return self
+                .read(name)
+                .map(|r| r.and_then(|b| b.get(offset as usize..offset as usize + len).map(<[u8]>::to_vec).ok_or_else(damaged)));
+        }
+        let mut data = vec![0u8; len];
+        let mut f = self.file.lock().unwrap_or_else(|p| p.into_inner());
+        let read = f.seek(SeekFrom::Start(self.start + e.offset + offset)).and_then(|_| f.read_exact(&mut data));
+        Some(read.map(|_| data).map_err(|e| format!("cannot read '{name}' from the game pack: {e}")))
+    }
+
     /// Reject a large on-disk entry or inflated size before allocating either buffer.
     fn read_bounded(&self, name: &str, limit: u64) -> Option<Result<Vec<u8>, String>> {
         let e = self.entries.get(&name.to_lowercase())?;
@@ -156,9 +293,58 @@ impl Pack {
     }
 }
 
+/// Where the pack lies in `<Name>.app/Contents`: macOS signs a program only when nothing hangs on its end.
+pub const BUNDLED: &str = "Resources/game.pack";
+
+/// Where the pack of a file ends. A signature of Windows is added behind it and noted in the head of the program.
+fn pack_end(f: &mut File) -> std::io::Result<u64> {
+    let len = f.metadata()?.len();
+    let mut head = [0u8; 4096];
+    f.seek(SeekFrom::Start(0))?;
+    let mut have = 0;
+    while have < head.len() {
+        match f.read(&mut head[have..])? {
+            0 => break,
+            n => have += n,
+        }
+    }
+    let Some(at) = signature(&head[..have], len) else { return Ok(len) };
+    // The signature starts at a multiple of eight; zeros fill the gap.
+    let mut tail = [0u8; 16];
+    let from = at.saturating_sub(16);
+    f.seek(SeekFrom::Start(from))?;
+    f.read_exact(&mut tail[..(at - from) as usize])?;
+    let gap = (0..8).find(|gap| tail[..16 - gap].ends_with(MAGIC)).unwrap_or(0);
+    Ok(at - gap as u64)
+}
+
+/// Where the signature of a Windows program of `len` bytes begins, from its first bytes.
+fn signature(head: &[u8], len: u64) -> Option<u64> {
+    let number = |at: usize| Some(u32::from_le_bytes(head.get(at..at + 4)?.try_into().ok()?));
+    let entry = signature_entry(head)?;
+    let (at, size) = (u64::from(number(entry)?), u64::from(number(entry + 4)?));
+    (at >= FOOTER && size > 0 && at + size <= len).then_some(at)
+}
+
+/// The place in the head of a 64-bit Windows program that says where its signature is.
+fn signature_entry(head: &[u8]) -> Option<usize> {
+    let pe = u32::from_le_bytes(head.get(0x3c..0x40)?.try_into().ok()?) as usize;
+    let known = head.starts_with(b"MZ") && head.get(pe..pe + 4)? == b"PE\0\0" && head.get(pe + 24..pe + 26)? == [0x0b, 0x02];
+    known.then_some(pe + 24 + 112 + 4 * 8)
+}
+
+/// Takes the signature off a Windows program: it does not fit a changed one, and a pack goes to the end.
+pub fn strip_signature(exe: &mut Vec<u8>) {
+    let head = &exe[..exe.len().min(4096)];
+    if let (Some(at), Some(entry)) = (signature(head, exe.len() as u64), signature_entry(head)) {
+        exe.truncate(at as usize);
+        exe[entry..entry + 8].fill(0);
+    }
+}
+
 /// `(pack_start, index_start)` from the footer, if the file ends with one.
 fn footer(f: &mut File) -> std::io::Result<Option<(u64, u64)>> {
-    let len = f.metadata()?.len();
+    let len = pack_end(f)?;
     if len < FOOTER {
         return Ok(None);
     }
@@ -184,6 +370,20 @@ pub fn strip_pack(exe: &[u8]) -> &[u8] {
     }
     let start = u64::from_le_bytes(exe[n - 24..n - 16].try_into().unwrap()) as usize;
     if start <= n { &exe[..start] } else { exe }
+}
+
+/// The pack at the end of `exe` as a file of its own.
+pub fn detach_pack(exe: &[u8]) -> Vec<u8> {
+    let start = strip_pack(exe).len();
+    let mut pack = exe[start..].to_vec();
+    if let Some(at) = pack.len().checked_sub(FOOTER as usize) {
+        // The places in the footer count from the beginning of the file.
+        for at in [at, at + 8] {
+            let place = u64::from_le_bytes(pack[at..at + 8].try_into().unwrap()).saturating_sub(start as u64);
+            pack[at..at + 8].copy_from_slice(&place.to_le_bytes());
+        }
+    }
+    pack
 }
 
 struct Reader<'a>(&'a [u8]);
@@ -228,8 +428,44 @@ pub mod module;
 /// Extensions (lower case) of the files a game reads: code, settings, levels, prefabs, images, models, sounds,
 /// shaders, fonts, texts. A tool that shows the game (the editor's preview) rebuilds it when one of these changes.
 pub const GAME_FILE_EXTENSIONS: &[&str] = &[
-    "luau", "lua", "toml", "json", "csv", "scene", "prefab", "png", "jpg", "jpeg", "webp", "bmp", "ktx2", "hdr", "glb", "gltf", "fbx",
-    "obj", "wav", "ogg", "mp3", "flac", "wgsl", "ttf", "otf", "bin", "spmdl", "sptex", "tmj", "tsj", "spv", "sparkgi",
+    "luau",
+    "lua",
+    "toml",
+    "json",
+    "csv",
+    "scene",
+    "prefab",
+    "png",
+    "jpg",
+    "jpeg",
+    "webp",
+    "bmp",
+    "ktx2",
+    "ies",
+    "cube",
+    "hdr",
+    "exr",
+    "glb",
+    "gltf",
+    "fbx",
+    "blend",
+    "obj",
+    "wav",
+    "ogg",
+    "mp3",
+    "flac",
+    "wgsl",
+    "ttf",
+    "otf",
+    "bin",
+    "spmdl",
+    "sptex",
+    "spvgm",
+    "tmj",
+    "tsj",
+    "spv",
+    "sparkgi",
+    "sparklight",
 ];
 
 /// True when `path` is a file a game reads (see [`GAME_FILE_EXTENSIONS`]).
@@ -238,7 +474,7 @@ pub fn is_game_file(path: &Path) -> bool {
 }
 
 /// Already compressed formats: deflate would only cost time.
-const STORED_EXT: &[&str] = &["png", "jpg", "jpeg", "ogg", "mp3", "flac", "webp", "zip", "gz", "ktx2", "basis", "spmdl", "sptex"];
+const STORED_EXT: &[&str] = &["png", "jpg", "jpeg", "ogg", "mp3", "flac", "webp", "zip", "gz", "ktx2", "basis", "spmdl", "sptex", "spvgm"];
 
 impl PackWriter {
     pub fn new() -> Self {
@@ -321,8 +557,17 @@ pub fn mounted_pack(root: &Path) -> Option<&'static Pack> {
     (root.is_absolute() == m.root.is_absolute() && key_of(root) == m.root_key).then_some(&m.pack)
 }
 
+/// A path as people read it: without the `\\?\` that Windows puts before a resolved one.
+pub fn shown(path: &Path) -> String {
+    let s = path.display().to_string();
+    if let Some(share) = s.strip_prefix(r"\\?\UNC\") {
+        return format!(r"\\{share}");
+    }
+    s.strip_prefix(r"\\?\").map(str::to_string).unwrap_or(s)
+}
+
 /// Lowercase, '/' separated, `.` / `..` resolved.
-fn key_of(path: &Path) -> String {
+pub(crate) fn key_of(path: &Path) -> String {
     let mut parts: Vec<String> = Vec::new();
     let mut prefix = String::new();
     for c in path.components() {
@@ -428,6 +673,12 @@ pub fn jail(root: &Path, path: &str) -> Result<PathBuf, String> {
 pub fn read_cache(root: &Path, relative: &str, limit: u64) -> Result<Option<Vec<u8>>, String> {
     let name = game_relative(relative)?;
     let limit = limit.min(MAX_FILE_BYTES);
+    if let Some((_, m, name)) = from_mod(&root.join(&name)) {
+        return match m.files.read(&name) {
+            Some(Ok(bytes)) if bytes.len() as u64 > limit => Err(format!("'{name}' exceeds the {limit}-byte asset limit")),
+            other => other.transpose(),
+        };
+    }
     if let Some(pack) = mounted_pack(root) {
         return pack.read_bounded(&name, limit).transpose();
     }
@@ -482,21 +733,86 @@ pub fn read(path: &Path) -> Result<Vec<u8>, String> {
     if let Some(bytes) = from_web(path) {
         return Ok(bytes);
     }
+    if let Some((_, m, name)) = from_mod(path)
+        && let Some(r) = m.files.read(&name)
+    {
+        return r;
+    }
     if let Some(r) = from_pack(path) {
         return r;
     }
-    let err = |e: std::io::Error| format!("cannot read '{}': {e}", path.display());
+    read_disk(path)
+}
+
+fn read_disk(path: &Path) -> Result<Vec<u8>, String> {
+    let err = |e: std::io::Error| format!("cannot read '{}': {e}", shown(path));
     let len = std::fs::metadata(path).map_err(err)?.len();
     if len > MAX_FILE_BYTES {
-        return Err(format!("'{}' is {} MiB; the limit is {} MiB per file", path.display(), len >> 20, MAX_FILE_BYTES >> 20));
+        return Err(format!("'{}' is {} MiB; the limit is {} MiB per file", shown(path), len >> 20, MAX_FILE_BYTES >> 20));
     }
     std::fs::read(path).map_err(err)
+}
+
+/// `len` bytes of a game file from `offset` on, from the same place as [`read`]. Large files that are read piece by piece
+/// (cluster pages) never enter memory whole: a pack keeps their extension uncompressed.
+pub fn read_range(path: &Path, offset: u64, len: usize) -> Result<Vec<u8>, String> {
+    let end = offset.checked_add(len as u64).filter(|_| len as u64 <= MAX_FILE_BYTES);
+    let part = |bytes: Vec<u8>| {
+        let range = offset as usize..end.unwrap_or(u64::MAX) as usize;
+        bytes.get(range).map(<[u8]>::to_vec).ok_or_else(|| format!("'{}' is shorter than expected", shown(path)))
+    };
+    if web_contains(path) {
+        let written = crate::web_disk::read(path);
+        let files = WEB_FILES.lock().unwrap_or_else(|p| p.into_inner());
+        return match (written, files.as_ref().and_then(|f| f.get(&key_of(path)))) {
+            (Some(bytes), _) => part(bytes),
+            (None, Some(bytes)) => bytes
+                .get(offset as usize..end.unwrap_or(u64::MAX) as usize)
+                .map(<[u8]>::to_vec)
+                .ok_or_else(|| format!("'{}' is shorter than expected", shown(path))),
+            (None, None) => Err(format!("cannot read '{}'", shown(path))),
+        };
+    }
+    if let Some((_, m, name)) = from_mod(path) {
+        match &m.files {
+            ModFiles::Pack(p) => {
+                if let Some(r) = p.read_range(&name, offset, len) {
+                    return r;
+                }
+            }
+            ModFiles::Folder(f) => {
+                if let Some(real) = f.get(&name) {
+                    return read_disk_range(real, offset, len);
+                }
+            }
+        }
+    }
+    if let Some(m) = MOUNTED.get()
+        && let Some(name) = pack_name(m, path)
+        && let Some(r) = m.pack.read_range(&name, offset, len)
+    {
+        return r;
+    }
+    read_disk_range(path, offset, len)
+}
+
+fn read_disk_range(path: &Path, offset: u64, len: usize) -> Result<Vec<u8>, String> {
+    let err = |e: std::io::Error| format!("cannot read '{}': {e}", shown(path));
+    let mut file = File::open(path).map_err(err)?;
+    // The length of the file bounds the allocation, whatever a damaged table asks for.
+    if offset.checked_add(len as u64).is_none_or(|end| file.metadata().is_ok_and(|m| end > m.len())) {
+        return Err(format!("'{}' is shorter than expected", shown(path)));
+    }
+    file.seek(SeekFrom::Start(offset)).map_err(err)?;
+    let mut bytes = vec![0u8; len];
+    file.read_exact(&mut bytes).map_err(err)?;
+    Ok(bytes)
 }
 
 /// A text file, without a UTF-8 BOM (Windows editors like to add one; Luau and TOML reject it).
 pub fn read_string(path: &Path) -> Result<String, String> {
     let bytes = read(path)?;
-    let s = String::from_utf8(bytes).map_err(|_| format!("'{}' is not UTF-8 text", path.display()))?;
+    let s = String::from_utf8(bytes).map_err(|_| format!("'{}' is not UTF-8 text", shown(path)))?;
     Ok(match s.strip_prefix('\u{feff}') {
         Some(t) => t.to_string(),
         None => s,
@@ -506,6 +822,7 @@ pub fn read_string(path: &Path) -> Result<String, String> {
 #[derive(PartialEq, Eq)]
 enum Layer {
     Web,
+    Mod(usize),
     Pack,
     Disk,
 }
@@ -514,6 +831,9 @@ enum Layer {
 fn layer(path: &Path) -> Layer {
     if web_contains(path) {
         return Layer::Web;
+    }
+    if let Some((i, ..)) = from_mod(path) {
+        return Layer::Mod(i);
     }
     if let Some(m) = MOUNTED.get()
         && pack_name(m, path).is_some_and(|n| m.pack.contains(&n))
@@ -554,6 +874,12 @@ pub fn is_file(path: &Path) -> bool {
 
 /// Modification time on disk; `None` for packed and browser files (they never change, so no hot reload).
 pub fn modified(path: &Path) -> Option<SystemTime> {
+    #[cfg(not(target_arch = "wasm32"))]
+    if let Some((_, m, name)) = from_mod(path)
+        && let ModFiles::Folder(files) = &m.files
+    {
+        return files.get(&name).and_then(|p| std::fs::metadata(p).ok()).and_then(|m| m.modified().ok());
+    }
     if layer(path) != Layer::Disk {
         return None;
     }
@@ -571,11 +897,20 @@ pub fn modified(path: &Path) -> Option<SystemTime> {
 
 /// Size in bytes of a game file as stored (browser overlay, pack, then disk); `None` when there is no such file.
 pub fn size(path: &Path) -> Option<u64> {
+    if let Some(written) = crate::web_disk::size(path) {
+        return Some(written);
+    }
     {
         let files = WEB_FILES.lock().unwrap_or_else(|p| p.into_inner());
         if let Some(n) = files.as_ref().and_then(|f| f.get(&key_of(path))) {
             return Some(n.len() as u64);
         }
+    }
+    if let Some((_, m, name)) = from_mod(path) {
+        return match &m.files {
+            ModFiles::Pack(p) => p.entries.get(&name).map(|e| e.stored),
+            ModFiles::Folder(f) => f.get(&name).and_then(|p| std::fs::metadata(p).ok()).map(|m| m.len()),
+        };
     }
     if let Some(m) = MOUNTED.get()
         && let Some(n) = pack_name(m, path)

@@ -30,8 +30,11 @@ pub enum TestInput {
     Button(MouseButton, bool),
     PadButton(PadButton, bool),
     PadAxis(PadAxis, f32),
+    PadMotion(spark_core::pad_motion::Motion),
     Move(f32, f32),
     Text(String),
+    /// Something the player does to another window of the game.
+    Window(u64, crate::windows::WindowInput),
 }
 
 impl TestInput {
@@ -49,8 +52,13 @@ impl TestInput {
                 i.pad_connected(TEST_PAD, "Spark scenario gamepad");
                 i.pad_axis_event(TEST_PAD, *axis, *value);
             }
+            TestInput::PadMotion(motion) => {
+                i.pad_connected(TEST_PAD, "Spark scenario gamepad");
+                i.pad_motion_event(TEST_PAD, *motion);
+            }
             TestInput::Move(x, y) => i.mouse_moved(spark_core::Vec2::new(*x, *y)),
             TestInput::Text(t) => i.text_event(t),
+            TestInput::Window(id, input) => input.apply(world, *id),
         }
     }
 }
@@ -77,8 +85,13 @@ pub struct TestState {
 impl TestState {
     pub(crate) fn record_sounds(&mut self, world: &World) {
         self.played_sounds.clear();
-        for command in world.audio().pending() {
-            if let spark_core::audio::AudioCommand::Play { path, .. } = command {
+        use spark_core::audio::AudioCommand;
+        let all = world.audio().pending().iter().flat_map(|command| match command {
+            AudioCommand::Sync { commands, .. } => commands.as_slice(),
+            one => std::slice::from_ref(one),
+        });
+        for command in all {
+            if let AudioCommand::Play { path, .. } = command {
                 let relative = path.strip_prefix(&world.assets.root).unwrap_or(path);
                 if relative.is_relative() {
                     self.played_sounds.push(relative.to_string_lossy().replace('\\', "/"));
@@ -206,7 +219,7 @@ fn state(lua: &Lua) -> LuaResult<SharedTest> {
     Ok(lua.app_data_ref::<SharedTest>().ok_or_else(|| rt("test: not a test run"))?.clone())
 }
 
-fn push(lua: &Lua, i: TestInput) -> LuaResult<()> {
+pub(crate) fn push(lua: &Lua, i: TestInput) -> LuaResult<()> {
     crate::convert::try_mut(&*state(lua)?, "test harness")?.input.push(i);
     Ok(())
 }
@@ -215,6 +228,16 @@ fn push(lua: &Lua, i: TestInput) -> LuaResult<()> {
 pub(crate) fn install(lua: &Lua, shared: SharedTest) -> LuaResult<()> {
     lua.set_app_data(shared);
     let t = lua.create_table()?;
+    t.set(
+        "speak",
+        lua.create_function(|lua, data: Value| {
+            let said = crate::synth::samples(&data, "test.speak")?;
+            with(lua, |w| {
+                w.audio_mut().hearing.say(&said);
+                Ok(())
+            })
+        })?,
+    )?;
     t.set("press", lua.create_function(|lua, k: String| push(lua, TestInput::Key(key(&k, "test.press")?, true)))?)?;
     t.set("release", lua.create_function(|lua, k: String| push(lua, TestInput::Key(key(&k, "test.release")?, false)))?)?;
     t.set(
@@ -244,7 +267,17 @@ pub(crate) fn install(lua: &Lua, shared: SharedTest) -> LuaResult<()> {
             push(lua, TestInput::PadAxis(axis, value))
         })?,
     )?;
+    t.set(
+        "pad_motion",
+        lua.create_function(|lua, (gyro, acceleration): (mlua::Vector, Option<mlua::Vector>)| {
+            let v = |v: mlua::Vector| spark_core::Vec3::new(v.x(), v.y(), v.z());
+            let acceleration = acceleration.map_or(spark_core::Vec3::Y, v);
+            let down = -acceleration.try_normalize().unwrap_or(spark_core::Vec3::Y);
+            push(lua, TestInput::PadMotion(spark_core::pad_motion::Motion { gyro: v(gyro), acceleration, down }))
+        })?,
+    )?;
     t.set("text", lua.create_function(|lua, s: String| push(lua, TestInput::Text(s)))?)?;
+    crate::windows::add_test_functions(lua, &t)?;
     // The named widgets of the last frame: { id, kind, x, y, w, h, text }.
     t.set(
         "widgets",

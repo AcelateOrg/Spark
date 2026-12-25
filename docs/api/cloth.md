@@ -2,7 +2,7 @@
 
 > Deterministic Verlet flags, capes and curtains: pins, wind, gusts, sphere colliders and particle readback.
 
-Spark 1.0.1. Generated from `docs/api/_guide.md` and `docs/spark.d.luau`; do not edit this page. Change the
+Spark 1.0.2. Generated from `docs/api/_guide.md` and `docs/spark.d.luau`; do not edit this page. Change the
 source and run `SPARK_BLESS=1 cargo test -p spark-api`. Router: [SPARK_API.md](../SPARK_API.md); all names:
 [API_REFERENCE.md](../API_REFERENCE.md).
 
@@ -52,6 +52,35 @@ local cloth_handle = cloth.attach(flag, {
 - `cloth.attach` on an object that already has a cloth replaces it, and older handles of that object then point at the
   new cloth. `particles` is a copy: write positions with `pin` / `reset`, not by assigning into the list.
 - The engine reclaims replaced cloth meshes automatically. A detached object keeps displaying its last pose.
+
+## Clothes on a character
+
+`cloth.wear` gives weight to a part of a skinned model: a cape, a skirt, the tails of a coat, long hair made of a mesh.
+The mesh is the one from your 3D editor, skinned to the skeleton like the rest of the figure.
+
+```luau
+local hero = spawn("models/hero.glb", { position = vec3(0, 0, 0) })
+hero:play("walk")
+cloth.wear(hero:find("Skirt"), { loose = 0.4 })
+local cape = cloth.wear(hero:find("Cape"), { loose = 1, wind = vec3(0, 0, -5), gust = 2 })
+```
+
+- Every point follows the animation and may leave its animated place by `loose` metres (default 0.4) times how loose the
+  point is, 0..1. That comes from the red vertex colour if the part has painted colours, otherwise from the height: the
+  top tenth of the part is held, the lowest edge is completely loose. `mask = function(place, color) return 1 - place.y end`
+  decides it for each point: `place` is in the box of the part, 0..1 on each axis, y = 1 at the top. Points with 0 stay
+  exactly where the skeleton puts them, so clothes that share a mesh with the body need only a mask.
+- The cloth keeps out of the body: capsules are fitted to the bones from the model itself (`body = false` turns them off).
+  `thickness` is the distance to them (default 0.01 m), `colliders` adds spheres as in `cloth.attach`. `inward` limits how far
+  a point may sink against its normal; use a small number when a leg still shows through. Garments do not push each other:
+  give the outer one more `thickness`.
+- `stiffness` 0..1 (default 0.3) runs from silk to leather, `damping` is the share of speed lost per second (default 0.6),
+  `gravity_scale`, `wind` and `gust` work as in `cloth.attach`. `inertia` 0..1 (default 1) is how much of the character's own
+  way the cloth feels: lower it for a car driver or a very fast runner. A teleported character takes the cloth along.
+- The handle has `wind`, `gust`, `loose`, `stiffness`, `damping`, `inertia`, `gravity_scale` and `distance` to write, `points`
+  (world positions, a copy) and `awake` to read, `reset()` and `take_off()`.
+- Beyond `distance` (default 40 m) from the camera, or while hidden, the part is skinned as usual and costs nothing.
+- It is a picture: it runs once per drawn frame, moves nothing else, and is neither saved nor sent over the network.
   A saved `obj.mesh` handle, another object or an LOD keeps that geometry alive. Do not call `mesh:free()` on it.
 - A scene file authors a cloth as `[node.cloth]` (see SCENE_FORMAT.md): it gets its mesh on the first step and
   settles from its rest pose. `cloth.of(obj)` returns the handle of the cloth an object already has.
@@ -67,10 +96,12 @@ Deterministic Verlet cloth drawn as the object's mesh: flags, capes, curtains an
 
 ```luau
 cloth.attach(obj: Object, spec: ClothSpec) -> Cloth
+cloth.wear(part: Object, options: GarmentOptions?) -> Garment
 cloth.of(obj: Object) -> Cloth
 ```
 
 - `attach`: Replaces `obj`'s mesh with a simulated cloth and returns its handle. Unknown keys are errors.
+- `wear`: A part of a skinned character becomes clothes with weight. The same part again replaces its garment.
 - `of`: The handle of the cloth an object already has: authored as [node.cloth] or attached earlier. Errors if it has none.
 
 ### `Cloth` (class)
@@ -114,4 +145,51 @@ Options of `cloth.attach`. Omitted keys use the defaults below.
 - `gust`: `number?` - Strength of the deterministic gusts added to the wind, 0 or more. Default 0.
 - `gravity_scale`: `number?` - Multiplier of scene gravity. Default 1.
 - `colliders`: `{ (Object | { center: vector, radius: number }) }?` - Spheres the cloth is pushed out of: objects (radius from their mesh bounds) or { center, radius }.
+
+### `Garment` (class)
+
+Clothes on a character, from `cloth.wear`.
+
+```luau
+garment.wind: vector
+garment.gust: number
+garment.loose: number
+garment.stiffness: number
+garment.damping: number
+garment.inertia: number
+garment.gravity_scale: number
+garment.distance: number
+garment.awake: boolean
+garment.points: { vector }
+garment:reset()
+garment:take_off() -> boolean
+```
+
+- `awake`: False while it is hidden or far from the camera. Read-only.
+- `points`: World positions of its points, a copy. Read-only.
+- `reset`: Back to the animated pose.
+- `take_off`: The part follows the skeleton alone again. False when it was off already.
+
+### `GarmentOptions` (type)
+
+```luau
+type GarmentOptions = { loose: number?, mask: ((place: vector, color: Color) -> number)?, inward: number?, stiffness: number?, damping: number?, wind: vector?, gust: number?, gravity_scale: number?, inertia: number?, thickness: number?, friction: number?, body: boolean?, colliders: { (Object | { center: vector, radius: number }) }?, distance: number?, }
+```
+
+Options of `cloth.wear`.
+
+- `loose`: `number?` - Metres a completely loose point may leave its animated place by. Default 0.4.
+- `mask`: `((place: vector, color: Color) -> number)?` - How loose each point is, 0..1. `place` is in the box of the part, 0..1 on each axis, y = 1 at the top. Default: the red of painted vertex colours, else 0 at the top of the part to 1 at its lowest edge.
+- `inward`: `number?` - Metres a point may go against its normal, into the body. Default: as far as `loose`.
+- `stiffness`: `number?` - 0 = silk, 1 = leather. Default 0.3.
+- `damping`: `number?` - Share of the speed lost per second, 0..1. Default 0.6.
+- `wind`: `vector?` - World-space wind velocity in m/s. Default none.
+- `gust`: `number?` - Strength of the gusts added to the wind. Default 0.
+- `gravity_scale`: `number?` - Multiplier of scene gravity. Default 1.
+- `inertia`: `number?` - How much of the character's own movement the cloth feels, 0..1. Default 1.
+- `thickness`: `number?` - Metres kept from the body. Default 0.01.
+- `friction`: `number?` - How much the body holds cloth that slides on it, 0..1. Default 0.3.
+- `body`: `boolean?` - Fit capsules to the bones and keep out of them. Default true.
+- `colliders`: `{ (Object | { center: vector, radius: number }) }?` - More spheres to keep out of: objects (radius from their mesh bounds) or { center, radius }.
+- `distance`: `number?` - Metres from the camera beyond which the part only follows the skeleton. Default 40.
 

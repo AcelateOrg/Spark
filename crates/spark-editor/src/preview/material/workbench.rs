@@ -45,6 +45,9 @@ fn map(m: &Material, field: &str) -> Option<engine::TextureId> {
         "normal_map" => m.normal_map,
         "orm_map" => m.orm_map,
         "emissive_map" => m.emissive_map,
+        "height_map" => m.height_map,
+        "detail_map" => m.detail_map,
+        "detail_normal_map" => m.detail_normal_map,
         "sheen_color_map" => m.sheen_color_map,
         "sheen_roughness_map" => m.sheen_roughness_map,
         _ => None,
@@ -115,6 +118,9 @@ impl Study {
             "normal_map" => self.edit.normal_map = None,
             "orm_map" => self.edit.orm_map = None,
             "emissive_map" => self.edit.emissive_map = None,
+            "height_map" => self.edit.height_map = None,
+            "detail_map" => self.edit.detail_map = None,
+            "detail_normal_map" => self.edit.detail_normal_map = None,
             "sheen_color_map" => self.edit.sheen_color_map = None,
             "sheen_roughness_map" => self.edit.sheen_roughness_map = None,
             _ => {}
@@ -341,6 +347,11 @@ impl Workbench {
                 if mode == Shading::Pbr || study.edit.transmission > 0. {
                     slots.show(ui, doc, study, "orm_map", t("inspect_ui.orm_map"));
                 }
+                if mode != Shading::Unlit {
+                    slots.show(ui, doc, study, "height_map", t("inspect_ui.height_map"));
+                    slots.show(ui, doc, study, "detail_map", t("inspect_ui.detail_map"));
+                    slots.show(ui, doc, study, "detail_normal_map", t("inspect_ui.detail_normal_map"));
+                }
                 property(ui, t("inspect_ui.tiling"), |ui, label| {
                     ui.horizontal_wrapped(|ui| {
                         ui.add(egui::DragValue::new(&mut study.edit.tiling.x).speed(0.02).prefix("U ")).labelled_by(label);
@@ -398,6 +409,25 @@ impl Workbench {
                     level(ui, t("inspect_ui.clearcoat"), &mut m.clearcoat);
                     if m.clearcoat > 0. {
                         level(ui, t("inspect_ui.clearcoat_roughness"), &mut m.clearcoat_roughness);
+                    }
+                    ui.checkbox(&mut m.mirror, t("inspect_ui.mirror"));
+                    level(ui, t("inspect_ui.iridescence"), &mut m.iridescence);
+                    if m.iridescence > 0. {
+                        let film = [
+                            ("inspect_ui.iridescence_thickness", &mut m.iridescence_thickness, 0. ..=2000., 0),
+                            ("inspect_ui.iridescence_ior", &mut m.iridescence_ior, 1. ..=3., 2),
+                        ];
+                        for (name, value, range, digits) in film {
+                            property(ui, t(name), |ui, label| {
+                                ui.add(
+                                    egui::DragValue::new(value)
+                                        .range(range)
+                                        .speed(if digits == 0 { 5. } else { 0.01 })
+                                        .max_decimals(digits),
+                                )
+                                .labelled_by(label);
+                            });
+                        }
                     }
                     level(ui, t("inspect_ui.sheen"), &mut m.sheen);
                     if m.sheen > 0. {

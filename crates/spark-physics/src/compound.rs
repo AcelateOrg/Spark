@@ -17,7 +17,7 @@ fn make_part(basis: Mat3, part: &ColliderPart) -> (Pose, SharedShape) {
     let center = basis * part.position;
     let linear = basis * Mat3::from_quat(part.rotation);
     let shape = match part.shape {
-        Shape::Auto => Shape::Sphere { radius: 0.5 },
+        Shape::Auto | Shape::Convex { .. } => Shape::Sphere { radius: 0.5 },
         shape => shape,
     };
     let scale = Vec3::new(linear.x_axis.length(), linear.y_axis.length(), linear.z_axis.length());
@@ -54,7 +54,7 @@ fn make_part(basis: Mat3, part: &ColliderPart) -> (Pose, SharedShape) {
         Shape::Capsule { radius, height } if height * 0.5 <= radius => Ball::new(radius).to_trimesh(24, 16).0,
         Shape::Capsule { radius, height } => Capsule::new_y(height * 0.5 - radius, radius).to_trimesh(24, 16).0,
         Shape::Cylinder { radius, height } => Cylinder::new(height * 0.5, radius).to_trimesh(24).0,
-        Shape::Auto => unreachable!("resolved above"),
+        Shape::Auto | Shape::Convex { .. } => unreachable!("resolved above"),
     }
     .into_iter()
     .map(|v| rv(linear * sv(v)))

@@ -3,7 +3,7 @@
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 use glam::{Quat, Vec2, Vec3};
-use spark_reflect::{Reflect, ReflectEnum, ReflectError};
+use spark_reflect::{FieldType, Reflect, ReflectEnum, ReflectError, ReflectField, Value};
 
 use crate::physics::{BodyKind, Collision, JointKind, JointMotor, MAX_LAYERS, QueryOptions, RECENT_COLLISIONS, layer_name};
 use crate::scene::{ObjectId, Scene};
@@ -11,6 +11,87 @@ use crate::world::World;
 
 /// Smallest accepted shape dimension, in world units.
 pub const MIN_DIMENSION: f32 = 1e-4;
+
+/// Most corners of a polygon shape.
+pub const MAX_CORNERS: usize = 8;
+
+/// Corners of a convex polygon: 3 to [`MAX_CORNERS`] points in any order. Points inside the outline of the others are
+/// dropped, so what is kept goes round the shape once.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Outline2d {
+    points: [Vec2; MAX_CORNERS],
+    count: u8,
+}
+
+impl Outline2d {
+    /// A triangle one unit wide and high, the default shape.
+    pub const TRIANGLE: Self = {
+        let mut points = [Vec2::ZERO; MAX_CORNERS];
+        points[0] = Vec2::new(-0.5, -0.5);
+        points[1] = Vec2::new(0.5, -0.5);
+        points[2] = Vec2::new(0.0, 0.5);
+        Self { points, count: 3 }
+    };
+
+    pub fn new(points: &[Vec2]) -> Result<Self, String> {
+        if points.iter().any(|p| !p.is_finite()) {
+            return Err("the points must be finite numbers".into());
+        }
+        // Andrew's monotone chain.
+        let mut sorted = points.to_vec();
+        sorted.sort_by(|a, b| a.x.total_cmp(&b.x).then(a.y.total_cmp(&b.y)));
+        sorted.dedup();
+        let mut hull: Vec<Vec2> = Vec::with_capacity(sorted.len() + 1);
+        let half = |hull: &mut Vec<Vec2>, points: &mut dyn Iterator<Item = &Vec2>| {
+            let start = hull.len();
+            for &p in points {
+                while hull.len() >= start + 2 {
+                    let (a, b) = (hull[hull.len() - 2], hull[hull.len() - 1]);
+                    let (u, v) = (b - a, p - b);
+                    // Nearly straight corners add nothing but trouble for the solver.
+                    if u.perp_dot(v) > 1e-5 * u.length() * v.length() {
+                        break;
+                    }
+                    hull.pop();
+                }
+                hull.push(p);
+            }
+            hull.pop();
+        };
+        half(&mut hull, &mut sorted.iter());
+        half(&mut hull, &mut sorted.iter().rev());
+        let area: f32 = (0..hull.len()).map(|i| hull[i].perp_dot(hull[(i + 1) % hull.len()])).sum::<f32>() * 0.5;
+        if hull.len() < 3 || area < MIN_DIMENSION * MIN_DIMENSION {
+            return Err("a polygon needs at least 3 points that are not on one line".into());
+        }
+        if hull.len() > MAX_CORNERS {
+            return Err(format!("a polygon has at most {MAX_CORNERS} corners, got {}; split it into collider parts", hull.len()));
+        }
+        let mut points = [Vec2::ZERO; MAX_CORNERS];
+        points[..hull.len()].copy_from_slice(&hull);
+        Ok(Self { points, count: hull.len() as u8 })
+    }
+
+    pub fn points(&self) -> &[Vec2] {
+        &self.points[..usize::from(self.count).min(MAX_CORNERS)]
+    }
+}
+
+impl Default for Outline2d {
+    fn default() -> Self {
+        Self::TRIANGLE
+    }
+}
+
+impl ReflectField for Outline2d {
+    const FIELD_TYPE: FieldType = <Vec<Vec2> as ReflectField>::FIELD_TYPE;
+    fn to_val(&self) -> Value {
+        self.points().to_vec().to_val()
+    }
+    fn from_val(v: &Value) -> Result<Self, ReflectError> {
+        Self::new(&Vec::<Vec2>::from_val(v)?).map_err(|reason| ReflectError::Invalid { path: String::new(), reason })
+    }
+}
 
 /// Native 2D collision shapes. Dimensions do not inherit the object's visual scale.
 #[derive(Clone, Copy, Debug, PartialEq, ReflectEnum)]
@@ -34,6 +115,13 @@ pub enum Shape2d {
         /// Total height including the caps (at least the diameter).
         #[reflect(range = MIN_DIMENSION..=f32::MAX, default = 2.0)]
         height: f32,
+    },
+    /// Convex polygon.
+    #[reflect(name = "polygon")]
+    Polygon {
+        /// Three to eight corners in any order, relative to the center of the body.
+        #[reflect(default = Outline2d::TRIANGLE)]
+        points: Outline2d,
     },
 }
 
@@ -59,6 +147,8 @@ impl Shape2d {
                 dimension(radius, MIN_DIMENSION, "radius")?;
                 dimension(height, 2.0 * radius, "height")
             }
+            // An outline can only be made with corners that work.
+            Self::Polygon { .. } => Ok(()),
         }
     }
 }
@@ -117,6 +207,10 @@ pub struct Body2d {
     pub angular_damping: f32,
     /// Enables continuous collision detection for fast bodies.
     pub ccd: bool,
+    /// Extra solver passes for this body and everything it touches, on top of the engine's own: a crane's hook or the
+    /// bottom of a tall stack stays firm without making the whole world more expensive.
+    #[reflect(range = 0..=64)]
+    pub solver_iterations: u32,
     /// Current linear velocity in world XY coordinates.
     #[reflect(transient)]
     pub velocity: Vec2,
@@ -156,6 +250,7 @@ impl Body2d {
             linear_damping: 0.0,
             angular_damping: 0.05,
             ccd: false,
+            solver_iterations: 0,
             velocity: Vec2::ZERO,
             angular_velocity: 0.0,
             impulse: Vec2::ZERO,
@@ -307,6 +402,9 @@ pub trait PhysicsBackend2d: Send {
     fn take_error(&mut self) -> Option<String> {
         None
     }
+    /// Queries see these bodies where the scene has them now; the bodies themselves stay (see [`crate::rewind`]).
+    fn show(&mut self, _scene: &Scene, _ids: &[ObjectId]) {}
+    fn hide(&mut self, _ids: &[ObjectId]) {}
     fn clear(&mut self);
     fn raycast(&self, origin: Vec2, dir: Vec2, max: f32, opts: &QueryOptions) -> Option<Hit2d>;
     fn raycast_all(&self, origin: Vec2, dir: Vec2, max: f32, opts: &QueryOptions) -> Vec<Hit2d>;
@@ -329,6 +427,7 @@ pub struct Physics2d {
     backend: Option<Box<dyn PhysicsBackend2d>>,
     /// Scene revision already reflected in the planar backend's query data.
     synced_at: Option<u64>,
+    rewound: bool,
 }
 
 impl Default for Physics2d {
@@ -344,6 +443,7 @@ impl Default for Physics2d {
             next_joint: 0,
             backend: None,
             synced_at: None,
+            rewound: false,
         }
     }
 }
@@ -359,6 +459,21 @@ impl std::fmt::Debug for Physics2d {
 }
 
 impl Physics2d {
+    pub(crate) fn show(&mut self, scene: &Scene, ids: &[ObjectId]) {
+        self.rewound = true;
+        if let Some(backend) = &mut self.backend {
+            backend.show(scene, ids);
+        }
+    }
+
+    pub(crate) fn hide(&mut self, ids: &[ObjectId]) {
+        self.rewound = false;
+        self.synced_at = None;
+        if let Some(backend) = &mut self.backend {
+            backend.hide(ids);
+        }
+    }
+
     pub fn set_backend(&mut self, backend: Box<dyn PhysicsBackend2d>) {
         self.invalidate_sync();
         self.backend = Some(backend);
@@ -548,7 +663,7 @@ pub fn check_query_layers(world: &World, names: &[String]) -> Result<(), String>
 /// A failed sync cannot validate its partial state; the next query will retry it.
 pub fn sync(world: &mut World) -> Result<(), String> {
     let revision = world.scene.revision();
-    if world.physics2d.synced_at == Some(revision) {
+    if world.physics2d.rewound || world.physics2d.synced_at == Some(revision) {
         return Ok(());
     }
     let Some(mut backend) = world.physics2d.backend.take() else { return Ok(()) };

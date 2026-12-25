@@ -3,6 +3,7 @@
 
 pub mod anim_graph;
 pub mod animation;
+pub mod bones;
 pub mod full_body;
 pub mod motion;
 pub mod skeleton2d;

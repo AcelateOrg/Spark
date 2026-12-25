@@ -2,7 +2,7 @@
 
 > Box-shaped scene captures that make a mirror in a room reflect the room, not the sky.
 
-Spark 1.0.1. Generated from `docs/api/_guide.md` and `docs/spark.d.luau`; do not edit this page. Change the
+Spark 1.0.2. Generated from `docs/api/_guide.md` and `docs/spark.d.luau`; do not edit this page. Change the
 source and run `SPARK_BLESS=1 cargo test -p spark-api`. Router: [SPARK_API.md](../SPARK_API.md); all names:
 [API_REFERENCE.md](../API_REFERENCE.md).
 
@@ -32,10 +32,10 @@ capture per draw. A screenshot takes a fresh `"always"` capture instead of waiti
 opaque scene without SSR, GI, fog or other probes. Each capture uses the sun, diffuse sky light and up to 16 local
 point or spot lights, including lights behind the main camera. Lights whose ranges reach the probe centre come first;
 ties go to nearer lamps. Capture lighting is unshadowed, so it can leak through a wall. Main-view light and shadow
-budgets are unchanged. At most 8 probes exist; adding one more drops the oldest, and `alive` turns
+budgets are unchanged. At most 32 probes exist; adding one more drops the oldest, and `alive` turns
 false for a handle pushed out. Script-created probes are cleared on restart. A scene can also supply a
 [`[node.reflection_probe]` component](../SCENE_FORMAT.md#reflection-probes): scripts have priority within the same
-eight slots. A component does not create a Luau handle. `p.position`, `p.size`,
+32 slots. A component does not create a Luau handle. `p.position`, `p.size`,
 `p.blend`, `p.mode` and `p.resolution` read and write the live probe; `p:remove()` drops it.
 
 ## API reference

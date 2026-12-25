@@ -277,7 +277,7 @@ fn prop_to_lua_as(lua: &Lua, def: &Value, v: &Prop) -> LuaResult<Value> {
 }
 
 /// A prop value from a document as a Luau value.
-fn prop_to_lua(lua: &Lua, v: &Prop) -> LuaResult<Value> {
+pub(crate) fn prop_to_lua(lua: &Lua, v: &Prop) -> LuaResult<Value> {
     Ok(match v {
         Prop::Bool(b) => Value::Boolean(*b),
         Prop::Int(i) => Value::Number(*i as f64),
@@ -337,6 +337,7 @@ pub(crate) fn lua_to_prop(v: &Value, what: &str, depth: usize) -> LuaResult<Prop
         Value::Vector(x) => Prop::Vec3(to_vec3(&Value::Vector(*x), what)?.to_array()),
         Value::UserData(ud) => match ud.borrow::<LuaColor>() {
             Ok(c) => Prop::Color([c.0.r, c.0.g, c.0.b, c.0.a]),
+            Err(_) if let Some(list) = crate::values::plain_list(ud) => list,
             Err(_) => return Err(rt(format!("{what}: only numbers, strings, booleans, vectors, colors and tables can be props"))),
         },
         Value::Table(t) => {
@@ -344,6 +345,17 @@ pub(crate) fn lua_to_prop(v: &Value, what: &str, depth: usize) -> LuaResult<Prop
                 let mut items = Vec::new();
                 for (i, item) in t.clone().sequence_values::<Value>().enumerate() {
                     items.push(lua_to_prop(&item?, &format!("{what}[{}]", i + 1), depth + 1)?);
+                }
+                for pair in t.pairs::<Value, Value>() {
+                    let (k, _) = pair?;
+                    let at = if let Value::Integer(i) = k { Some(lua_integer(i) as f64) } else { k.as_f64() };
+                    let listed = at.is_some_and(|k| k.fract() == 0.0 && k >= 1.0 && k <= items.len() as f64);
+                    if !listed {
+                        let k = k.to_string()?;
+                        return Err(rt(format!(
+                            "{what}: a list with the key '{k}' as well; a prop is either a list without gaps or a table of named fields"
+                        )));
+                    }
                 }
                 Prop::List(items)
             } else {
@@ -644,7 +656,7 @@ fn call_cb(lua: &Lua, st: &SharedObjects, n: usize, cb: &str, f: Function, args:
     let start = Instant::now();
     deadline.set(start.checked_add(left));
     depth.set(depth.get() + 1);
-    let result = f.call::<()>(args);
+    let result = crate::debugger::call::<()>(lua, &f, args);
     depth.set(depth.get() - 1);
     let took = start.elapsed();
     let load = crate::LOAD_TIME.with(Cell::get);

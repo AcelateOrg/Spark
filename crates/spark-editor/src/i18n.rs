@@ -110,6 +110,12 @@ pub fn t(key: &'static str) -> &'static str {
     tables.get(lang().index()).and_then(|m| m.get(key)).or_else(|| tables.first().and_then(|m| m.get(key))).copied().unwrap_or(key)
 }
 
+/// The text of a key put together at run time, if there is one.
+pub fn find(key: &str) -> Option<&'static str> {
+    let tables = tables();
+    tables.get(lang().index()).and_then(|m| m.get(key)).or_else(|| tables.first().and_then(|m| m.get(key))).copied()
+}
+
 /// [`t`] in a given language: a search box finds a command by either name.
 pub fn t_in(lang: Lang, key: &'static str) -> &'static str {
     tables().get(lang.index()).and_then(|m| m.get(key)).copied().unwrap_or(key)
@@ -122,4 +128,14 @@ pub fn tf(key: &'static str, args: &[(&str, &dyn std::fmt::Display)]) -> String 
         s = s.replace(&format!("{{{name}}}"), &value.to_string());
     }
     s
+}
+
+/// The size of a file as people read it.
+pub fn file_size(bytes: u64) -> String {
+    let n = bytes as f64;
+    match bytes {
+        0..1024 => tf("units.bytes", &[("n", &bytes)]),
+        1024..1_048_576 => tf("units.kilobytes", &[("n", &format!("{:.1}", n / 1024.0))]),
+        _ => tf("units.megabytes", &[("n", &format!("{:.1}", n / 1_048_576.0))]),
+    }
 }

@@ -192,6 +192,19 @@ try {
             catch { Write-Warning "After closing Spark and checking the new install, remove this backup: $($step.old)" }
         }
     }
+    # The engine for browsers (`spark build --web`). It names its version, and spark.exe does not use another one, so a
+    # failure here costs only that command.
+    try {
+        $web = Join-Path $bin 'web'
+        [IO.Directory]::CreateDirectory($web) | Out-Null
+        $archive = [IO.Compression.ZipFile]::OpenRead($zip)
+        try {
+            foreach ($name in 'spark_web.js', 'spark_web_bg.wasm.gz', 'engine.json') {
+                $entry = $archive.GetEntry("web/$name")
+                if ($entry) { [IO.Compression.ZipFileExtensions]::ExtractToFile($entry, (Join-Path $web $name), $true) }
+            }
+        } finally { $archive.Dispose() }
+    } catch { Write-Warning "No engine for browsers in ${web}: $($_.Exception.Message)" }
 } finally {
     # Never sweep previous installations, even on failure. Only remove the directory if empty.
     $created.Refresh()

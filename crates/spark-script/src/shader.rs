@@ -1,6 +1,7 @@
 //! `Shader` (custom WGSL) and `graphics` (resolution, sampling, shaders, post passes) globals.
 
-use mlua::{Lua, MetaMethod, Table, UserData, UserDataFields, UserDataMethods, Value, Vector};
+use mlua::{IntoLua, Lua, MetaMethod, Table, UserData, UserDataFields, UserDataMethods, Value, Vector};
+use spark_core::quality::Quality;
 use spark_core::{ParamType, PassSize, PostPass, ShaderId, ShaderKind, TextureId, World};
 
 use crate::convert::*;
@@ -21,6 +22,7 @@ fn kind_name(k: ShaderKind) -> &'static str {
     match k {
         ShaderKind::Surface => "surface",
         ShaderKind::Post => "post",
+        ShaderKind::Compute => "compute",
     }
 }
 
@@ -69,6 +71,12 @@ fn texture_arg(lua: &Lua, v: &Value, what: &str) -> LuaResult<Option<TextureId>>
     }
 }
 
+/// `buffer1` -> 0.
+fn buffer_slot(key: &str) -> Option<usize> {
+    let n: usize = key.strip_prefix("buffer")?.parse().ok()?;
+    (1..=spark_core::compute::SLOTS).contains(&n).then(|| n - 1)
+}
+
 fn get_field(lua: &Lua, id: ShaderId, key: &str) -> LuaResult<Value> {
     let data = with(lua, |w| Ok(w.assets.shader(id).cloned()))?.ok_or_else(|| rt("shader was unloaded"))?;
     match key {
@@ -89,12 +97,16 @@ fn get_field(lua: &Lua, id: ShaderId, key: &str) -> LuaResult<Value> {
                 None => Ok(Value::Nil),
             };
         }
+        "output" => return data.output.map(LuaTexture).into_lua(lua),
         _ => {}
+    }
+    if let Some(slot) = buffer_slot(key) {
+        return data.buffers[slot].map(crate::compute::LuaGpuBuffer).into_lua(lua);
     }
     let Some(p) = data.find_param(key) else {
         let names: Vec<&str> = data.params.iter().map(|p| p.name.as_str()).collect();
         return Err(rt(format!(
-            "{}: no param or field '{key}' (params: {}; fields: name, kind, params, vertex, texture1, texture2)",
+            "{}: no param or field '{key}' (params: {}; fields: name, kind, params, vertex, texture1, texture2, buffer1..buffer4, output)",
             data.name,
             if names.is_empty() { "none - declare `struct Params { ... }` in the shader".to_string() } else { names.join(", ") }
         )));
@@ -125,6 +137,31 @@ fn set_field(lua: &Lua, id: ShaderId, key: &str, v: Value) -> LuaResult<()> {
             Ok(())
         });
     }
+    if let Some(slot) = buffer_slot(key) {
+        let buffer = crate::compute::to_buffer(&v, key)?;
+        return with(lua, |w| {
+            let s = w.assets.shader_mut(id).ok_or_else(|| rt("shader was unloaded"))?;
+            if s.kind != ShaderKind::Compute && slot >= spark_core::compute::DRAWN_SLOTS {
+                return Err(rt(format!("{}.{key}: a {} shader reads buffer1 and buffer2", s.name, kind_name(s.kind))));
+            }
+            s.buffers[slot] = buffer;
+            Ok(())
+        });
+    }
+    if key == "output" {
+        let t = texture_arg(lua, &v, key)?;
+        return with(lua, |w| {
+            if t.is_some_and(|t| !w.assets.is_storage_texture(t)) {
+                return Err(rt("output: a compute shader writes a texture made with Texture.compute(width, height)"));
+            }
+            let s = w.assets.shader_mut(id).ok_or_else(|| rt("shader was unloaded"))?;
+            if s.kind != ShaderKind::Compute {
+                return Err(rt(format!("{}.output: only a compute shader has one", s.name)));
+            }
+            s.output = t;
+            Ok(())
+        });
+    }
     with(lua, |w| {
         let s = w.assets.shader_mut(id).ok_or_else(|| rt("shader was unloaded"))?;
         if key == "vertex" && s.find_param(key).is_none() {
@@ -152,6 +189,7 @@ impl UserData for LuaShader {
             }
             Ok(())
         });
+        m.add_method("run", |lua, this, (x, y, z): (Option<u32>, Option<u32>, Option<u32>)| crate::compute::run(lua, this.0, [x, y, z]));
         m.add_meta_method(MetaMethod::Index, |lua, this, key: String| get_field(lua, this.0, &key));
         m.add_meta_method(MetaMethod::NewIndex, |lua, this, (key, v): (String, Value)| set_field(lua, this.0, &key, v));
         m.add_meta_method(MetaMethod::Eq, |_, this, other: mlua::UserDataRef<LuaShader>| Ok(this.0 == other.0));
@@ -202,7 +240,7 @@ fn to_post(w: &World, v: &Value) -> LuaResult<Vec<PostPass>> {
         let shader = shader.ok_or_else(|| rt(format!("{what}: expected a post Shader")))?;
         match w.assets.shader(shader) {
             Some(s) if s.kind == ShaderKind::Post => Ok(PostPass { shader, size }),
-            Some(s) => Err(rt(format!("{what}: {} is a surface shader; post passes need `fn post(p: PostInput) -> vec4<f32>`", s.name))),
+            Some(s) => Err(rt(format!("{what}: {} is not a post shader; post passes need `fn post(p: PostInput) -> vec4<f32>`", s.name))),
             None => Err(rt(format!("{what}: shader was unloaded"))),
         }
     };
@@ -227,8 +265,12 @@ const RENDER_KEYS: &[&str] = &[
     "scale",
     "render_scale",
     "upscale",
+    "sharpness",
     "msaa",
     "meshlet_lod",
+    "virtual_geometry",
+    "virtual_error",
+    "virtual_memory",
     "shadows",
     "shadow_distance",
     "shadow_cascades",
@@ -238,15 +280,37 @@ const RENDER_KEYS: &[&str] = &[
     "ssr",
     "ssgi",
     "ssgi_distance",
+    "ray_tracing",
+    "rt_reflections",
+    "rt_shadows",
+    "rt_ao",
+    "rt_ao_distance",
+    "rt_gi",
+    "rt_distance",
+    "rt_sun_size",
+    "rt_light_size",
+    "rt_half_resolution",
     "gi_probes",
+    "clouds",
+    "hdr",
     "gi_volumes",
     "gi_bake",
+    "lightmap",
     "gi_stream",
     "gi_stream_status",
+    "virtual_stats",
     "contact_shadows",
     "contact_shadow_length",
     "fog_falloff",
     "fog_height",
+    "wind",
+    "lod_fade",
+    "quality",
+    "texture_budget",
+    "animation_lod",
+    "transparent_layers",
+    "mirrors",
+    "mirror_resolution",
     "ssr_distance",
     "light_shadow_soft",
     "light_shadow_size",
@@ -270,6 +334,9 @@ const RENDER_KEYS: &[&str] = &[
     "vignette",
     "film_grain",
     "chromatic_aberration",
+    "lut",
+    "lens_flare",
+    "dynamic_resolution",
 ];
 
 impl UserData for LuaRender {
@@ -280,8 +347,11 @@ impl UserData for LuaRender {
                 Value::String(s) => s.to_string_lossy(),
                 other => other.type_name().to_string(),
             };
-            if name == "gi_stream_status" {
-                return Err(rt("graphics.gi_stream_status is read-only"));
+            if name == "gi_stream_status" || name == "virtual_stats" {
+                return Err(rt(format!("graphics.{name} is read-only")));
+            }
+            if name == "ray_tracing" {
+                return Err(rt("graphics.ray_tracing is read-only: it tells whether the device can trace rays (turn on graphics.rt_reflections, rt_shadows, rt_ao or rt_gi)"));
             }
             Err(rt(format!("graphics: unknown field '{name}' (allowed: {})", RENDER_KEYS.join(", "))))
         });
@@ -313,11 +383,21 @@ impl UserData for LuaRender {
                 Ok(())
             })
         });
-        f.add_field_method_get("upscale", |lua, _| with(lua, |w| Ok(filter_name(w.render.upscale))));
+        f.add_field_method_get("upscale", |lua, _| with(lua, |w| Ok(w.render.upscale.name())));
         f.add_field_method_set("upscale", |lua, _, v: Value| {
-            let f = to_filter(&v, "graphics.upscale")?;
+            let name = to_str(&v, "graphics.upscale")?.to_ascii_lowercase();
+            let Some(f) = spark_core::render::Upscale::from_name(&name) else {
+                return Err(rt(format!("graphics.upscale: unknown mode '{name}' (use \"linear\", \"nearest\" or \"fsr\")")));
+            };
             with(lua, |w| {
                 w.render.upscale = f;
+                Ok(())
+            })
+        });
+        f.add_field_method_get("sharpness", |lua, _| with(lua, |w| Ok(w.render.sharpness)));
+        f.add_field_method_set("sharpness", |lua, _, Num(v): Num| {
+            with(lua, |w| {
+                w.render.sharpness = v.clamp(0.0, 1.0);
                 Ok(())
             })
         });
@@ -342,6 +422,27 @@ impl UserData for LuaRender {
         f.add_field_method_set("meshlet_lod", |lua, _, value: bool| {
             with(lua, |w| {
                 w.render.meshlet_lod = value;
+                Ok(())
+            })
+        });
+        f.add_field_method_get("virtual_geometry", |lua, _| with(lua, |w| Ok(w.render.virtual_geometry)));
+        f.add_field_method_set("virtual_geometry", |lua, _, on: bool| {
+            with(lua, |w| {
+                w.render.virtual_geometry = on;
+                Ok(())
+            })
+        });
+        f.add_field_method_get("virtual_error", |lua, _| with(lua, |w| Ok(w.render.virtual_error)));
+        f.add_field_method_set("virtual_error", |lua, _, Num(v): Num| {
+            with(lua, |w| {
+                w.render.virtual_error = if v.is_finite() { v.clamp(0.1, 64.0) } else { 1.0 };
+                Ok(())
+            })
+        });
+        f.add_field_method_get("virtual_memory", |lua, _| with(lua, |w| Ok(w.render.virtual_memory)));
+        f.add_field_method_set("virtual_memory", |lua, _, Num(v): Num| {
+            with(lua, |w| {
+                w.render.virtual_memory = v.clamp(1.0, 65536.0) as u32;
                 Ok(())
             })
         });
@@ -408,6 +509,70 @@ impl UserData for LuaRender {
                 Ok(())
             })
         });
+        f.add_field_method_get("ray_tracing", |lua, _| with(lua, |w| Ok(w.ray_tracing)));
+        f.add_field_method_get("rt_reflections", |lua, _| with(lua, |w| Ok(w.render.rt_reflections)));
+        f.add_field_method_set("rt_reflections", |lua, _, Num(v): Num| {
+            with(lua, |w| {
+                w.render.rt_reflections = v.clamp(0.0, 1.0);
+                Ok(())
+            })
+        });
+        f.add_field_method_get("rt_shadows", |lua, _| with(lua, |w| Ok(w.render.rt_shadows)));
+        f.add_field_method_set("rt_shadows", |lua, _, v: bool| {
+            with(lua, |w| {
+                w.render.rt_shadows = v;
+                Ok(())
+            })
+        });
+        f.add_field_method_get("rt_ao", |lua, _| with(lua, |w| Ok(w.render.rt_ao)));
+        f.add_field_method_set("rt_ao", |lua, _, Num(v): Num| {
+            with(lua, |w| {
+                w.render.rt_ao = v.clamp(0.0, 1.0);
+                Ok(())
+            })
+        });
+        f.add_field_method_get("rt_ao_distance", |lua, _| with(lua, |w| Ok(w.render.rt_ao_distance)));
+        f.add_field_method_set("rt_ao_distance", |lua, _, Num(v): Num| {
+            with(lua, |w| {
+                w.render.rt_ao_distance = v.clamp(0.05, 20.0);
+                Ok(())
+            })
+        });
+        f.add_field_method_get("rt_gi", |lua, _| with(lua, |w| Ok(w.render.rt_gi)));
+        f.add_field_method_set("rt_gi", |lua, _, Num(v): Num| {
+            with(lua, |w| {
+                w.render.rt_gi = v.clamp(0.0, 1.0);
+                Ok(())
+            })
+        });
+        f.add_field_method_get("rt_distance", |lua, _| with(lua, |w| Ok(w.render.rt_distance)));
+        f.add_field_method_set("rt_distance", |lua, _, Num(v): Num| {
+            with(lua, |w| {
+                w.render.rt_distance = v.clamp(1.0, 2000.0);
+                Ok(())
+            })
+        });
+        f.add_field_method_get("rt_sun_size", |lua, _| with(lua, |w| Ok(w.render.rt_sun_size)));
+        f.add_field_method_set("rt_sun_size", |lua, _, Num(v): Num| {
+            with(lua, |w| {
+                w.render.rt_sun_size = v.clamp(0.0, 45.0);
+                Ok(())
+            })
+        });
+        f.add_field_method_get("rt_light_size", |lua, _| with(lua, |w| Ok(w.render.rt_light_size)));
+        f.add_field_method_set("rt_light_size", |lua, _, Num(v): Num| {
+            with(lua, |w| {
+                w.render.rt_light_size = v.clamp(0.0, 5.0);
+                Ok(())
+            })
+        });
+        f.add_field_method_get("rt_half_resolution", |lua, _| with(lua, |w| Ok(w.render.rt_half_resolution)));
+        f.add_field_method_set("rt_half_resolution", |lua, _, v: bool| {
+            with(lua, |w| {
+                w.render.rt_half_resolution = v;
+                Ok(())
+            })
+        });
         f.add_field_method_get("gi_probes", |lua, _| with(lua, |w| fx_to_lua(lua, &w.render.gi_probes)));
         f.add_field_method_set("gi_probes", |lua, _, v: Value| {
             let settings: Option<GiProbes> = fx_from_lua(&v)?;
@@ -419,6 +584,25 @@ impl UserData for LuaRender {
             }
             with(lua, |w| {
                 w.render.gi_probes = settings;
+                Ok(())
+            })
+        });
+        f.add_field_method_get("hdr", |lua, _| with(lua, |w| fx_to_lua(lua, &w.render.hdr)));
+        f.add_field_method_set("hdr", |lua, _, v: Value| {
+            let settings = fx_from_lua(&v)?;
+            with(lua, |w| {
+                w.render.hdr = settings;
+                Ok(())
+            })
+        });
+        f.add_field_method_get("clouds", |lua, _| with(lua, |w| fx_to_lua(lua, &w.render.clouds)));
+        f.add_field_method_set("clouds", |lua, _, v: Value| {
+            let settings: Option<Clouds> = fx_from_lua(&v)?;
+            if settings.is_some_and(|c| c.top <= c.bottom) {
+                return Err(rt("graphics.clouds: top must be above bottom"));
+            }
+            with(lua, |w| {
+                w.render.clouds = settings;
                 Ok(())
             })
         });
@@ -459,6 +643,19 @@ impl UserData for LuaRender {
                 Ok(())
             })
         });
+        f.add_field_method_get("lightmap", |lua, _| with(lua, |w| Ok(w.render.lightmap.as_ref().map(|m| m.name.clone()))));
+        f.add_field_method_set("lightmap", |lua, _, value: Value| {
+            let path = if value.is_nil() { None } else { Some(to_str(&value, "graphics.lightmap")?) };
+            with(lua, |w| {
+                w.render.lightmap = match path {
+                    Some(path) => crate::untimed(|| spark_core::lightmap::load(&w.assets.root, &path))
+                        .map_err(|e| rt(format!("graphics.lightmap: {e}")))?
+                        .map(std::sync::Arc::new),
+                    None => None,
+                };
+                Ok(())
+            })
+        });
         f.add_field_method_get("gi_stream", |lua, _| {
             with(lua, |w| {
                 w.render.gi_stream.as_ref().map(|plan| lua.create_sequence_from(plan.paths().iter().map(String::as_str))).transpose()
@@ -479,6 +676,29 @@ impl UserData for LuaRender {
                 };
                 Ok(())
             })
+        });
+        f.add_field_method_get("virtual_stats", |lua, _| {
+            let v = with(lua, |w| Ok(w.virtual_stats))?;
+            let t = lua.create_table()?;
+            for (name, value) in [
+                ("meshes", f64::from(v.meshes)),
+                ("objects", f64::from(v.objects)),
+                ("full_triangles", v.full_triangles as f64),
+                ("clusters", f64::from(v.clusters)),
+                ("triangles", f64::from(v.triangles)),
+                ("shadow_clusters", f64::from(v.shadow_clusters)),
+                ("shadow_triangles", f64::from(v.shadow_triangles)),
+                ("pages", f64::from(v.pages)),
+                ("resident_pages", f64::from(v.resident_pages)),
+                ("wanted_pages", f64::from(v.wanted_pages)),
+                ("missing_pages", f64::from(v.missing_pages)),
+                ("memory", v.page_bytes as f64),
+                ("budget", v.budget_bytes as f64),
+                ("pixel_error", f64::from(v.pixel_error)),
+            ] {
+                t.set(name, value)?;
+            }
+            Ok(t)
         });
         f.add_field_method_get("gi_stream_status", |lua, _| {
             with(lua, |w| w.render.gi_stream.as_ref().map(|plan| lua.create_sequence_from(plan.statuses())).transpose())
@@ -501,6 +721,66 @@ impl UserData for LuaRender {
         f.add_field_method_set("fog_falloff", |lua, _, Num(v): Num| {
             with(lua, |w| {
                 w.render.fog_falloff = v.clamp(0.0, 10.0);
+                Ok(())
+            })
+        });
+        f.add_field_method_get("wind", |lua, _| with(lua, |w| Ok(mlua::Vector::new(w.render.wind.x, 0.0, w.render.wind.y))));
+        f.add_field_method_set("wind", |lua, _, v: Value| {
+            let v = to_vec3(&v, "graphics.wind")?;
+            with(lua, |w| {
+                let v = spark_core::Vec2::new(v.x, v.z);
+                w.render.wind = if v.is_finite() { v.clamp_length_max(2.0) } else { spark_core::Vec2::ZERO };
+                Ok(())
+            })
+        });
+        f.add_field_method_get("quality", |lua, _| with(lua, |w| Ok(w.render.quality().name())));
+        f.add_field_method_set("quality", |lua, _, name: String| {
+            let level = Quality::from_name(&name)
+                .ok_or_else(|| rt(format!("graphics.quality: unknown level '{name}' ({})", Quality::NAMES.join(", "))))?;
+            with(lua, |w| {
+                w.render.set_quality(level);
+                Ok(())
+            })
+        });
+        f.add_field_method_get("lod_fade", |lua, _| with(lua, |w| Ok(w.render.lod_fade)));
+        f.add_field_method_set("lod_fade", |lua, _, Num(v): Num| {
+            with(lua, |w| {
+                w.render.lod_fade = v.clamp(0.0, 1.0);
+                Ok(())
+            })
+        });
+        f.add_field_method_get("animation_lod", |lua, _| with(lua, |w| Ok(w.render.animation_lod)));
+        f.add_field_method_set("animation_lod", |lua, _, on: bool| {
+            with(lua, |w| {
+                w.render.animation_lod = on;
+                Ok(())
+            })
+        });
+        f.add_field_method_get("transparent_layers", |lua, _| with(lua, |w| Ok(w.render.transparent_layers)));
+        f.add_field_method_set("transparent_layers", |lua, _, Num(v): Num| {
+            with(lua, |w| {
+                w.render.transparent_layers = v.clamp(0.0, 16.0) as u32;
+                Ok(())
+            })
+        });
+        f.add_field_method_get("mirrors", |lua, _| with(lua, |w| Ok(w.render.mirrors)));
+        f.add_field_method_set("mirrors", |lua, _, Num(v): Num| {
+            with(lua, |w| {
+                w.render.mirrors = v.clamp(0.0, 4.0) as u32;
+                Ok(())
+            })
+        });
+        f.add_field_method_get("mirror_resolution", |lua, _| with(lua, |w| Ok(w.render.mirror_resolution)));
+        f.add_field_method_set("mirror_resolution", |lua, _, Num(v): Num| {
+            with(lua, |w| {
+                w.render.mirror_resolution = v.clamp(0.1, 1.0);
+                Ok(())
+            })
+        });
+        f.add_field_method_get("texture_budget", |lua, _| with(lua, |w| Ok(w.render.texture_budget)));
+        f.add_field_method_set("texture_budget", |lua, _, Num(v): Num| {
+            with(lua, |w| {
+                w.render.texture_budget = v.clamp(0.0, 65536.0) as u32;
                 Ok(())
             })
         });
@@ -679,6 +959,23 @@ impl UserData for LuaRender {
         fx_field!("vignette", vignette);
         fx_field!("film_grain", film_grain);
         fx_field!("chromatic_aberration", chromatic_aberration);
+        fx_field!("lens_flare", lens_flare);
+        f.add_field_method_get("lut", |lua, _| with(lua, |w| fx_to_lua(lua, &w.render.postfx.lut)));
+        f.add_field_method_set("lut", |lua, _, v: Value| {
+            let lut = lut_from_lua(lua, &v, "graphics.lut")?;
+            with(lua, |w| {
+                w.render.postfx.lut = lut;
+                Ok(())
+            })
+        });
+        f.add_field_method_get("dynamic_resolution", |lua, _| with(lua, |w| fx_to_lua(lua, &w.render.dynamic_resolution)));
+        f.add_field_method_set("dynamic_resolution", |lua, _, v: Value| {
+            let settings = fx_from_lua(&v)?;
+            with(lua, |w| {
+                w.render.dynamic_resolution = settings;
+                Ok(())
+            })
+        });
     }
 }
 
@@ -773,7 +1070,8 @@ macro_rules! fx_settings {
 }
 
 use spark_core::render::{
-    AutoExposure, Bloom, ChromaticAberration, ColorGrading, DepthOfField, FilmGrain, GiProbes, GiVolumes, MotionBlur, Ssao, Vignette,
+    AutoExposure, Bloom, ChromaticAberration, Clouds, ColorGrading, DepthOfField, DynamicResolution, FilmGrain, GiProbes, GiVolumes, Hdr,
+    LensFlare, Lut, MotionBlur, PostProcessing, Ssao, Vignette,
 };
 fx_settings!(Bloom, "bloom", { threshold: num, knee: num, strength: num, radius: num });
 fx_settings!(AutoExposure, "auto_exposure", {
@@ -788,6 +1086,77 @@ fx_settings!(ColorGrading, "color_grading", {
 fx_settings!(Vignette, "vignette", { strength: num, inner: num, outer: num, color: color });
 fx_settings!(FilmGrain, "film_grain", { strength: num, size: num });
 fx_settings!(ChromaticAberration, "chromatic_aberration", { amount: num, radial: flag });
+
+fx_settings!(DynamicResolution, "dynamic_resolution", { fps: num, min: num, max: num });
+fx_settings!(LensFlare, "lens_flare", {
+    strength: num, threshold: num, ghosts: count, spacing: num, halo: num, dispersion: num, tint: color,
+});
+
+impl FxSettings for Lut {
+    const NAME: &'static str = "lut";
+    const KEYS: &'static [&'static str] = &["texture", "strength"];
+
+    fn read(&mut self, key: &str, v: &Value, what: &str) -> LuaResult<()> {
+        match key {
+            // `lut_from_lua` reads it: a path needs the world.
+            "texture" => {}
+            _ => self.strength = to_num(v, what)?.clamp(0.0, 1.0),
+        }
+        Ok(())
+    }
+
+    fn write(&self, lua: &Lua, t: &Table) -> LuaResult<()> {
+        t.set("texture", self.texture.map(|id| lua.create_userdata(LuaTexture(id))).transpose()?)?;
+        t.set("strength", self.strength)
+    }
+}
+
+/// A color table: an image or its path, or `{ texture, strength }`.
+fn lut_from_lua(lua: &Lua, v: &Value, what: &str) -> LuaResult<Option<Lut>> {
+    let (mut lut, texture) = match v {
+        Value::Nil | Value::Boolean(false) => return Ok(None),
+        Value::Table(t) => (fx_from_lua::<Lut>(v)?.unwrap_or_default(), t.get::<Value>("texture")?),
+        other => (Lut::default(), other.clone()),
+    };
+    let texture = texture_arg(lua, &texture, what)?
+        .ok_or_else(|| rt(format!("{what}: expected a color table (a .cube file or a strip of N slices of N x N pixels)")))?;
+    with(lua, |w| {
+        let Some(image) = w.assets.texture(texture) else { return Err(rt(format!("{what}: the texture was unloaded"))) };
+        let n = image.height;
+        if n < 2 || image.width != n * n {
+            return Err(rt(format!(
+                "{what}: a color table is a strip of N slices of N x N pixels (such as 1024x32), got {}x{}",
+                image.width, image.height
+            )));
+        }
+        Ok(())
+    })?;
+    lut.texture = Some(texture);
+    Ok(Some(lut))
+}
+
+/// The effects of a post zone: the same tables `graphics` takes. `false` when `key` is not one of them.
+pub(crate) fn zone_effect(lua: &Lua, fx: &mut PostProcessing, key: &str, v: &Value) -> LuaResult<bool> {
+    match key {
+        "bloom" => fx.bloom = fx_from_lua(v)?,
+        "auto_exposure" => fx.auto_exposure = fx_from_lua(v)?,
+        "ssao" => fx.ssao = fx_from_lua(v)?,
+        "motion_blur" => fx.motion_blur = fx_from_lua(v)?,
+        "dof" => fx.dof = fx_from_lua(v)?,
+        "color_grading" => fx.color_grading = fx_from_lua(v)?,
+        "vignette" => fx.vignette = fx_from_lua(v)?,
+        "film_grain" => fx.film_grain = fx_from_lua(v)?,
+        "chromatic_aberration" => fx.chromatic_aberration = fx_from_lua(v)?,
+        "lens_flare" => fx.lens_flare = fx_from_lua(v)?,
+        "lut" => fx.lut = lut_from_lua(lua, v, "post_zones: lut")?,
+        _ => return Ok(false),
+    }
+    Ok(true)
+}
+
+/// Names [`zone_effect`] knows.
+pub(crate) const ZONE_EFFECTS: &str =
+    "bloom, auto_exposure, ssao, motion_blur, dof, color_grading, vignette, film_grain, chromatic_aberration, lens_flare, lut";
 
 impl FxSettings for GiProbes {
     const NAME: &'static str = "gi_probes";
@@ -824,6 +1193,75 @@ impl FxSettings for GiProbes {
         t.set("strength", fx_kind::num::write(lua, &self.strength)?)?;
         t.set("auto", fx_kind::flag::write(lua, &self.auto)?)?;
         Ok(())
+    }
+}
+
+impl FxSettings for Hdr {
+    const NAME: &'static str = "hdr";
+    const KEYS: &'static [&'static str] = &["white", "peak"];
+
+    fn read(&mut self, key: &str, v: &Value, what: &str) -> LuaResult<()> {
+        let n = fx_kind::num::read(v, what)?;
+        if !n.is_finite() {
+            return Err(rt(format!("{what}: expected a finite number")));
+        }
+        match key {
+            "white" => self.white = Some(n.clamp(40.0, 1000.0)),
+            "peak" => self.peak = Some(n.clamp(80.0, 10_000.0)),
+            _ => unreachable!("key checked against KEYS"),
+        }
+        Ok(())
+    }
+
+    fn write(&self, _: &Lua, t: &Table) -> LuaResult<()> {
+        t.set("white", self.white)?;
+        t.set("peak", self.peak)
+    }
+}
+
+impl FxSettings for Clouds {
+    const NAME: &'static str = "clouds";
+    const KEYS: &'static [&'static str] =
+        &["coverage", "density", "bottom", "top", "scale", "detail", "wind", "distance", "shadows", "brightness", "steps"];
+
+    fn read(&mut self, key: &str, v: &Value, what: &str) -> LuaResult<()> {
+        if key == "wind" {
+            let wind = fx_kind::point::read(v, what)?;
+            self.wind = spark_core::Vec2::new(wind.x, wind.z);
+            return Ok(());
+        }
+        let n = fx_kind::num::read(v, what)?;
+        if !n.is_finite() {
+            return Err(rt(format!("{what}: expected a finite number")));
+        }
+        match key {
+            "coverage" => self.coverage = n.clamp(0.0, 1.0),
+            "density" => self.density = n.clamp(0.0, 20.0),
+            "bottom" => self.bottom = n,
+            "top" => self.top = n,
+            "scale" => self.scale = n.clamp(100.0, 100_000.0),
+            "detail" => self.detail = n.clamp(0.0, 1.0),
+            "distance" => self.distance = n.clamp(1000.0, 200_000.0),
+            "shadows" => self.shadows = n.clamp(0.0, 1.0),
+            "brightness" => self.brightness = n.clamp(0.0, 100.0),
+            "steps" => self.steps = n.clamp(8.0, 256.0) as u32,
+            _ => unreachable!("key checked against KEYS"),
+        }
+        Ok(())
+    }
+
+    fn write(&self, lua: &Lua, t: &Table) -> LuaResult<()> {
+        t.set("coverage", self.coverage)?;
+        t.set("density", self.density)?;
+        t.set("bottom", self.bottom)?;
+        t.set("top", self.top)?;
+        t.set("scale", self.scale)?;
+        t.set("detail", self.detail)?;
+        t.set("wind", fx_kind::point::write(lua, &spark_core::Vec3::new(self.wind.x, 0.0, self.wind.y))?)?;
+        t.set("distance", self.distance)?;
+        t.set("shadows", self.shadows)?;
+        t.set("brightness", self.brightness)?;
+        t.set("steps", self.steps)
     }
 }
 

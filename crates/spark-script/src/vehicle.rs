@@ -1,10 +1,10 @@
-//! `vehicle.attach(obj, { ... })`: a raycast-wheel car on an object with a dynamic body.
+//! `vehicle.attach(obj, { ... })`: a car, a tank, a motorcycle, a boat or a plane on an object with a dynamic body.
 //!
 //! Inputs are clamped on write, the state (`speed`, `wheels`) is read-only, and every rejection is a plain Lua error.
 //! The component itself lives on the object (`spark_core::vehicle::Vehicle`); the physics backend reads it every step.
 
 use mlua::{Lua, MetaMethod, Table, UserData, UserDataFields, UserDataMethods, Value};
-use spark_core::vehicle::{Differential, Drivetrain, Tire, TorquePoint, Vehicle, VehicleTuning, Wheel};
+use spark_core::vehicle::{Balance, Differential, Drivetrain, Thruster, Tire, TorquePoint, Tracks, Vehicle, VehicleTuning, Wheel, Wing};
 use spark_core::{BodyKind, ObjectId};
 
 use crate::convert::*;
@@ -12,7 +12,8 @@ use crate::names;
 use crate::types::Obj;
 
 /// Every key `vehicle.attach` accepts.
-const VEHICLE_KEYS: &[&str] = &["wheels", "engine_force", "brake_force", "max_steer", "grip", "drivetrain"];
+const VEHICLE_KEYS: &[&str] =
+    &["wheels", "engine_force", "brake_force", "max_steer", "grip", "drivetrain", "tracks", "balance", "thrusters", "wings"];
 /// Every key of one wheel table.
 const WHEEL_KEYS: &[&str] = &["position", "radius", "suspension_rest", "stiffness", "damping", "steer", "drive", "brake"];
 /// Every key of the `drivetrain` table.
@@ -42,13 +43,6 @@ const DRIVETRAIN_KEYS: &[&str] = &[
 const TIRE_KEYS: &[&str] = &["b", "c", "d", "e", "longitudinal_b", "load_sensitivity"];
 /// Every key of one engine torque curve point.
 const TORQUE_KEYS: &[&str] = &["rpm", "torque"];
-
-/// What `attach` parsed: a list of wheels, the tuning and the optional drivetrain.
-struct Spec {
-    wheels: Vec<Wheel>,
-    tuning: VehicleTuning,
-    drivetrain: Option<Drivetrain>,
-}
 
 fn object(v: &Value, what: &str) -> LuaResult<ObjectId> {
     if let Value::UserData(ud) = v
@@ -265,8 +259,20 @@ fn drivetrain(t: &Table, what: &str) -> LuaResult<Drivetrain> {
     Ok(drivetrain)
 }
 
-fn parse(t: &Table, what: &str) -> LuaResult<Spec> {
+/// A table of settings, or `true` for the usual ones.
+fn part<T: spark_reflect::Reflect + Default>(v: &Value, what: &str) -> LuaResult<Option<T>> {
+    match v {
+        Value::Boolean(on) => Ok(on.then(T::default)),
+        _ => {
+            let value = crate::object_scripts::lua_to_prop(v, what, 0)?;
+            T::from_value(&value).map(Some).map_err(|e| rt(format!("{what}: {e}")))
+        }
+    }
+}
+
+fn parse(t: &Table, what: &str) -> LuaResult<Vehicle> {
     let mut wheels = None;
+    let (mut tracks, mut balance, mut thrusters, mut wings) = (None, None, Vec::new(), Vec::new());
     let mut tuning = VehicleTuning::default();
     let mut drivetrain = None;
     for pair in t.pairs::<String, Value>() {
@@ -284,6 +290,10 @@ fn parse(t: &Table, what: &str) -> LuaResult<Spec> {
                 };
                 drivetrain = Some(crate::vehicle::drivetrain(t, &at)?);
             }
+            "tracks" => tracks = part::<Tracks>(&value, &at)?,
+            "balance" => balance = part::<Balance>(&value, &at)?,
+            "thrusters" => thrusters = crate::model::bone_rules::<Thruster>(Some(value), &at)?,
+            "wings" => wings = crate::model::bone_rules::<Wing>(Some(value), &at)?,
             _ => {
                 return Err(rt(format!(
                     "{what}: unknown key '{key}'{} (allowed: {})",
@@ -293,14 +303,23 @@ fn parse(t: &Table, what: &str) -> LuaResult<Spec> {
             }
         }
     }
-    let wheels = wheels.ok_or_else(|| rt(format!("{what}: wheels is required (a list of wheel tables)")))?;
-    Ok(Spec { wheels, tuning, drivetrain })
+    let wheels = match wheels {
+        Some(wheels) => wheels,
+        None if !thrusters.is_empty() || !wings.is_empty() => Vec::new(),
+        None => return Err(rt(format!("{what}: needs wheels (a list of wheel tables), thrusters or wings"))),
+    };
+    let mut vehicle = Vehicle::new(wheels, tuning);
+    if let Some(drivetrain) = drivetrain {
+        vehicle = vehicle.with_drivetrain(drivetrain);
+    }
+    (vehicle.tracks, vehicle.balance, vehicle.thrusters, vehicle.wings) = (tracks, balance, thrusters, wings);
+    Ok(vehicle)
 }
 
 /// `vehicle.attach(obj, { wheels = { ... }, engine_force = ..., ... })`.
 fn attach(lua: &Lua, (obj, opts): (Value, Table)) -> LuaResult<LuaVehicle> {
     let id = object(&obj, "vehicle.attach")?;
-    let spec = parse(&opts, "vehicle.attach")?;
+    let vehicle = parse(&opts, "vehicle.attach")?;
     with(lua, |w| {
         let o = w.scene.get(id).ok_or_else(dead)?;
         if o.vehicle.is_some() {
@@ -319,10 +338,6 @@ fn attach(lua: &Lua, (obj, opts): (Value, Table)) -> LuaResult<LuaVehicle> {
                     "vehicle.attach: '{name}' has no body; add one with obj:add_body({{ type = \"dynamic\", mass = 1200, ... }})"
                 )));
             }
-        }
-        let mut vehicle = Vehicle::new(spec.wheels, spec.tuning);
-        if let Some(drivetrain) = spec.drivetrain {
-            vehicle = vehicle.with_drivetrain(drivetrain);
         }
         w.scene.get_mut(id).ok_or_else(dead)?.vehicle = Some(vehicle);
         Ok(LuaVehicle { id })
@@ -377,6 +392,11 @@ impl UserData for LuaVehicle {
         });
         f.add_field_method_get("steer", |lua, this| read(lua, this.id, |v| v.input.steer));
         f.add_field_method_set("steer", |lua, this, Num(v): Num| write(lua, this.id, |vehicle| vehicle.input.steer = v.clamp(-1.0, 1.0)));
+        f.add_field_method_get("pitch", |lua, this| read(lua, this.id, |v| v.input.pitch));
+        f.add_field_method_set("pitch", |lua, this, Num(v): Num| write(lua, this.id, |vehicle| vehicle.input.pitch = v.clamp(-1.0, 1.0)));
+        f.add_field_method_get("roll", |lua, this| read(lua, this.id, |v| v.input.roll));
+        f.add_field_method_set("roll", |lua, this, Num(v): Num| write(lua, this.id, |vehicle| vehicle.input.roll = v.clamp(-1.0, 1.0)));
+        f.add_field_method_get("stalled", |lua, this| read(lua, this.id, |v| v.stalled));
         f.add_field_method_get("brake", |lua, this| read(lua, this.id, |v| v.input.brake));
         f.add_field_method_set("brake", |lua, this, Num(v): Num| write(lua, this.id, |vehicle| vehicle.input.brake = v.clamp(0.0, 1.0)));
         f.add_field_method_get("handbrake", |lua, this| read(lua, this.id, |v| v.input.handbrake));
@@ -421,7 +441,7 @@ impl UserData for LuaVehicle {
             // `1.6` used to fail as "converting Lua number to i64" (mlua's type error), which sends the reader looking
             // for an integer type instead of saying a gear is a whole number.
             let gear = match gear {
-                Value::Integer(n) => n,
+                whole @ Value::Integer(_) => whole.as_i64().unwrap_or(0),
                 Value::Number(f) if f.fract() == 0.0 && f.is_finite() => f as i64,
                 Value::Number(f) => {
                     return Err(rt(format!("vehicle.shift: gear must be a whole number, got {f} (the gearbox clamps to -99 .. 99)")));

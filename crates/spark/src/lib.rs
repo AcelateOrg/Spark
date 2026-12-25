@@ -23,10 +23,15 @@
 mod accessibility;
 mod app;
 pub mod bench;
+mod crash_window;
+mod debug_host;
 mod devtools;
+mod extra_windows;
 pub mod input_script;
+mod recorder;
 
 pub use app::{App, HELP, RunArgs, THIRD_PARTY_LICENSES, with_sim_state};
+pub use crash_window::run_if_asked as show_crash_report;
 /// `graphics.debug_view` values (the `spark_core::render` module is shadowed here by the renderer crate).
 pub use spark_core::render::DebugView;
 pub use spark_core::*;
@@ -34,6 +39,9 @@ pub use spark_render::{FrameStats, GpuInfo, Renderer};
 
 /// Source commit embedded by the desktop release gate.
 pub const BUILD_REVISION: Option<&str> = option_env!("SPARK_BUILD_REVISION");
+
+/// Is in every program with the engine: `spark build --for` recognizes the player of another system by it.
+pub const PLAYER_MARK: &str = concat!("spark-player/", env!("CARGO_PKG_VERSION"), ";");
 
 pub use spark_audio as audio;
 pub use spark_physics as physics;

@@ -1,5 +1,6 @@
 //! Portable offline model artifacts. Untrusted artifacts are validated before publication.
 
+pub mod clusters;
 mod dependencies;
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -8,13 +9,17 @@ use std::path::{Path, PathBuf};
 use glam::{Vec2, Vec3};
 
 use crate::model::{Interpolation, Primitive, UNREAD_DEPENDENCY, check_tree, external_model_path};
-use crate::sink::{PreparedModel, PreparedModelWithStreams, SheenStreams};
+use crate::sink::{PreparedModel, PreparedModelWithStreams, SheenStreams, Uv2Streams};
 use dependencies::Dependencies;
 use spark_types::MeshId;
 use spark_types::clock::SystemTime;
-use spark_types::material::wire::SheenTable;
+use spark_types::material::TextureTransform;
+use spark_types::material::wire::{Extra, SheenTable};
 use spark_types::mesh::{Aabb, MeshData, ShapeHint, Vertex};
 
+/// Everything a primitive can need: other UV sets, coordinates per map, fields newer than the frozen material record.
+/// Written only for sources that use one of them ([`newer`]), so all other caches stay what they were.
+const FULL_MAGIC: &[u8; 8] = b"SPKMDL05";
 const SHEEN_MAGIC: &[u8; 8] = b"SPKMDL04";
 const MAGIC: &[u8; 8] = b"SPKMDL03";
 const LEGACY_MAGIC: &[u8; 8] = b"SPKMDL02";
@@ -22,11 +27,28 @@ const MAX_DECODED: usize = 512 * 1024 * 1024;
 const HEADER: usize = 41;
 pub type Simplifier = fn(&MeshData, usize, f32) -> Vec<u32>;
 
+/// What a model is imported with. Part of the cache: other options make it stale.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ImportOptions {
+    /// Simplified versions for distances.
+    pub lod: bool,
+    /// Virtual geometry, in a file of its own beside the cache ([`clusters`]).
+    pub clusters: bool,
+}
+
+impl ImportOptions {
+    fn flags(self) -> u8 {
+        u8::from(self.lod) | u8::from(self.clusters) << 1
+    }
+}
+
 pub struct ModelImportInfo<'a> {
     pub nodes: usize,
     pub clips: usize,
     pub base_triangles: usize,
     pub lod_levels: usize,
+    /// Meshes with virtual geometry, and the triangles their originals have.
+    pub clustered: (usize, u64),
     pub dependencies: &'a BTreeMap<String, [u8; 32]>,
 }
 
@@ -58,6 +80,7 @@ impl PreparedModel {
             clips: self.model.clips.len(),
             base_triangles,
             lod_levels,
+            clustered: (self.clusters.len(), self.clusters.values().map(|c| c.table.triangles).sum()),
             dependencies: &self.model.dependencies,
         }
     }
@@ -71,7 +94,7 @@ impl PreparedModelWithStreams {
 }
 
 /// Model sources accepted by the cache compiler and the project import profile.
-pub const SOURCE_EXTENSIONS: &[&str] = &["glb", "gltf"];
+pub const SOURCE_EXTENSIONS: &[&str] = &["glb", "gltf", "blend"];
 
 pub fn supported(path: &Path) -> bool {
     path.extension().and_then(|ext| ext.to_str()).is_some_and(|ext| SOURCE_EXTENSIONS.iter().any(|known| ext.eq_ignore_ascii_case(known)))
@@ -133,24 +156,69 @@ fn load_impl(
     if cancelled() {
         return Err("model loading cancelled".into());
     }
+    let bytes = &*crate::blend::source(&path, bytes, cancelled)?;
     if let Some(cache) = runtime_cache_path(root, &path)
         && let Ok(encoded) = spark_types::vfs::read(&cache)
-        && let Some(model) = decode_with(&path, stamp, bytes, &encoded, with_streams, |file| read_dependency(&path, file))
+        && let Some(mut model) = decode_with(&path, stamp, bytes, &encoded, with_streams, |file| read_dependency(&path, file))
     {
-        return Ok(model);
+        clusters::attach(&mut model.prepared, &cache, &encoded);
+        return Ok(named(refined(model, &path), bytes));
     }
-    PreparedModelWithStreams::read(path, stamp, bytes, cancelled, with_streams)
+    let source = path.clone();
+    PreparedModelWithStreams::read(path, stamp, bytes, cancelled, with_streams).map(|model| named(refined(model, &source), bytes))
 }
 
-pub fn is_current(path: &Path, source: &[u8], cache: &[u8], lod: bool) -> bool {
-    is_current_with(path, source, cache, lod, |file| read_dependency(path, file))
+/// The morph targets get the names most tools write next to a mesh (`extras.targetNames`).
+fn named(mut model: PreparedModelWithStreams, source: &[u8]) -> PreparedModelWithStreams {
+    use gltf::json;
+    if !model.prepared.model.meshes.iter().flatten().any(|p| !p.morph_targets.is_empty()) {
+        return model;
+    }
+    #[derive(Default, serde::Deserialize)]
+    #[serde(default)]
+    struct Source {
+        meshes: Vec<Mesh>,
+    }
+    #[derive(Default, serde::Deserialize)]
+    #[serde(default)]
+    struct Mesh {
+        extras: json::Value,
+    }
+    let glb = source.starts_with(b"glTF").then(|| gltf::Glb::from_slice(source).ok()).flatten();
+    let text = glb.as_ref().map_or(source, |g| g.json.as_ref());
+    let Ok(source) = json::deserialize::from_slice::<Source>(text) else { return model };
+    for (parts, mesh) in model.prepared.model.meshes.iter_mut().zip(&source.meshes) {
+        let Some(names) = mesh.extras.get("targetNames").and_then(|n| n.as_array()) else { continue };
+        for part in parts {
+            for (target, name) in part.morph_targets.iter_mut().zip(names) {
+                target.name = name.as_str().unwrap_or_default().to_string();
+            }
+        }
+    }
+    model
+}
+
+/// The clips as the settings file next to the model wants them. A cache holds them as the source has them.
+pub fn refined(mut model: PreparedModelWithStreams, path: &Path) -> PreparedModelWithStreams {
+    crate::clips::refine(&mut model.prepared.model, path);
+    model
+}
+
+pub fn is_current(path: &Path, source: &[u8], cache: &[u8], options: ImportOptions) -> bool {
+    is_current_with(path, source, cache, options, |file| read_dependency(path, file))
 }
 
 /// Validate a prepared model against one dependency source, e.g. the staged player pack.
 /// The callback receives the model's parent joined with a validated relative path.
 /// A missing dependency invalidates this cache; no fallback to the authoring directory.
-pub fn is_current_with(path: &Path, source: &[u8], cache: &[u8], lod: bool, read: impl FnMut(&Path) -> Option<Vec<u8>>) -> bool {
-    cache.get(40) == Some(&u8::from(lod)) && decode_with(path, None, source, cache, true, read).is_some()
+pub fn is_current_with(
+    path: &Path,
+    source: &[u8],
+    cache: &[u8],
+    options: ImportOptions,
+    read: impl FnMut(&Path) -> Option<Vec<u8>>,
+) -> bool {
+    cache.get(40) == Some(&options.flags()) && decode_with(path, None, source, cache, true, read).is_some()
 }
 
 pub fn decode(path: &Path, stamp: Option<SystemTime>, source: &[u8], cache: &[u8]) -> Option<PreparedModel> {
@@ -190,7 +258,10 @@ fn decode_v2(raw: &[u8]) -> Option<(PreparedModel, usize)> {
             (MeshData { vertices, indices, shape }, bounds)
         })
         .collect();
-    Some((PreparedModel { path: PathBuf::new(), stamp: None, model, meshes, textures }, read))
+    Some((
+        PreparedModel { path: PathBuf::new(), stamp: None, model, meshes, textures, uv2: Uv2Streams::new(), clusters: Default::default() },
+        read,
+    ))
 }
 
 fn decode_with(
@@ -203,18 +274,24 @@ fn decode_with(
 ) -> Option<PreparedModelWithStreams> {
     let legacy = cache.starts_with(LEGACY_MAGIC);
     let with_sheen = cache.starts_with(SHEEN_MAGIC);
+    let full = cache.starts_with(FULL_MAGIC);
     if !supported(path)
         || cache.len() < HEADER
-        || (!legacy && !with_sheen && !cache.starts_with(MAGIC))
+        || (!legacy && !with_sheen && !full && !cache.starts_with(MAGIC))
         || cache[8..40] != fingerprint(source)
-        || cache[40] > 1
+        || cache[40] > 3
     {
         return None;
     }
     let raw = miniz_oxide::inflate::decompress_to_vec_zlib_with_limit(&cache[HEADER..], MAX_DECODED).ok()?;
     let config = bincode::config::standard().with_limit::<MAX_DECODED>();
+    let mut sheen_uvs = SheenStreams::new();
     let (mut model, read) = if legacy {
         decode_v2(&raw)?
+    } else if full {
+        let ((mut prepared, parts), read) = bincode::serde::decode_from_slice::<(PreparedModel, Parts), _>(&raw, config).ok()?;
+        sheen_uvs = parts.restore(&mut prepared)?;
+        (prepared, read)
     } else if with_sheen {
         let ((mut prepared, layers), read) = bincode::serde::decode_from_slice::<(PreparedModel, SheenTable), _>(&raw, config).ok()?;
         layers.restore(prepared.model.meshes.iter_mut().flatten().map(|p| &mut p.material).enumerate()).ok()?;
@@ -225,8 +302,22 @@ fn decode_with(
     if read != raw.len() || !valid(&model) {
         return None;
     }
+    // This format has nothing to rebuild from the source: only what the source refers to must still be there.
+    if full {
+        spark_types::panics::caught(|| -> Result<(), String> {
+            check_source(source, &mut model, false, None, None)?;
+            Dependencies::new(path, &mut dependency).finish(&model.model.dependencies)
+        })
+        .ok()?
+        .ok()?;
+        if !with_streams && !sheen_uvs.is_empty() {
+            return None;
+        }
+        model.path = path.to_path_buf();
+        model.stamp = stamp;
+        return Some(PreparedModelWithStreams { prepared: model, sheen_uvs });
+    }
     // An older SPKMDL02 may have cached the runtime fallback, even with a matching image hash.
-    let mut sheen_uvs = SheenStreams::new();
     let notices = spark_types::panics::caught(|| {
         let inputs = Dependencies::new(path, &mut dependency);
         check_source(source, &mut model, legacy, with_streams.then_some(&mut sheen_uvs), Some(inputs))
@@ -263,8 +354,11 @@ fn check_source(
         materials: Vec<json::Material>,
         textures: Vec<json::Texture>,
         images: Vec<json::Image>,
+        scenes: Vec<json::Scene>,
         #[serde(rename = "extensionsRequired")]
         required: Vec<String>,
+        #[serde(rename = "extensionsUsed")]
+        used: Vec<String>,
     }
 
     let model = &mut prepared.model;
@@ -275,17 +369,19 @@ fn check_source(
     } else {
         (source, None)
     };
-    let refs: References = json::deserialize::from_slice(bytes).map_err(|_| "invalid glTF materials")?;
+    let mut refs: References = json::deserialize::from_slice(bytes).map_err(|_| "invalid glTF materials")?;
+    crate::model::prepare_textures(&mut refs.textures)?;
     let sheen_required = refs.required.iter().any(|e| e == SHEEN);
     let transform_required = refs.required.iter().any(|e| e == TEXTURE_TRANSFORM);
-    if transform_required {
-        crate::model::sheen::check_transform_scope(&refs.materials)?;
-    }
     // Same required-extension allowlist as gltf::Document::from_json on a cold load.
     for name in &refs.required {
-        if name != SHEEN && name != TEXTURE_TRANSFORM && !json::extensions::ENABLED_EXTENSIONS.contains(&name.as_str()) {
+        if !crate::model::understands(name) {
             return Err(format!("unsupported required extension {name}"));
         }
+    }
+    // Only the caches of older importers come with their inputs: they know nothing of what `newer` asks for.
+    if inputs.is_some() && newer(&refs.meshes, &refs.materials, &refs.used, refs.scenes.len())? {
+        return Err("a cache of an importer that ignored a part of this model".into());
     }
     // Only warm, stream-aware loads need an accessor index. The source and external
     // buffers are already covered by the existing cache hashes.
@@ -306,7 +402,7 @@ fn check_source(
     let mut baked = model.meshes.iter_mut().flatten().enumerate();
     for primitive in primitives {
         let source_primitive = source_primitives.next();
-        if primitive.mode != Checked::Valid(json::mesh::Mode::Triangles) {
+        if !matches!(primitive.mode, Checked::Valid(mode) if crate::model::read::has_triangles(mode)) {
             continue;
         }
         // The old importer ignored COLOR_0 even when the source hash matched. Reload
@@ -353,7 +449,7 @@ fn check_source(
                     let Some(accessor) = alternate_accessor(p, set, asset.skin.is_some()) else { return Ok(false) };
                     inputs.prepare(&accessor, &model.dependencies)?;
                     let buffers = &*inputs;
-                    alternate_uv(&mut sheen_uvs, &generated.vertices, slot, set, p, &accessor, |b| buffers.buffer(b, bin))
+                    alternate_uv(&mut sheen_uvs, &generated.vertices, slot, set, &accessor, false, |b| buffers.buffer(b, bin))
                 })?;
                 *uv = transform;
                 if let Some(notice) = notice {
@@ -440,6 +536,85 @@ fn check_source(
         inputs.finish(&model.dependencies)?;
     }
     Ok(notices)
+}
+
+/// Whether a model uses something that importers before `SPKMDL05` left out or refused.
+fn newer(meshes: &[gltf::json::Mesh], materials: &[gltf::json::Material], used: &[String], scenes: usize) -> Result<bool, String> {
+    use crate::model::{ANISOTROPY, EMISSIVE_STRENGTH, IRIDESCENCE, read::QUANTIZATION, sheen::SHEEN, uvs::Slots};
+    use gltf::json::{mesh::Mode, validation::Checked};
+    if scenes > 1 || used.iter().any(|e| e == QUANTIZATION) {
+        return Ok(true);
+    }
+    for m in materials {
+        let others = m.extensions.as_ref().map(|e| &e.others);
+        if !Slots::read(m)?.plain()
+            || others.is_some_and(|e| [ANISOTROPY, EMISSIVE_STRENGTH, IRIDESCENCE].iter().any(|k| e.contains_key(*k)))
+        {
+            return Ok(true);
+        }
+    }
+    let alternate_fabric = |material: Option<gltf::json::Index<gltf::json::Material>>| {
+        let sheen = material.and_then(|id| materials.get(id.value())).and_then(|m| m.extensions.as_ref()).and_then(|e| e.others.get(SHEEN));
+        sheen
+            .and_then(|ext| Sheen::read(ext, false).ok().flatten())
+            .is_some_and(|s| [s.sheen_color_texture, s.sheen_roughness_texture].into_iter().flatten().any(|t| t.alternate()))
+    };
+    use crate::model::sheen::Sheen;
+    Ok(meshes.iter().flat_map(|m| &m.primitives).any(|p| {
+        matches!(p.mode, Checked::Valid(Mode::TriangleStrip | Mode::TriangleFan))
+            || p.attributes.contains_key(&Checked::Valid(gltf::Semantic::Joints(1)))
+            || p.targets.as_ref().is_some_and(|t| !t.is_empty()) && alternate_fabric(p.material)
+    }))
+}
+
+/// What [`FULL_MAGIC`] stores beside the model. Materials are counted through all meshes, streams name their mesh.
+#[derive(Default, serde::Serialize, serde::Deserialize)]
+struct Parts {
+    sheen: Option<SheenTable>,
+    sheen_uv: Vec<(usize, [TextureTransform; 2])>,
+    extra: Vec<(usize, Extra)>,
+    sheen_uvs: Vec<(MeshId, Box<[[f32; 4]]>)>,
+    uv2: Vec<(MeshId, Box<[[f32; 2]]>)>,
+}
+
+impl Parts {
+    fn capture(prepared: &PreparedModel, streams: &SheenStreams) -> Self {
+        let materials = || prepared.model.meshes.iter().flatten().map(|p| &p.material).enumerate();
+        let sheen = SheenTable::capture(materials());
+        Self {
+            sheen: (!sheen.is_empty()).then_some(sheen),
+            sheen_uv: materials().map(|(i, m)| (i, m.sheen_uv())).filter(|(_, uv)| *uv != [TextureTransform::IDENTITY; 2]).collect(),
+            extra: materials().filter_map(|(i, m)| Some((i, Extra::capture(m)?))).collect(),
+            sheen_uvs: streams.iter().map(|(id, uvs)| (*id, uvs.clone())).collect(),
+            uv2: prepared.uv2.iter().map(|(id, uvs)| (*id, uvs.clone())).collect(),
+        }
+    }
+
+    /// `None`: the file was damaged.
+    fn restore(self, prepared: &mut PreparedModel) -> Option<SheenStreams> {
+        let mut materials: Vec<_> = prepared.model.meshes.iter_mut().flatten().map(|p| &mut p.material).collect();
+        if let Some(sheen) = self.sheen {
+            sheen.restore(materials.iter_mut().map(|m| &mut **m).enumerate()).ok()?;
+        }
+        for (i, uv) in self.sheen_uv {
+            if !uv.iter().all(|t| t.is_finite()) {
+                return None;
+            }
+            let m = materials.get_mut(i)?;
+            [m.sheen_color_uv, m.sheen_roughness_uv] = uv;
+        }
+        for (i, extra) in self.extra {
+            extra.restore(materials.get_mut(i)?);
+        }
+        let fits = |id: MeshId, count: usize| prepared.meshes.get(id.0 as usize).is_some_and(|(mesh, _)| mesh.vertices.len() == count);
+        if self.sheen_uvs.iter().any(|(id, uvs)| !fits(*id, uvs.len()) || !uvs.iter().flatten().all(|v| v.is_finite()))
+            || self.uv2.iter().any(|(id, uvs)| !fits(*id, uvs.len()) || !uvs.iter().flatten().all(|v| v.is_finite()))
+        {
+            return None;
+        }
+        prepared.uv2 = self.uv2.into_iter().collect();
+        Some(self.sheen_uvs.into_iter().collect())
+    }
 }
 
 fn valid(prepared: &PreparedModel) -> bool {
@@ -540,7 +715,26 @@ fn valid(prepared: &PreparedModel) -> bool {
 }
 
 pub fn compile(path: &Path, source: &[u8], simplify: Option<Simplifier>) -> Result<Vec<u8>, String> {
-    let (mut prepared, streams) = PreparedModelWithStreams::from_bytes(path.to_path_buf(), None, source)?.into_parts();
+    compile_with(path, source, simplify, None)
+}
+
+/// The cache of a model with virtual geometry and the contents of the cluster file beside it. Without the clusters the
+/// model still loads, with the coarse meshes that stand in for them.
+pub fn compile_clustered(path: &Path, source: &[u8], simplify: Option<Simplifier>) -> Result<(Vec<u8>, Vec<u8>), String> {
+    let mut built = clusters::Meshes::new();
+    let model = compile_with(path, source, simplify, Some(&mut built))?;
+    let file = clusters::encode(&model, built)?;
+    Ok((model, file))
+}
+
+fn compile_with(
+    path: &Path,
+    source: &[u8],
+    simplify: Option<Simplifier>,
+    clusters: Option<&mut clusters::Meshes>,
+) -> Result<Vec<u8>, String> {
+    let options = ImportOptions { lod: simplify.is_some(), clusters: clusters.is_some() };
+    let (mut prepared, mut streams) = PreparedModelWithStreams::from_bytes(path.to_path_buf(), None, source)?.into_parts();
     if let Some((name, _)) = prepared.model.dependencies.iter().find(|(_, hash)| **hash == UNREAD_DEPENDENCY) {
         return Err(format!("cannot cache model '{}': failed to read external dependency '{name}'", path.display()));
     }
@@ -552,8 +746,19 @@ pub fn compile(path: &Path, source: &[u8], simplify: Option<Simplifier>) -> Resu
             .map_err(|_| "malformed glTF material data")?
             .map_err(|error| format!("cannot cache model '{}': {error}", path.display()))?;
     }
-    for (mesh, _) in &mut prepared.meshes {
-        bake_tangents(mesh);
+    for primitive in prepared.model.meshes.iter().flatten() {
+        // The tangents belong to the normal map: they follow the coordinates it is read with.
+        let map = primitive.material.map_uvs.table().normal;
+        let uv2 = prepared.uv2.get(&primitive.mesh).filter(|_| map.second);
+        let Some((mesh, _)) = prepared.meshes.get_mut(primitive.mesh.0 as usize) else { continue };
+        let uvs: Vec<Vec2> = match uv2 {
+            Some(uv2) => uv2.iter().map(|uv| map.apply(Vec2::from(*uv))).collect(),
+            None => mesh.vertices.iter().map(|v| map.apply(Vec2::from(v.uv))).collect(),
+        };
+        bake_tangents_along(mesh, &uvs);
+    }
+    if let Some(built) = clusters {
+        *built = clusters::build(&mut prepared, &mut streams)?;
     }
     if let Some(simplify) = simplify {
         for primitive in prepared.model.meshes.iter_mut().flatten().filter(|primitive| supports_static_lod(primitive)) {
@@ -573,21 +778,37 @@ pub fn compile(path: &Path, source: &[u8], simplify: Option<Simplifier>) -> Resu
                 let indices = simplify(mesh, target, tolerance);
                 if !indices.is_empty() && indices.len() < last_count {
                     last_count = indices.len();
-                    generated.push((size * distance, compact(mesh, indices)));
+                    let uv2 = prepared.uv2.get(&primitive.mesh).map(|uvs| in_first_use_order(uvs, &indices));
+                    generated.push((size * distance, compact(mesh, indices), uv2));
                 }
             }
-            for (distance, mesh) in generated {
+            for (distance, mesh, uv2) in generated {
                 let id = MeshId(prepared.meshes.len() as u32);
+                if let Some(uv2) = uv2 {
+                    prepared.uv2.insert(id, uv2);
+                }
                 let bounds = mesh.bounds();
                 prepared.meshes.push((mesh, bounds));
                 primitive.lod.push((distance, id));
             }
         }
     }
-    encode(&prepared, source, simplify.is_some())
+    // The older formats look their extra coordinates up in the source, where a simplified mesh has no counterpart.
+    if options.clusters || (supported(path) && uses_newer(source)?) {
+        let parts = Parts::capture(&prepared, &streams);
+        let data = bincode::serde::encode_to_vec((&prepared, parts), bincode::config::standard()).map_err(|error| error.to_string())?;
+        return pack(FULL_MAGIC, data, source, options);
+    }
+    encode(&prepared, source, options)
 }
 
-fn encode(prepared: &PreparedModel, source: &[u8], lod: bool) -> Result<Vec<u8>, String> {
+fn uses_newer(source: &[u8]) -> Result<bool, String> {
+    let gltf = gltf::Gltf::from_slice_without_validation(source).map_err(|e| e.to_string())?;
+    let json = gltf.document.into_json();
+    newer(&json.meshes, &json.materials, &json.extensions_used, json.scenes.len())
+}
+
+fn encode(prepared: &PreparedModel, source: &[u8], options: ImportOptions) -> Result<Vec<u8>, String> {
     let sheen = SheenTable::capture(prepared.model.meshes.iter().flatten().map(|p| &p.material).enumerate());
     let config = bincode::config::standard();
     let (magic, data) = if sheen.is_empty() {
@@ -595,15 +816,24 @@ fn encode(prepared: &PreparedModel, source: &[u8], lod: bool) -> Result<Vec<u8>,
     } else {
         (SHEEN_MAGIC, bincode::serde::encode_to_vec((prepared, sheen), config))
     };
-    let data = data.map_err(|error| error.to_string())?;
+    pack(magic, data.map_err(|error| error.to_string())?, source, options)
+}
+
+fn pack(magic: &[u8; 8], data: Vec<u8>, source: &[u8], options: ImportOptions) -> Result<Vec<u8>, String> {
     if data.len() > MAX_DECODED {
         return Err(format!("prepared model is larger than {} MiB", MAX_DECODED >> 20));
     }
     let mut cache = magic.to_vec();
     cache.extend(fingerprint(source));
-    cache.push(u8::from(lod));
+    cache.push(options.flags());
     cache.extend(miniz_oxide::deflate::compress_to_vec_zlib(&data, 6));
     Ok(cache)
+}
+
+/// Data of the vertices that [`compact`] keeps, in the order it puts them.
+fn in_first_use_order<T: Copy>(data: &[T], indices: &[u32]) -> Box<[T]> {
+    let mut seen = vec![false; data.len()];
+    indices.iter().map(|&i| i as usize).filter(|&i| !std::mem::replace(&mut seen[i], true)).map(|i| data[i]).collect()
 }
 
 fn compact(source: &MeshData, mut indices: Vec<u32>) -> MeshData {
@@ -619,14 +849,15 @@ fn compact(source: &MeshData, mut indices: Vec<u32>) -> MeshData {
     MeshData::new(vertices, indices)
 }
 
-fn bake_tangents(mesh: &mut MeshData) {
+/// Tangents of the vertices that have none, along the texture that `uvs` lay on the mesh.
+fn bake_tangents_along(mesh: &mut MeshData, uvs: &[Vec2]) {
     let mut sums = vec![(Vec3::ZERO, Vec3::ZERO); mesh.vertices.len()];
     for &[a, b, c] in mesh.indices.as_chunks::<3>().0 {
         let [v0, v1, v2] = [a, b, c].map(|i| mesh.vertices[i as usize]);
         let p = Vec3::from_array(v0.position);
         let (x, y) = (Vec3::from_array(v1.position) - p, Vec3::from_array(v2.position) - p);
-        let uv = Vec2::from_array(v0.uv);
-        let (u, v) = (Vec2::from_array(v1.uv) - uv, Vec2::from_array(v2.uv) - uv);
+        let uv = uvs[a as usize];
+        let (u, v) = (uvs[b as usize] - uv, uvs[c as usize] - uv);
         let det = u.perp_dot(v);
         if det.abs() <= 1e-10 {
             continue;

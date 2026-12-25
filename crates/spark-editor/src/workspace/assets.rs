@@ -248,8 +248,9 @@ impl AssetPreviews {
                             let pin = profile.model(&key);
                             let label = match pin {
                                 None => t("asset.lod_default"),
-                                Some(ModelRule { lod: true }) => t("asset.lod_with"),
-                                Some(ModelRule { lod: false }) => t("asset.lod_without"),
+                                Some(ModelRule { clusters: true, .. }) => t("asset.virtual_with"),
+                                Some(ModelRule { lod: true, .. }) => t("asset.lod_with"),
+                                Some(ModelRule { lod: false, .. }) => t("asset.lod_without"),
                             };
                             (ImportPin::Model(pin), Some(label))
                         } else {
@@ -289,7 +290,7 @@ impl AssetPreviews {
             if let Preview::Model(p) = preview {
                 if dock_height >= 360. && ui.available_width() >= 180. {
                     ui.add_space(4.);
-                    theme::panel_header(ui, icon::MODEL, t("sections.geometry"), &fmt_bytes(p.size_on_disk), theme::ACCENT);
+                    theme::panel_header(ui, icon::MODEL, t("sections.geometry"), &crate::i18n::file_size(p.size_on_disk), theme::ACCENT);
                     let stats = &p.stats;
                     for (key, value) in [
                         ("sections.nodes", fmt_count(stats.nodes)),
@@ -639,14 +640,21 @@ fn model_bar(
         match profile {
             Ok(profile) => {
                 let expected = profile.model(key);
+                let clusters = expected.is_some_and(|rule| rule.clusters);
                 for (rule, label) in [
                     (None, t("asset.lod_auto")),
-                    (Some(ModelRule { lod: true }), t("asset.lod_on")),
-                    (Some(ModelRule { lod: false }), t("asset.lod_off")),
+                    (Some(ModelRule { lod: true, clusters }), t("asset.lod_on")),
+                    (Some(ModelRule { lod: false, clusters }), t("asset.lod_off")),
                 ] {
                     if ui.selectable_label(expected == rule, label).on_hover_text(t("asset.lod_hint")).clicked() && rule != expected {
                         actions.push(Action::ModelImport { model: model.to_owned(), expected, rule });
                     }
+                }
+                ui.separator();
+                let mut on = clusters;
+                if ui.checkbox(&mut on, t("asset.virtual")).on_hover_text(t("asset.virtual_hint")).changed() {
+                    let rule = Some(ModelRule { lod: expected.is_some_and(|rule| rule.lod), clusters: on });
+                    actions.push(Action::ModelImport { model: model.to_owned(), expected, rule });
                 }
             }
             Err(error) => {
@@ -698,7 +706,7 @@ fn resolved_line(resolved: &Resolved) -> Option<String> {
 
 /// One plain line about what the resolution found; matched so every field it can hold is used.
 fn asset_summary(info: &asset::AssetInfo) -> String {
-    let bytes = fmt_bytes(info.bytes);
+    let bytes = crate::i18n::file_size(info.bytes);
     match &info.state {
         asset::AssetState::Image { size: [w, h], format } => format!("{w} × {h} px · {format} · {bytes}"),
         asset::AssetState::Sound { duration, sample_rate, channels } => {
@@ -711,17 +719,6 @@ fn asset_summary(info: &asset::AssetInfo) -> String {
             fmt_count(*materials),
             clips.len()
         ),
-    }
-}
-
-fn fmt_bytes(n: u64) -> String {
-    let n = n as f64;
-    if n >= 1024.0 * 1024.0 {
-        format!("{:.1} MB", n / 1024.0 / 1024.0)
-    } else if n >= 1024.0 {
-        format!("{:.1} KB", n / 1024.0)
-    } else {
-        format!("{n} B")
     }
 }
 
@@ -760,8 +757,13 @@ fn wheel_steps(ui: &egui::Ui) -> f32 {
 }
 
 fn centered(ui: &mut egui::Ui, text: impl Into<egui::WidgetText>) {
-    let rect = ui.available_rect_before_wrap();
-    ui.put(rect, egui::Label::new(text).wrap());
+    // Not `Ui::put`: its layout stretches the letters of every wrapped line over the whole width.
+    let area = ui.available_rect_before_wrap();
+    let text = text.into();
+    let size = text.clone().into_galley(ui, Some(egui::TextWrapMode::Wrap), area.width(), egui::TextStyle::Body).size();
+    let rect = Rect::from_center_size(area.center(), egui::vec2(area.width(), size.y.min(area.height())));
+    let layout = egui::Layout::top_down(egui::Align::Center);
+    ui.scope_builder(egui::UiBuilder::new().max_rect(rect).layout(layout), |ui| ui.add(egui::Label::new(text).wrap()));
 }
 
 fn hint(painter: &egui::Painter, rect: Rect, text: &str) {
@@ -873,8 +875,8 @@ impl ImagePreview {
         let dims = self.image.as_ref().map(|i| i.size);
 
         let line = resolved_line(&self.info).unwrap_or_else(|| match dims {
-            Some([w, h]) => format!("{w} × {h} px · {}", fmt_bytes(self.size_on_disk)),
-            None => fmt_bytes(self.size_on_disk),
+            Some([w, h]) => format!("{w} × {h} px · {}", crate::i18n::file_size(self.size_on_disk)),
+            None => crate::i18n::file_size(self.size_on_disk),
         });
         ui.horizontal_wrapped(|ui| {
             if ui.selectable_label(self.zoom.is_none(), t("asset.fit")).on_hover_text(t("asset.fit_hint")).clicked() {
@@ -1204,7 +1206,7 @@ impl SoundPreview {
             let line = resolved_line(&self.info).or_else(|| {
                 let s = self.sound.as_ref()?;
                 let ch = if s.stereo { t("asset.stereo") } else { t("asset.mono") };
-                Some(format!("{} Hz · {ch} · {}", s.data.sample_rate, fmt_bytes(self.size_on_disk)))
+                Some(format!("{} Hz · {ch} · {}", s.data.sample_rate, crate::i18n::file_size(self.size_on_disk)))
             });
             if let Some(line) = line {
                 toolbar_info(ui, line);
@@ -1597,7 +1599,7 @@ impl ModelPreview {
         let (Some(world), Some(root)) = (&mut self.world, self.root) else { return };
         match clip.and_then(|c| self.clips.get(c)) {
             Some(anim::Clip { name, .. }) => {
-                let p = AnimParams { looping: true, speed: self.speed, fade: 0.0, restart: true };
+                let p = AnimParams { looping: true, speed: self.speed, fade: 0.0, restart: true, inertial: false };
                 if let Err(e) = engine::animation::play(world, root, name, p) {
                     log::warn!("{e}");
                 }
@@ -1768,7 +1770,7 @@ impl ModelPreview {
             if ui.button(t("explorer.open_external")).clicked() {
                 actions.push(Action::OpenExternal(self.path.clone()));
             }
-            toolbar_info(ui, fmt_bytes(self.size_on_disk));
+            toolbar_info(ui, crate::i18n::file_size(self.size_on_disk));
         });
 
         if self.job.is_some() {
@@ -1783,7 +1785,7 @@ impl ModelPreview {
             let mut time = engine::animation::time(world, root).clamp(0.0, *duration);
             ui.horizontal(|ui| {
                 ui.label(t("asset.animation_time"));
-                if ui.add(egui::Slider::new(&mut time, 0.0..=*duration).suffix(" s")).changed() {
+                if ui.add(egui::Slider::new(&mut time, 0.0..=*duration).suffix(format!(" {}", crate::i18n::t("units.s")))).changed() {
                     self.paused = true;
                     if let Err(e) = engine::animation::seek(world, root, time) {
                         log::warn!("cannot seek animation preview: {e}");

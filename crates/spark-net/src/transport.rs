@@ -3,7 +3,9 @@
 
 use std::collections::{BTreeMap, VecDeque};
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
+use std::time::Duration;
+
+use web_time::Instant;
 
 /// A peer as the transport sees it (the session gives out player numbers on top).
 pub type PeerId = u32;
@@ -101,8 +103,40 @@ pub trait Transport: Send {
     fn poll(&mut self, out: &mut Vec<TransportEvent>);
     fn disconnect(&mut self, peer: PeerId, reason: &str);
     fn stats(&self, peer: PeerId) -> Option<LinkStats>;
+    /// Bytes of reliable messages that wait for this peer. More than a few megabytes, and it is too slow.
+    fn queued(&self, _peer: PeerId) -> usize {
+        0
+    }
+    /// The key that tells this host from others, on an encrypted transport ([`crate::udp::Udp`]). A client: of the host it
+    /// is connected to.
+    #[cfg(not(target_arch = "wasm32"))]
+    fn host_key(&self) -> Option<crate::secure::HostKey> {
+        None
+    }
+    /// The address packets of a peer come from.
+    fn address(&self, _peer: PeerId) -> Option<std::net::IpAddr> {
+        None
+    }
     /// The peers connected now.
     fn peers(&self) -> Vec<PeerId>;
+    /// How long a client may need to reach its host.
+    fn patience(&self) -> Duration {
+        Duration::from_secs(5)
+    }
+    /// Keeps a host that takes nobody in yet known to its meeting server.
+    fn tend(&mut self) {}
+    /// Whether a meeting server carries the packets of a peer.
+    fn is_relayed(&self, _peer: PeerId) -> bool {
+        false
+    }
+    /// What the meeting server said to this host; `None` without one.
+    #[cfg(not(target_arch = "wasm32"))]
+    fn meeting(&self) -> Option<crate::meet::ServerState> {
+        None
+    }
+    /// One more address the meeting server may tell to guests.
+    #[cfg(not(target_arch = "wasm32"))]
+    fn offer(&mut self, _address: std::net::SocketAddrV4) {}
 }
 
 /// Bad network on purpose: latency, jitter, loss, duplication and reordering, deterministic from a seed. Applied by
@@ -302,6 +336,10 @@ impl Loopback {
 }
 
 impl Transport for Loopback {
+    fn address(&self, _: PeerId) -> Option<std::net::IpAddr> {
+        Some(std::net::Ipv4Addr::LOCALHOST.into())
+    }
+
     fn now(&self) -> Instant {
         let h = self.hub.lock().unwrap_or_else(|e| e.into_inner());
         h.started + h.now()

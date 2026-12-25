@@ -2,7 +2,7 @@
 
 > Limb, look-at and full-body IK on a model's bones, and feet planted on uneven ground.
 
-Spark 1.0.1. Generated from `docs/api/_guide.md` and `docs/spark.d.luau`; do not edit this page. Change the
+Spark 1.0.2. Generated from `docs/api/_guide.md` and `docs/spark.d.luau`; do not edit this page. Change the
 source and run `SPARK_BLESS=1 cargo test -p spark-api`. Router: [SPARK_API.md](../SPARK_API.md); all names:
 [API_REFERENCE.md](../API_REFERENCE.md).
 
@@ -11,6 +11,11 @@ source and run `SPARK_BLESS=1 cargo test -p spark-api`. Router: [SPARK_API.md](.
 - `hero:ik("foot", { upper = "thigh.L", lower = "shin.L", tip = "foot.L", target = point, pole = point?, weight = 1 })` bends a limb to a
   target; `hero:ik("head", { bone = "head", target = enemy, axis = vec3(0, 0, -1), limit = 1.2 })` turns a bone to it. Set again to move the
   target; `hero:ik("foot", nil)` removes it.
+- `hero:ik("tail", { root = "tail.1", tip = "tail.9", target = point, pole = point?, weight = 1 })` bends a chain of any length (tails,
+  tentacles, spines, cranes) so that its last bone reaches the target; the bones between lean to `pole`.
+- `hero:ik("rope", { root = "bone.1", tip = "bone.20", spline = curve, offset = 0, twist = 0 })` lays a chain along a `Spline` in world
+  space. The first bone moves to the curve, `offset` metres from its start, and the bones keep their lengths; a chain longer
+  than the curve goes on straight. Raise `offset` every frame and the chain crawls along the curve.
 - `hero:foot_ik({ left = { upper = "thigh.L", lower = "shin.L", tip = "foot.L" }, right = { ... }, pelvis = "hips" })` plants the
   feet on stairs and slopes every frame: a ray from each animated foot finds the ground (physics bodies, `layers` to
   filter), the foot moves there (`foot_height` above, default 0.08 m) and tilts to the slope, and the pelvis lowers so the
@@ -31,10 +36,10 @@ Signatures, field names, defaults and units for the items on this page. The full
 ### `IkSpec` (type)
 
 ```luau
-type IkSpec = { target: vector | Object, weight: number?, upper: string?, lower: string?, tip: string?, pole: (vector | Object)?, bone: string?, axis: vector?, limit: number?, }
+type IkSpec = { target: (vector | Object)?, weight: number?, upper: string?, lower: string?, tip: string?, pole: (vector | Object)?, bone: string?, axis: vector?, limit: number?, root: string?, spline: Spline?, offset: number?, twist: number?, }
 ```
 
-- `target`: `vector | Object`
+- `target`: `(vector | Object)?`
 - `weight`: `number?`
 - `upper`: `string?`
 - `lower`: `string?`
@@ -43,6 +48,10 @@ type IkSpec = { target: vector | Object, weight: number?, upper: string?, lower:
 - `bone`: `string?`
 - `axis`: `vector?`
 - `limit`: `number?`
+- `root`: `string?` - the first bone of a chain of any length that ends at `tip` (up to 128 bones)
+- `spline`: `Spline?` - lays the chain `root`..`tip` along this curve in place of `target`; the curve is read at the call
+- `offset`: `number?` - metres from the start of the spline to the first bone (default 0)
+- `twist`: `number?` - radians the chain turns about the spline from its first bone to its last (default 0)
 
 ### `BodyIkTarget` (type)
 

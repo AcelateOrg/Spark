@@ -15,16 +15,84 @@ use crate::scene::{Object, ObjectId, Scene};
 use crate::time::Time;
 
 /// Window state a game can change at runtime. The app applies changes every frame.
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct WindowSettings {
     /// Borderless fullscreen on the current monitor (F11 / Alt+Enter toggle it too).
     pub fullscreen: bool,
+    /// Without the title bar and frame of the system.
+    pub borderless: bool,
+    /// One pending request: the window follows the mouse until its button is up. For a title bar the program draws.
+    pub drag: bool,
     /// Window title (`None` = the app's title).
     pub title: Option<String>,
     /// Minimum content size in logical pixels, or None for the platform default.
     pub min_size: Option<(u32, u32)>,
     /// One pending request for a content size in logical pixels.
     pub requested_size: Option<(u32, u32)>,
+    /// Shows whole frames at the pace of the monitor. The project file sets how a game starts.
+    pub vsync: bool,
+    /// Most frames per second; `None` = no limit.
+    pub max_fps: Option<f32>,
+    pub cursor: Cursor,
+    /// How many times brighter than white the monitor can show a picture now, set by the renderer; 1 without HDR.
+    pub headroom: f32,
+}
+
+impl Default for WindowSettings {
+    fn default() -> Self {
+        Self {
+            fullscreen: false,
+            borderless: false,
+            drag: false,
+            title: None,
+            min_size: None,
+            requested_size: None,
+            vsync: true,
+            max_fps: None,
+            cursor: Cursor::Arrow,
+            headroom: 1.0,
+        }
+    }
+}
+
+/// The mouse cursor over the game.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub enum Cursor {
+    #[default]
+    Arrow,
+    /// A cursor of the system by its CSS name, one of [`Cursor::SHAPES`].
+    Shape(String),
+    /// A picture, `size` logical pixels high; `hot` is the point that clicks, 0..1 of the picture.
+    Image { texture: crate::TextureId, size: f32, hot: [f32; 2] },
+    /// Not shown (a game that draws its own).
+    Hidden,
+}
+
+impl Cursor {
+    pub const SHAPES: [&'static str; 19] = [
+        "default",
+        "pointer",
+        "text",
+        "move",
+        "grab",
+        "grabbing",
+        "crosshair",
+        "wait",
+        "progress",
+        "help",
+        "not-allowed",
+        "all-scroll",
+        "ew-resize",
+        "ns-resize",
+        "nwse-resize",
+        "nesw-resize",
+        "zoom-in",
+        "zoom-out",
+        "copy",
+    ];
+
+    /// Largest picture, logical pixels.
+    pub const MAX_SIZE: f32 = 128.0;
 }
 
 /// An object script that failed (ADR 0005, section 4). The game keeps running; the script host reports it here so
@@ -66,14 +134,27 @@ pub struct ServeSettings {
 #[derive(Debug, Default)]
 pub struct World {
     pub scene: Scene,
+    /// How far the world was moved to stay near zero (see [`crate::origin`]).
+    pub origin: crate::origin::Origin,
     pub assets: Assets,
+    /// Which objects are drawn with `render.lightmap`.
+    pub lightmap: crate::lightmap::LightmapState,
     pub input: Input,
+    /// Language and texts.
+    pub locale: crate::locale::Locale,
+    pub subtitles: crate::subtitles::Subtitles,
+    /// Mouths that follow speech.
+    pub speakers: crate::lips::Speakers,
+    /// Commands and messages over the running game.
+    pub console: crate::console::Console,
     pub time: Time,
     /// Per-system CPU frame timing (disabled by default; enable it with
     /// [`crate::profile::FrameProfile::set_enabled`]).
     pub profile: crate::profile::FrameProfile,
     /// Resolution, texture sampling, custom shaders and post passes.
     pub render: RenderSettings,
+    /// What virtual geometry did in the last drawn frame.
+    pub virtual_stats: crate::render::VirtualStats,
     /// 3D physics: gravity, the pause switch, this frame's collision events, joints and the backend.
     /// Crate-private since ADR 0014 slice 2: outside `spark-core` the only path is [`World::physics`] and
     /// [`World::physics_mut`].
@@ -91,10 +172,15 @@ pub struct World {
     /// Largest compute storage binding accepted by the active renderer, in bytes.
     pub(crate) gpu_skinning_max_bytes: u64,
     pub(crate) gpu_skinning_max_workgroups: u32,
+    /// The renderer can trace rays (`graphics.rt_*`). False without one.
+    pub ray_tracing: bool,
     /// Particle emitters (see [`crate::particles`]).
     pub(crate) particles: crate::particles::Particles,
     /// Ribbons behind objects, camera-facing or flat on the ground (see [`crate::trail`]).
     pub trails: crate::trail::Trails,
+    pub sequences: crate::sequence::Sequences,
+    /// What the `sound` components of the objects play.
+    pub emitters: crate::audio::Emitters,
     /// World-space polyline ribbons made by scripts (see [`crate::trail`]).
     pub lines: crate::trail::Lines,
     /// `path.follow` runners (see [`crate::spline`]).
@@ -107,6 +193,32 @@ pub struct World {
     pub camera_rigs: crate::camera_rig::CameraRigs,
     /// Images projected onto surfaces (see [`crate::decal`]).
     pub decals: crate::decal::Decals,
+    /// Boxes with post effects of their own (see [`crate::zones`]).
+    pub post_zones: crate::zones::Zones<crate::zones::PostZone>,
+    /// Cameras besides the main one (see [`crate::view`]).
+    pub views: crate::zones::Zones<crate::view::CameraView>,
+    /// More windows of the system (see [`crate::windows`]).
+    pub windows: crate::windows::Windows,
+    /// Texts standing in the scene (see [`crate::label`]).
+    pub labels: crate::label::Labels,
+    /// Objects drawn as thousands of copies (see [`crate::instances`]).
+    pub instances: crate::instances::Instances,
+    /// People that walk by the thousand (see [`crate::crowd`]).
+    pub crowds: crate::crowd::Crowds,
+    /// Clothes that hang and swing on characters (see [`crate::garment`]).
+    pub garments: crate::garment::Garments,
+    /// Hair and fur that grow on meshes (see [`crate::hair`]).
+    pub hairs: crate::hair::Hairs,
+    /// The drawn surfaces of water volumes (see [`crate::water`]).
+    pub waters: crate::water::Surfaces,
+    /// What `water` and `foliage` components made (see [`crate::scenery`]).
+    pub scenery: crate::scenery::Scenery,
+    /// What `blocks` components made (see [`crate::blocks`]).
+    pub blocks: crate::blocks::BlockWorld,
+    /// What `solid` components made (see [`crate::solid`]).
+    pub solids: crate::solid::SolidWorld,
+    /// Clouds of local fog (see [`crate::zones`]).
+    pub fog_zones: crate::zones::Zones<crate::zones::FogZone>,
     /// Box-shaped scene captures reflected on the surfaces inside them (see [`crate::reflection_probe`]).
     pub reflection_probes: crate::reflection_probe::ReflectionProbes,
     /// Destructible objects, their debris and pending `broken` events (see [`crate::destruction`]).
@@ -119,6 +231,10 @@ pub struct World {
     pub(crate) nav: crate::nav::Nav,
     /// Playing video clips and their textures (see [`crate::video`]).
     pub video: crate::video::Videos,
+    /// Compute shaders: their buffers and what waits for the GPU.
+    pub compute: crate::compute::Compute,
+    /// A video of the run being written, and requests for one (ignored in tests and servers).
+    pub recording: crate::record::Recording,
     /// Fullscreen / title requests for the window (ignored in headless runs).
     pub window: WindowSettings,
     /// What the script host's streamed world (`world.stream`) is doing; empty until a game streamed a world.
@@ -314,6 +430,7 @@ impl World {
             // do not hold a borrow or dispatch its cleanup a second time.
             let oid = self.scene.retired()[index];
             self.animator.remove_object(oid);
+            self.sequences.remove_object(oid);
             self.destruction.remove_object(oid);
             self.nav.remove_object(oid);
             self.physics.remove_object(oid);
@@ -545,6 +662,7 @@ impl World {
         self.input.actions.clear();
         self.window.title = None;
         self.scene.reset();
+        crate::origin::clear(self);
         self.nodes.clear();
         self.prefabs.clear();
         self.script_failures.clear();
@@ -561,15 +679,30 @@ impl World {
         self.audio.clear_cache();
         // Videos own pinned textures: free them before the asset reload, or the textures would survive it.
         crate::video::clear(self);
+        self.compute.clear();
         self.assets.reload();
         self.animator.clear();
         crate::particles::clear(self);
         crate::trail::clear(self);
+        self.sequences.clear();
         self.path_followers.clear();
         crate::particles2d::clear(self);
         crate::skeleton2d::clear(self);
         self.camera_rigs.clear();
         self.decals.clear();
+        self.post_zones.clear();
+        self.fog_zones.clear();
+        self.views.clear();
+        self.windows.clear();
+        self.labels.clear();
+        self.instances.clear();
+        self.crowds.clear();
+        self.garments.clear();
+        self.hairs.clear();
+        self.waters.clear();
+        self.scenery.clear();
+        self.blocks.clear();
+        self.solids.clear();
         self.reflection_probes.clear();
         self.destruction.clear();
         self.terrains.clear();
@@ -579,6 +712,10 @@ impl World {
         self.canvas.reset();
         self.debug = crate::debug::DebugOverlay::default();
         self.ui = crate::ui::Ui::default();
+        self.locale = Default::default();
+        self.subtitles = Default::default();
+        self.speakers.forget();
+        self.window.cursor = Cursor::Arrow;
         self.stream = crate::stream::StreamStats::default();
     }
 }

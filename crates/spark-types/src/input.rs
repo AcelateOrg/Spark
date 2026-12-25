@@ -202,6 +202,8 @@ pub struct Gamepad {
     pressed: [bool; PAD_BUTTONS],
     released: [bool; PAD_BUTTONS],
     axes: [f32; PAD_AXES],
+    /// `None` without motion sensors, or until [`Input::want_motion`].
+    pub motion: Option<crate::pad_motion::Motion>,
 }
 
 impl Default for Gamepad {
@@ -214,6 +216,7 @@ impl Default for Gamepad {
             pressed: [false; PAD_BUTTONS],
             released: [false; PAD_BUTTONS],
             axes: [0.0; PAD_AXES],
+            motion: None,
         }
     }
 }
@@ -284,6 +287,9 @@ impl Default for DeadZone {
 pub struct Input {
     /// Named actions and what they are bound to.
     pub actions: crate::actions::Actions,
+    pub(crate) motors: crate::rumble::Motors,
+    /// The game reads motion sensors: only then are they turned on.
+    motion_wanted: bool,
     /// Window input is muted while the window is inactive or its debugger is paused.
     suspended: bool,
     /// Radial dead zone applied to the sticks before bindings see them.
@@ -322,6 +328,8 @@ pub struct Input {
     pub ime_committed: bool,
     /// Keys that went down or auto-repeated (key held) this frame.
     repeated: HashSet<Key>,
+    /// What the devices really say while [`Input::hide`] keeps it from the game.
+    behind: Option<Box<Input>>,
 }
 
 /// Pressed / released state of one frame (or of one fixed step).
@@ -377,6 +385,45 @@ impl Input {
             self.release_all();
         }
         self.suspended = suspended;
+    }
+
+    /// From here on nothing is pressed, typed or moved, until [`Input::show`]: something over the game listens instead.
+    pub fn hide(&mut self) {
+        if self.behind.is_some() {
+            return;
+        }
+        let mut blank = Self {
+            suspended: self.suspended,
+            dead_zone: self.dead_zone,
+            has_mouse_position: self.has_mouse_position,
+            mouse_position: self.mouse_position,
+            pads: self.pads.iter().map(|p| Gamepad { id: p.id, name: p.name.clone(), ..Default::default() }).collect(),
+            ..Default::default()
+        };
+        blank.trade(self);
+        blank.behind = Some(Box::new(std::mem::take(self)));
+        *self = blank;
+    }
+
+    /// The devices are back, and what the game set meanwhile stays.
+    pub fn show(&mut self) {
+        if let Some(mut real) = self.behind.take() {
+            real.trade(self);
+            *self = *real;
+        }
+    }
+
+    /// What the devices say, hidden or not.
+    pub fn devices(&self) -> &Self {
+        self.behind.as_deref().unwrap_or(self)
+    }
+
+    /// Swaps what belongs to the game and not to the devices.
+    fn trade(&mut self, other: &mut Self) {
+        std::mem::swap(&mut self.actions, &mut other.actions);
+        std::mem::swap(&mut self.motors, &mut other.motors);
+        std::mem::swap(&mut self.lock_mouse, &mut other.lock_mouse);
+        std::mem::swap(&mut self.dead_zone, &mut other.dead_zone);
     }
 
     /// Held down right now.
@@ -468,6 +515,23 @@ impl Input {
     }
 
     /// Raw axis value: sticks -1..1 (Y up = +1), triggers 0..1. Triggers also act as `lt` / `rt` buttons.
+    /// Asks the window backend for the motion sensors.
+    pub fn want_motion(&mut self) {
+        self.motion_wanted = true;
+    }
+
+    pub fn motion_wanted(&self) -> bool {
+        self.motion_wanted
+    }
+
+    pub fn pad_motion_event(&mut self, id: usize, motion: crate::pad_motion::Motion) {
+        if !self.suspended
+            && let Some(p) = self.pads.iter_mut().find(|p| p.id == id)
+        {
+            p.motion = Some(motion);
+        }
+    }
+
     pub fn pad_axis_event(&mut self, id: usize, axis: PadAxis, value: f32) {
         if !self.suspended
             && let Some(p) = self.pads.iter_mut().find(|p| p.id == id)
@@ -709,6 +773,9 @@ impl Input {
                 p.button(b, false);
             }
             p.axes = [0.0; PAD_AXES];
+            if let Some(m) = &mut p.motion {
+                m.gyro = glam::Vec3::ZERO;
+            }
         }
     }
 }

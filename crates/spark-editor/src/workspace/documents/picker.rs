@@ -3,7 +3,7 @@
 
 use super::super::Action;
 use super::{
-    Document, api,
+    Document,
     navigation::{byte_at, current_selection, selection},
 };
 use crate::i18n::t;
@@ -41,7 +41,8 @@ pub(super) enum Request {
 
 fn suggestions(doc: &Document, byte: usize) -> Option<(Vec<Choice>, Range<usize>)> {
     let (replace, typed) = doc.navigation.index.completions(&doc.text, byte)?;
-    let canonical = api::canonical(typed);
+    let api = doc.navigation.index.api();
+    let canonical = api.canonical(typed);
     let qualified = canonical.contains(['.', ':']);
     let mut names = std::collections::BTreeMap::new();
     for symbol in &doc.navigation.index.symbols {
@@ -49,7 +50,7 @@ fn suggestions(doc: &Document, byte: usize) -> Option<(Vec<Choice>, Range<usize>
             names.insert(symbol.name.as_str(), symbol.label.as_str());
         }
     }
-    for (key, entry) in api::catalog() {
+    for (key, entry) in &api.catalog {
         if key.starts_with(&canonical) && (qualified || !key.contains(['.', ':'])) {
             names.entry(key.as_str()).or_insert(&entry.signature);
         }

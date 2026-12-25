@@ -146,6 +146,25 @@ impl MeshData {
         mesh
     }
 
+    /// The same mesh moved, turned and scaled.
+    pub fn transformed(&self, m: &Mat4) -> Self {
+        let normals = m.inverse().transpose();
+        let flipped = m.determinant() < 0.0;
+        let mut out = self.clone();
+        out.shape = ShapeHint::Custom;
+        for v in &mut out.vertices {
+            v.position = m.transform_point3(Vec3::from_array(v.position)).to_array();
+            v.normal = normals.transform_vector3(Vec3::from_array(v.normal)).normalize_or_zero().to_array();
+            let [x, y, z, w] = v.tangent;
+            let t = m.transform_vector3(Vec3::new(x, y, z)).normalize_or_zero();
+            v.tangent = [t.x, t.y, t.z, if flipped { -w } else { w }];
+        }
+        if flipped {
+            out.indices.as_chunks_mut::<3>().0.iter_mut().for_each(|t| t.swap(1, 2));
+        }
+        out
+    }
+
     pub fn bounds(&self) -> Aabb {
         Aabb::from_points(self.vertices.iter().map(|v| Vec3::from_array(v.position)))
     }

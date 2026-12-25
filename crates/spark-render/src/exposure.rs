@@ -43,10 +43,7 @@ struct MeterPipeline {
 
 impl MeterPipeline {
     fn new(device: &wgpu::Device) -> Self {
-        let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-            label: Some("spark exposure meter"),
-            source: wgpu::ShaderSource::Wgsl(include_str!("shaders/exposure.wgsl").into()),
-        });
+        let module = crate::gpu_util::wgsl(device, "spark exposure meter", include_str!("shaders/exposure.wgsl"));
         let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("spark exposure scene"),
             entries: &[wgpu::BindGroupLayoutEntry {
@@ -162,6 +159,11 @@ impl Exposure {
         let features = adapter.get_texture_format_features(METER_FORMAT);
         let meter_supported = features.allowed_usages.contains(wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC);
         Self { meter_supported, ..Self::default() }
+    }
+
+    /// The same meter for another camera, nothing measured yet.
+    pub(crate) fn fresh(&self) -> Self {
+        Self { meter_supported: self.meter_supported, ..Self::default() }
     }
 
     /// The multiplier `draw_scene` writes into the frame block: `2^EV`, or 1 when auto exposure is off.

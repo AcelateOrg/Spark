@@ -7,7 +7,7 @@ use super::{Action, Tab, Workspace, explorer, game, insert_presets, tab_visible}
 use crate::i18n::{t, tf};
 use crate::keys::{Cmd, Scope, with_keys};
 use crate::theme::{self, icon};
-use game::GameState;
+use game::{GameState, Platform};
 
 /// The work areas of the middle of the window.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -35,7 +35,7 @@ const GROUP_GAP: f32 = 10.0;
 const BRAND: f32 = 24.0;
 const TRANSPORT: f32 = 4.0 * BUTTON + 3.0 * GAP;
 const GLOBALS: f32 = 5.0 * BUTTON + 4.0 * GAP;
-pub(super) const MENU_KEYS: [&str; 5] = ["menu.file", "shell.edit", "menu.game", "menu.view", "menu.help"];
+pub(super) const MENU_KEYS: [&str; 6] = ["menu.file", "shell.edit", "menu.game", "menu.view", "menu.extensions", "menu.help"];
 
 impl BarPlan {
     fn fit(ui: &egui::Ui, bar: egui::Rect, project: &str) -> Self {
@@ -127,7 +127,9 @@ impl Workspace {
     /// Play can be starting while the old preview is still visible. All transport controls must
     /// target that same session, including while a previous external process is stopping.
     pub(super) fn transport_state(&self) -> GameState {
-        if self.viewport.is_starting_play() {
+        if self.debugger.paused() {
+            GameState::Paused
+        } else if self.viewport.is_starting_play() {
             GameState::Starting
         } else if self.viewport.is_paused() {
             GameState::Paused
@@ -144,8 +146,9 @@ impl Workspace {
         let recent = self.recent_work.as_ref().filter(|tab| tab_visible(&self.dock, tab));
         let current = self.focused_work();
         if self.scene_focus && self.editing_scene_visible() {
-            let scene_tab =
-                |tab: &&Tab| matches!(tab, Tab::SceneView | Tab::MaterialPreview | Tab::AnimationPreview | Tab::ParticlePreview);
+            let scene_tab = |tab: &&Tab| {
+                matches!(tab, Tab::SceneView | Tab::MaterialPreview | Tab::AnimationPreview | Tab::StateGraph | Tab::ParticlePreview)
+            };
             if let Some(tab) = current.filter(scene_tab).or_else(|| recent.filter(scene_tab)) {
                 return Some(tab);
             }
@@ -166,6 +169,7 @@ impl Workspace {
                     | Tab::SceneView
                     | Tab::MaterialPreview
                     | Tab::AnimationPreview
+                    | Tab::StateGraph
                     | Tab::ParticlePreview
                     | Tab::Start
                     | Tab::Doc(_)
@@ -189,7 +193,7 @@ impl Workspace {
     pub(super) fn work_area(&self) -> WorkArea {
         match self.work_tab() {
             Some(Tab::Viewport) => WorkArea::Game,
-            Some(Tab::SceneView | Tab::MaterialPreview | Tab::AnimationPreview | Tab::ParticlePreview) => WorkArea::Scene,
+            Some(Tab::SceneView | Tab::MaterialPreview | Tab::AnimationPreview | Tab::StateGraph | Tab::ParticlePreview) => WorkArea::Scene,
             Some(Tab::Asset(_)) => WorkArea::Asset,
             _ => WorkArea::Script,
         }
@@ -289,7 +293,7 @@ impl Workspace {
                 !checking,
                 Action::Check,
             ),
-            (icon::BUILD, write.unwrap_or_else(|| t("game.build_hint")).to_string(), write.is_none(), Action::Build),
+            (icon::BUILD, write.unwrap_or_else(|| t("game.build_hint")).to_string(), write.is_none(), Action::Build(Platform::Desktop)),
             (icon::ASSISTANT, with_keys(hint, Cmd::Assistant), true, Action::ShowTab(Tab::Assistant)),
             (icon::SETTINGS, with_keys(t("menu.settings"), Cmd::Settings), true, Action::Settings),
         ];
@@ -353,7 +357,10 @@ impl Workspace {
                 }
                 theme::divider(ui);
             }
-            let external = self.game.state();
+            let mut external = self.game.state();
+            if external == GameState::Running && !self.viewport.play_active() && self.debugger.paused() {
+                external = GameState::Paused;
+            }
             if external != GameState::Stopped {
                 let (color, state) = game::state_label(external);
                 let other_scene = self.scene.as_ref().is_some_and(|doc| !self.game.plays(&doc.game_path()));
@@ -391,7 +398,13 @@ impl Workspace {
                     .filter(|doc| tab_visible(&self.dock, &Tab::Doc(doc.path.clone())))
                     .map(|doc| {
                         let path = doc.path.strip_prefix(&self.project.root).unwrap_or(&doc.path).to_string_lossy().replace('\\', "/");
-                        let icon = if doc.is_tilemap() { icon::BODY_2D } else { icon::SCRIPT };
+                        let icon = if let Some((icon, _)) = doc.view_badge() {
+                            icon
+                        } else if doc.is_visual() {
+                            icon::BODY_2D
+                        } else {
+                            icon::SCRIPT
+                        };
                         (path.clone(), doc.is_dirty(), icon, path, Tab::Doc(doc.path.clone()))
                     })
             } else if self.scene_shortcuts() {
@@ -445,6 +458,22 @@ impl Workspace {
             if clickable(ui, small(format!("{} {log}", icon::CONSOLE), theme::TEXT_DIM)).on_hover_text(summary).clicked() {
                 actions.push(Action::ShowTab(Tab::Console));
             }
+            if let Some(status) = self.git.status()
+                && ui.available_width() > 300.0
+            {
+                let name = if status.branch.is_empty() { t("git.detached") } else { &status.branch };
+                let mut text = format!("{} {name}", icon::GIT);
+                for (sign, n) in [(icon::ARROW_UP, status.ahead), (icon::ARROW_DOWN, status.behind)] {
+                    if n > 0 {
+                        text.push_str(&format!(" {sign}{n}"));
+                    }
+                }
+                let color = if status.merging.is_some() { theme::WARN } else { theme::TEXT_DIM };
+                let hint = tf("git.status", &[("count", &status.files.len())]);
+                if clickable(ui, small(text, color)).on_hover_text(hint).clicked() {
+                    actions.push(Action::ShowTab(Tab::Git));
+                }
+            }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if ui.available_width() > 355.0 {
                     ui.label(small(format!("{} {}", t("app.name"), crate::VERSION), theme::TEXT_FAINT));
@@ -460,7 +489,9 @@ impl Workspace {
                     && work_area == WorkArea::Script
                     && ui.available_width() > 230.0
                 {
-                    if doc.is_tilemap() {
+                    if let Some((icon, name)) = doc.view_badge() {
+                        ui.label(small(format!("{icon}  {name}"), theme::TEXT_DIM));
+                    } else if doc.is_visual() {
                         ui.label(small(format!("{}  {}", icon::BODY_2D, t("tiles.status")), theme::TEXT_DIM));
                     } else {
                         ui.label(small(doc.lang.name().to_string(), theme::TEXT_DIM));
@@ -510,11 +541,19 @@ impl Workspace {
                 out.push(command(glyph, spec.cmd.label(), spec.cmd.keys(), Action::Cmd(spec.cmd)));
             }
         }
+        for entry in self.extensions.commands() {
+            out.push(command(entry.icon, &entry.key.1.clone(), entry.keys, Action::ExtensionCommand(entry.key)));
+        }
+        for (key, glyph, title) in self.extensions.panels() {
+            out.push(command(glyph, &tf("palette.show", &[("panel", &title)]), String::new(), Action::ShowTab(Tab::Extension(key))));
+        }
+        out.push(command(icon::COMPONENT, t("extensions.new"), String::new(), Action::NewExtension));
         if self.transport_state() == GameState::Stopped {
             out.push(command(icon::RUN, t("game.run_devtools"), String::new(), Action::Run));
         }
         out.push(command(icon::LIST, t("export.menu"), String::new(), Action::PreviewExport));
-        out.push(command(icon::BUILD, t("game.build"), String::new(), Action::Build));
+        out.push(command(icon::BUILD, t("game.build"), String::new(), Action::Build(Platform::Desktop)));
+        out.push(command(icon::BUILD, t("game.build_web"), String::new(), Action::Build(Platform::Browser)));
         if self.can_add_component() {
             out.push(command(icon::COMPONENT, t("inspector.add_component"), String::new(), Action::AddComponent));
         }
@@ -533,10 +572,15 @@ impl Workspace {
             (icon::CONSOLE, Tab::Console, "tab.console"),
             (icon::WARN, Tab::Problems, "tab.problems"),
             (icon::BUG, Tab::Debug, "tab.debug"),
+            (icon::BREAKPOINT, Tab::Debugger, "debugger.title"),
+            (icon::GIT, Tab::Git, "git.title"),
+            (icon::PREFAB, Tab::Packages, "packages.title"),
             (icon::PROFILER, Tab::Profiler, "tab.profiler"),
+            (icon::FIRST_FRAME, Tab::Timeline, "tab.timeline"),
             (icon::LIVE, Tab::Scene, "tab.scene"),
             (icon::MATERIAL, Tab::MaterialPreview, "tab.material_preview"),
             (icon::ANIMATOR, Tab::AnimationPreview, "tab.animation_preview"),
+            (icon::HIERARCHY, Tab::StateGraph, "tab.state_graph"),
             (icon::PARTICLES, Tab::ParticlePreview, "tab.particle_preview"),
         ] {
             out.push(command(glyph, &tf("palette.show", &[("panel", &t(key))]), String::new(), Action::ShowTab(tab)));

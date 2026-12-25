@@ -13,7 +13,9 @@ struct Frame {
     finish: vec4f,
     gravity_dt: vec4f,
     controls: vec4f, // drag multiplier, sprite columns, rows, number of incoming records
-    draw: vec4u, // allocated slots, sort enabled, reserved, reserved
+    draw: vec4u, // allocated slots, sort enabled, use the tables below, reserved
+    colors: array<vec4f, 33>, // over life, sRGB
+    sizes: array<vec4f, 9>, // factors over life, four each
 }
 // Packed Vertex: position[3], normal[3], uv[2], tangent[4], color[4]. Using vec3f fields
 // directly would give the second field 16-byte alignment, not the mesh's 12-byte offset.
@@ -85,13 +87,20 @@ fn simulate(@builtin(global_invocation_id) id: vec3u) {
 
     // Match the ordinary sprite shader, including sRGB fades, alpha in uv.x and the atlas.
     let age_fraction = age / life;
-    let half_size = max(0.0, mix(frame.right_size.w, frame.up_size.w, age_fraction)) * 0.5;
+    var half_size = max(0.0, mix(frame.right_size.w, frame.up_size.w, age_fraction)) * 0.5;
+    var rgba = frame.start + (frame.finish - frame.start) * age_fraction;
+    if frame.draw.z != 0u {
+        let at = age_fraction * 32.0;
+        let cell = min(u32(at), 31u);
+        let k = at - f32(cell);
+        rgba = mix(frame.colors[cell], frame.colors[cell + 1u], k);
+        half_size *= mix(frame.sizes[cell / 4u][cell % 4u], frame.sizes[(cell + 1u) / 4u][(cell + 1u) % 4u], k);
+    }
     let center = (frame.local_to_world * vec4f(p.position_age.xyz, 1.0)).xyz;
     let c = cos(p.turn.x);
     let s = sin(p.turn.x);
     let x = (frame.right_size.xyz * c + frame.up_size.xyz * s) * half_size;
     let y = (frame.up_size.xyz * c - frame.right_size.xyz * s) * half_size;
-    let rgba = frame.start + (frame.finish - frame.start) * age_fraction;
     let rgb = vec3f(linear(rgba.r), linear(rgba.g), linear(rgba.b));
     let alpha = floor(clamp(rgba.a, 0.0, 1.0) * 255.0 + 0.5) * 2.0;
     let grid = vec2u(frame.controls.yz);

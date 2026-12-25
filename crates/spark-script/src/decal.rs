@@ -7,7 +7,7 @@ use spark_core::{Color, Vec3};
 use crate::convert::*;
 
 /// Every key `decals.add` accepts.
-const KEYS: &str = "texture, position, normal, size, rotation, color";
+const KEYS: &str = "texture, position, normal, size, rotation, color, layers";
 
 /// A decal in the world. Fields read the current values; a removed (or pushed out) decal reads `alive = false`.
 pub(crate) struct LuaDecal(u64);
@@ -49,7 +49,11 @@ fn spec(lua: &Lua, opts: &Table) -> LuaResult<Decal> {
         Value::Nil | Value::Boolean(false) => None,
         v => Some(with(lua, |w| crate::draw::texture_of(w, &v, what))?),
     };
-    Ok(Decal { texture, position, normal, rotation, size, color })
+    let layers = match opts.get::<Value>("layers")? {
+        Value::Nil => spark_core::material::ALL_LAYERS,
+        v => to_layers(&v, "decals.add layers")?,
+    };
+    Ok(Decal { texture, position, normal, rotation, size, color, layers })
 }
 
 fn show(v: &Value) -> String {
@@ -70,6 +74,19 @@ impl UserData for LuaDecal {
             with(lua, |w| {
                 if let Some(decal) = w.decals.get_mut(this.0) {
                     decal.position = position;
+                }
+                Ok(())
+            })
+        });
+        f.add_field_method_get("layers", |lua, this| {
+            let layers = with(lua, |w| Ok(w.decals.get(this.0).map(|d| d.layers)))?;
+            layers.map_or(Ok(Value::Nil), |mask| layers_table(lua, mask))
+        });
+        f.add_field_method_set("layers", |lua, this, v: Value| {
+            let layers = to_layers(&v, "decal.layers")?;
+            with(lua, |w| {
+                if let Some(d) = w.decals.get_mut(this.0) {
+                    d.layers = layers;
                 }
                 Ok(())
             })

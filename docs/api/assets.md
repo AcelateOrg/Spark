@@ -2,7 +2,7 @@
 
 > Asset ids, texture import profiles, scenes and prefabs, localization and loading.
 
-Spark 1.0.1. Generated from `docs/api/_guide.md` and `docs/spark.d.luau`; do not edit this page. Change the
+Spark 1.0.2. Generated from `docs/api/_guide.md` and `docs/spark.d.luau`; do not edit this page. Change the
 source and run `SPARK_BLESS=1 cargo test -p spark-api`. Router: [SPARK_API.md](../SPARK_API.md); all names:
 [API_REFERENCE.md](../API_REFERENCE.md).
 
@@ -26,8 +26,9 @@ scene.save("levels/arena.scene")                                     -- ...is sa
 - `scene.save(path)` -> list of warnings. Writes every object and the environment; a prefab instance is written as
   `prefab = "..."` plus only what differs from a fresh instance (`[node.overrides]`), so a property set back to the prefab's
   value disappears from the file. Not available in a packed game (`spark build`); an object that cannot be saved (a mesh from
-  `Mesh.custom`, a texture handle) is an error that names it. The warnings list prefab changes a file cannot hold: a removed
-  or reparented prefab object, a removed component. If another Spark writer changes the destination during the call,
+  `Mesh.custom`, a texture handle) is an error that names it. A removed prefab object, one moved
+  inside its instance and a removed component are saved with the instance; the warnings list what a file cannot hold: a
+  prefab object moved out of its instance. If another Spark writer changes the destination during the call,
   the save raises an error without replacing its bytes. The comparison is with the file at the start of `scene.save`,
   not the file at an earlier `scene.load`.
 - Paths are relative to the game folder and cannot leave it. A missing or invalid file raises an error with the path (and the
@@ -174,7 +175,10 @@ writes, even with `--asset`. A valid rule with an out-of-date cache instead repo
 For a `.gltf` or `.glb`, `lod = true` requests simplified levels even without `--lod`; `false` keeps the base mesh
 even with `--lod`. Models with no rule still follow the flag. This only affects eligible static meshes, not
 skinned or morph-target geometry. `--json` reports `requested_lod` and `lod_source` on each pinned model. Check `import.lod_levels`
-for the actual result: a small mesh may need no extra levels. After changing a rule, refresh just that model
+for the actual result: a small mesh may need no extra levels.
+`virtual = true` (or `--virtual` for all models) builds [virtual geometry](render-settings.md) for the static meshes with
+1024 triangles and more; `import.virtual_meshes` counts them. The clusters go to a `.spvgm` file next to the `.spmdl` in
+the import cache and into the build. Keys may be combined: `{ lod = true, virtual = true }`; a key left out means false. After changing a rule, refresh just that model
 with `spark import . --asset models/bridge.glb` and verify with the same command plus `--check`.
 
 Run `spark import .` after saving the profile. `require_on_export` defaults to false. When true, a build checks the
@@ -195,6 +199,22 @@ if a saved scene requires a specific simplified mesh, reimport before loading th
   (logged once and reported as a `spark check` note if the key is reached during the check)
 - `tr("coins", { count = 3 })`: `{count}` in the text is replaced, `count` picks the plural form; `{{` is a brace
 - `locale.languages()`, `locale.has(key)`
+- Files per language: `locale.asset("voice/hi.ogg")` finds `voice/ru/hi.ogg` or `voice/hi.ru.ogg`; `sound.play("voice/hi.ogg", { voice = true })`
+  does it by itself and shows the `hi.srt` next to the recording
+
+### Subtitles
+
+```lua
+function start()
+    subtitles.show("Who goes there?", { speaker = "Guard", seconds = 2 })
+    subtitles.show("[footsteps]", { caption = true, from = vec3(-8, 0, 0) })   -- an arrow shows the side
+    subtitles.size, subtitles.background = 32, 0.8                             -- the settings of the player
+end
+```
+
+`subtitles.play("cutscenes/intro.srt")` shows the lines of an `.srt` or `.vtt` file, with `{ sound = handle }` along with that sound. A sound
+with a `caption` (in `sound.define`, `sounds.toml` or the options of `sound.play`) shows it whenever it is heard. `subtitles.enabled` and
+`subtitles.captions` turn speech and sounds off.
 
 ## API reference
 
@@ -241,10 +261,56 @@ locale.fallback: string
 locale.load(path: string, language: string?)
 locale.languages() -> { string }
 locale.has(key: string) -> boolean
+locale.asset(path: string) -> string
 ```
 
 - `language`: "en" until changed; "pt-BR" falls back to "pt", then to `fallback`
 - `load`: A `.csv` (key,en,ru,...) or a `.json` of one language (its name, or `language`).
+- `asset`: the file of an asset in the current language: for "voice/hi.ogg" in Russian "voice/ru/hi.ogg" or "voice/hi.ru.ogg", then the same in the fallback language, then the path itself
+
+### `subtitles` (table)
+
+Lines at the bottom of the screen, over everything. Texts may be keys of `locale`. The fields are the settings of the player.
+
+```luau
+subtitles.show(text: string, opts: SubtitleOptions?) -> number
+subtitles.play(path: string, opts: SubtitleOptions?) -> number
+subtitles.stop(id: number) -> boolean
+subtitles.playing(id: number) -> boolean
+subtitles.clear()
+subtitles.lines() -> { { id: number, text: string, speaker: string, left: number, caption: boolean } }
+subtitles.reset()
+subtitles.enabled: boolean
+subtitles.captions: boolean
+subtitles.speakers: boolean
+subtitles.size: number
+subtitles.background: number
+subtitles.width: number
+subtitles.bottom: number
+subtitles.rows: number
+subtitles.color: ColorLike
+```
+
+- `play`: the lines of an `.srt` or `.vtt` file, in the current language (see locale.asset)
+- `lines`: what is shown now, oldest first
+- `reset`: the settings a game starts with
+- `enabled`: false: nothing is drawn; `lines` still works for a game that draws its own
+- `background`: how dark the box behind a line is, 0..1
+- `width`: widest line and distance from the bottom, as parts of the screen
+- `rows`: most lines at once
+
+### `SubtitleOptions` (type)
+
+```luau
+type SubtitleOptions = { seconds: number?, speaker: string?, color: ColorLike?, from: (vector | Object)?, caption: boolean?, sound: Sound?, }
+```
+
+- `seconds`: `number?` - how long it stays (default: as long as it takes to read)
+- `speaker`: `string?`
+- `color`: `ColorLike?`
+- `from`: `(vector | Object)?` - where it comes from: an arrow shows the side while that is out of view
+- `caption`: `boolean?` - a sound and not speech: hidden while `subtitles.captions` is off
+- `sound`: `Sound?` - subtitles.play only: goes along with this sound
 
 ### `Loading` (class)
 
@@ -257,7 +323,7 @@ loading.failed: boolean
 loading.cancelled: boolean
 loading.error: string?
 loading.path: string
-loading.kind: "texture" | "model" | "text" | "compute" | "https" | "storage" | "dialog"
+loading.kind: "texture" | "model" | "virtual mesh" | "text" | "compute" | "https" | "storage" | "dialog"
 loading:cancel() -> boolean
 loading:get() -> any
 ```

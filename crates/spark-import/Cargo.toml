@@ -12,10 +12,13 @@ repository.workspace = true
 [dependencies]
 spark-codecs = { workspace = true }
 spark-types = { workspace = true }
+spark-clusters = { workspace = true }
 glam.workspace = true
+bytemuck.workspace = true
 serde.workspace = true
 bincode.workspace = true
 log.workspace = true
 image.workspace = true
 miniz_oxide = "0.8"
+toml = { version = "1", default-features = false, features = ["std", "serde", "parse"] }
 gltf = { version = "1.4", default-features = false, features = ["utils", "names", "extensions", "KHR_materials_unlit", "KHR_materials_pbrSpecularGlossiness", "KHR_materials_transmission", "KHR_materials_volume", "KHR_materials_ior"] }

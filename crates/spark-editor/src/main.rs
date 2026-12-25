@@ -24,8 +24,10 @@
 mod ai;
 mod app;
 mod brand;
+mod crash;
 mod dnd;
 mod drafts;
+mod extensions;
 mod i18n;
 mod keys;
 mod logcap;
@@ -49,6 +51,7 @@ use std::{cell::Cell, path::PathBuf, rc::Rc};
 use eframe::egui;
 
 const VERSION: &str = env!("CARGO_PKG_VERSION");
+const MERGE_FLAG: &str = "--merge-scene";
 
 fn main() -> eframe::Result {
     logcap::init("info,wgpu_core=warn,wgpu_hal=error,naga=warn,egui_wgpu=warn");
@@ -70,12 +73,27 @@ fn main() -> eframe::Result {
         }
         return Ok(());
     }
+    // Git calls the editor to join two versions of a scene, see `workspace::git`.
+    if let [flag, base, ours, theirs] = args.as_slice()
+        && flag == MERGE_FLAG
+    {
+        let [base, ours, theirs] = [base, ours, theirs].map(std::path::Path::new);
+        let merged = spark_scene::merge::merge_files(base, ours, theirs, ours, spark_scene::merge::Side::Ours);
+        std::process::exit(match merged {
+            Ok(merged) => i32::from(!merged.conflicts.is_empty()),
+            Err(e) => {
+                eprintln!("spark-editor: {e}");
+                2
+            }
+        });
+    }
     let smoke = args.first().is_some_and(|a| a == "--smoke").then(|| Rc::new(Cell::new(false)));
     let target = args.into_iter().find(|a| !a.starts_with("--")).map(PathBuf::from);
     if smoke.is_some() && target.is_none() {
         return Err(eframe::Error::AppCreation("usage: spark-editor --smoke path/to/scene-project".into()));
     }
 
+    crash::install();
     let mut viewport = egui::ViewportBuilder::default();
     if smoke.is_some() || std::env::var_os("SPARK_EDITOR_SCREENSHOT").is_some() {
         // Automated checks need a real render target, not keyboard focus.
@@ -88,8 +106,8 @@ fn main() -> eframe::Result {
         viewport: viewport
             .with_title("Spark Editor")
             .with_app_id("spark-editor")
-            .with_inner_size(shot_size().unwrap_or([1440.0, 880.0]))
-            .with_min_inner_size([820.0, 520.0]),
+            .with_inner_size(shot_size().unwrap_or(if target.is_some() { app::WORK_SIZE } else { app::HUB_SIZE }))
+            .with_min_inner_size(app::MIN_SIZE),
         centered: true,
         wgpu_options: wgpu_options(),
         ..Default::default()
@@ -118,12 +136,16 @@ fn wgpu_options() -> eframe::egui_wgpu::WgpuConfiguration {
     use eframe::egui_wgpu::{WgpuConfiguration, WgpuSetup, wgpu};
     let mut config = WgpuConfiguration::default();
     if let WgpuSetup::CreateNew(create) = &mut config.wgpu_setup {
-        create.device_descriptor = std::sync::Arc::new(|adapter: &wgpu::Adapter| wgpu::DeviceDescriptor {
-            label: Some("spark editor device"),
-            required_limits: adapter.limits(),
-            // The optional Profiler can only use timestamps enabled when creating the shared device.
-            required_features: engine::render::ViewProfiler::features(adapter.features()),
-            ..Default::default()
+        create.device_descriptor = std::sync::Arc::new(|adapter: &wgpu::Adapter| {
+            let (required_features, experimental_features) = engine::render::shared_device_features(adapter);
+            wgpu::DeviceDescriptor {
+                label: Some("spark editor device"),
+                required_limits: adapter.limits(),
+                // The optional Profiler and ray tracing can only use what was enabled when creating the shared device.
+                required_features,
+                experimental_features,
+                ..Default::default()
+            }
         });
     }
     config

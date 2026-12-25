@@ -1,9 +1,13 @@
 //! Physical ropes and chains (`physics.rope`): a line of capsule bodies joined by ball joints and drawn as one tube.
 //!
 //! A rope is an engine helper made of transient objects: `segments` capsule bodies on one collision layer, a static
-//! anchor for every end given as a world point, and one ball joint between each pair of neighbours. The joints are
-//! articulated (`Joint::multibody`). At full stiffness they are rigid. A compliant cable instead has one
-//! axial spring per segment, retaining the ball joints' freedom to bend.
+//! anchor for every end given as a world point, and one ball joint between each pair of neighbours. At full stiffness
+//! the joints are rigid. A compliant cable instead has one axial spring per segment, retaining the ball joints' freedom
+//! to bend.
+//!
+//! Ball joints alone would stretch: the solver passes a pull on from link to link, and a heavy load hangs from links
+//! that weigh grams. So points further along the rope are tied too, over 2, 4, 8... links up to the whole rope, each
+//! no further apart than the rope between them ([`tie`]). That holds in any shape the rope takes, also around a beam.
 //!
 //! The requested `length` decides the rest shape: shorter than the distance between the anchors the rope is taut and
 //! pulls the load (a winch), longer it sags into the lowest deterministic V that fits the length. Every fixed step the
@@ -55,6 +59,12 @@ const TUBE_SIDES: usize = 8;
 const TUBE_SAMPLES: usize = 3;
 /// Tension beyond this is a solver blow-up, not a load; clamp it so the handle stays usable.
 const MAX_TENSION: f32 = 1.0e9;
+/// How much of its length a rope of stiffness 0 can stretch.
+pub const MAX_STRAIN: f32 = 0.5;
+/// Pull in newtons that would stretch a rope of stiffness 0 to twice its length: 5 kg hanging make it about 10 % longer.
+pub const AXIAL_RIGIDITY: f32 = 500.0;
+/// A load in kg that stretches a springy rope as far as it goes while it swings (then it pulls with twice its weight).
+const FULL_STRETCH_LOAD: f32 = AXIAL_RIGIDITY * MAX_STRAIN / (2.0 * 9.81);
 /// A segment direction this close to zero cannot orient a capsule.
 const MIN_DIRECTION: f32 = 1e-6;
 /// A rope whose ends are this much closer than its length hangs slack; a few millimetres less is solver strain.
@@ -127,6 +137,12 @@ pub struct Rope {
     /// Ball joints in chain order: `joints[k]` connects the body before segment `k` to segment `k`; the last one
     /// connects the last segment to the load.
     joints: Vec<u64>,
+    /// Distance limits between points further along the rope (see [`tie`]).
+    ties: Vec<u64>,
+    /// Longest the rope can get, as a multiple of its length.
+    stretch: f32,
+    /// Its joints are one articulation (see [`ball_joint`]).
+    articulated: bool,
     /// The object that draws the tube (no body).
     root: ObjectId,
     mesh: crate::assets::MeshId,
@@ -155,6 +171,17 @@ impl Rope {
     /// the anchor, not a capsule. A cut tip has no joint and therefore carries no axial load.
     pub fn segment_joints(&self) -> impl Iterator<Item = (u64, f32)> + '_ {
         self.joints.iter().skip(1).map(|&id| (id, self.spacing))
+    }
+
+    /// Every joint the rope made.
+    pub fn joints(&self) -> impl Iterator<Item = u64> + '_ {
+        self.joints.iter().chain(&self.ties).copied()
+    }
+
+    /// Whether the solver has to take several small steps for this rope. The springs of a springy rope at its limit gain
+    /// speed from them.
+    pub fn needs_substeps(&self) -> bool {
+        self.articulated || self.stretch <= 1.0
     }
 
     /// The body at the first end.
@@ -202,10 +229,11 @@ fn local_frame(world: &World, id: ObjectId, at: Vec3) -> (Vec3, Quat) {
     (inverse * (at - pos), inverse)
 }
 
-/// A ball joint at a world point. The chain is articulated, so long ropes carry their own weight.
-///
-/// `articulated` is false for the joint that pins a chain to a fixed end: rapier requires every link of a multibody
-/// except the root to be dynamic, so a static end hanging off the chain has to be an ordinary impulse joint.
+/// A ball joint at a world point. A rigid rope is not an articulation: rapier integrates the turning of one explicitly,
+/// and a heavy load swinging on a rope of many links gained speed until it flew off. A springy one with a light load is
+/// (`articulated`): only there rapier solves the springs exactly, and impulse joints stretch several times too far.
+/// Rapier requires every link of an articulation except the root to be dynamic, so a static far end is an ordinary joint
+/// also then.
 fn ball_joint(world: &World, a: ObjectId, b: ObjectId, at: Vec3, articulated: bool, stiffness: f32) -> Joint {
     Joint {
         a,
@@ -219,6 +247,7 @@ fn ball_joint(world: &World, a: ObjectId, b: ObjectId, at: Vec3, articulated: bo
         // Rapier calls a soft constraint "softness 1"; the script-facing name is stiffness, and a rigid rope is the
         // common case, so keep the joint on rapier's exact rigid default rather than a very stiff spring.
         softness: (stiffness < 1.0).then(|| (1.0 - stiffness).clamp(0.0, 1.0)),
+        strength: [f32::INFINITY; 2],
     }
 }
 
@@ -269,7 +298,7 @@ fn shape_reach(world: &World, object: &crate::scene::Object, shape: Shape, dir: 
             half * dir.y.abs() + r
         }
         Shape::Cylinder { radius, height } => cylinder_reach(radius, height),
-        Shape::Auto => {
+        Shape::Auto | Shape::Convex { .. } => {
             let bounds = object.local_bounds();
             if bounds.is_empty() {
                 return 0.5 * scale.max_element();
@@ -516,6 +545,17 @@ pub fn spawn(world: &mut World, a: RopeEnd, b: RopeEnd, options: &RopeOptions) -
     let mesh = world.assets.add_mesh(tube_mesh(&points, options.radius));
     world.set_mesh(root, mesh);
 
+    // A load that stretches the rope to its limit anyway hangs on the ties, not on the springs.
+    let load = [a_object, b_object]
+        .into_iter()
+        .filter(|&id| is_dynamic(world, id))
+        .map(|id| {
+            let mass = world.scene.get(id).and_then(|o| o.body.as_ref()).and_then(|b| b.mass);
+            mass.or_else(|| world.physics().body_mass(id)).unwrap_or(0.0)
+        })
+        .reduce(f32::min);
+    let articulated = options.stiffness < 1.0 && load.unwrap_or(0.0) < FULL_STRETCH_LOAD;
+
     let mut joints = Vec::with_capacity(segments.len() + 1);
     for k in 0..=segments.len() {
         let (parent, child) = if k == 0 {
@@ -528,18 +568,21 @@ pub fn spawn(world: &mut World, a: RopeEnd, b: RopeEnd, options: &RopeOptions) -
         // The near end stays tied to the hook. Each subsequent joint stretches along its
         // preceding capsule. A static far end must use the impulse solver.
         let stiffness = if k == 0 { 1.0 } else { options.stiffness };
-        let articulated = k != segments.len() || is_dynamic(world, b_object);
-        let joint = ball_joint(world, parent, child, path.anchors[k], articulated, stiffness);
+        let linked = articulated && (k != segments.len() || is_dynamic(world, b_object));
+        let joint = ball_joint(world, parent, child, path.anchors[k], linked, stiffness);
         joints.push(world.physics_mut().add_joint(joint));
     }
 
-    let rope = Rope {
+    let mut rope = Rope {
         length,
         tension: 0.0,
         a: a_object,
         b: Some(b_object),
         segments,
         joints,
+        ties: Vec::new(),
+        stretch: 1.0 + MAX_STRAIN * (1.0 - options.stiffness),
+        articulated,
         root,
         mesh,
         spacing,
@@ -547,7 +590,64 @@ pub fn spawn(world: &mut World, a: RopeEnd, b: RopeEnd, options: &RopeOptions) -
         anchors,
         previous: Vec::new(),
     };
+    tie(world, &mut rope);
     Ok(world.physics_mut().add_rope(rope))
+}
+
+/// Limits the distance between points of the rope 2, 4, 8... links apart, each level at half its own step, and between
+/// its ends. Replaces the ones made before a winch or a cut.
+fn tie(world: &mut World, rope: &mut Rope) {
+    for id in rope.ties.drain(..) {
+        world.physics_mut().remove_joint(id);
+    }
+    if rope.articulated {
+        return;
+    }
+    let count = rope.segments.len();
+    let frame = |id: Option<&u64>, far: bool| {
+        let joint = id.and_then(|&id| world.physics().joint(id));
+        joint.map_or(Vec3::ZERO, |j| if far { j.frame_b.0 } else { j.frame_a.0 })
+    };
+    let (first, last) = (frame(rope.joints.first(), false), frame(rope.joints.get(count), true));
+    let tip = Vec3::Y * (rope.spacing * 0.5);
+    // Point 0 is the first end, point `k` the far end of segment `k - 1`; the load is tied where the last one ends.
+    let point = |k: usize| match k {
+        0 => (rope.a, first),
+        _ if k == count
+            && let Some(b) = rope.b =>
+        {
+            (b, last)
+        }
+        _ => (rope.segments[k - 1], tip),
+    };
+    let mut made = Vec::new();
+    let mut step = 2;
+    // The last round is longer than the rope: one tie over all of it.
+    while step < count * 2 {
+        for from in (0..count).step_by(step / 2) {
+            let to = (from + step).min(count);
+            // A shorter level has the pieces at the end already.
+            if to - from <= step / 2 && from > 0 {
+                break;
+            }
+            let ((a, at_a), (b, at_b)) = (point(from), point(to));
+            made.push(Joint {
+                a,
+                b,
+                kind: JointKind::Rope { length: (to - from) as f32 * rope.spacing * rope.stretch },
+                frame_a: (at_a, Quat::IDENTITY),
+                frame_b: (at_b, Quat::IDENTITY),
+                motor: None,
+                // The two objects at the ends still hit each other.
+                collide: from == 0 && to == count && rope.b.is_some(),
+                multibody: false,
+                softness: None,
+                strength: [f32::INFINITY; 2],
+            });
+        }
+        step *= 2;
+    }
+    rope.ties = made.into_iter().map(|joint| world.physics_mut().add_joint(joint)).collect();
 }
 
 /// Points of the tube: the fixed end, the segment centres and the load end (or the cut tip).
@@ -660,7 +760,7 @@ fn update_tension(world: &World, rope: &mut Rope, dt: f32, gravity: Vec3) {
 
 /// Destroys every object and joint of a rope and leaves it empty.
 fn destroy_parts(world: &mut World, rope: &mut Rope) {
-    for id in rope.joints.drain(..) {
+    for id in rope.joints.drain(..).chain(rope.ties.drain(..)) {
         world.physics_mut().remove_joint(id);
     }
     // One retirement pass for the entire cable, even if an endpoint or link was
@@ -705,6 +805,7 @@ pub fn update(world: &mut World, dt: f32) {
             }
             rope.length = rope.spacing * rope.segments.len() as f32;
             rope.previous.clear();
+            tie(world, &mut rope);
         }
         update_tension(world, &mut rope, dt, gravity);
         refresh_mesh(world, &mut rope);
@@ -784,6 +885,7 @@ pub fn set_length(world: &mut World, id: u64, length: f32) -> Result<(), String>
     rope.length = length;
     rope.spacing = spacing;
     rope.previous.clear();
+    tie(world, &mut rope);
     world.physics_mut().ropes.insert(id, rope);
     Ok(())
 }
@@ -817,6 +919,7 @@ pub fn cut(world: &mut World, id: u64, index: u32) -> Result<(), String> {
     }
     rope.length = rope.spacing * rope.segments.len() as f32;
     rope.previous.clear();
+    tie(world, &mut rope);
     world.physics_mut().ropes.insert(id, rope);
     Ok(())
 }

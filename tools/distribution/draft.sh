@@ -2,7 +2,8 @@
 set -euo pipefail
 tag="v$VERSION"
 cd dist
-files=(Spark-Editor-x64.msi spark-windows-x64.zip spark-editor_amd64.deb spark-linux-x64.tar.gz)
+files=(Spark-Editor-x64.msi spark-windows-x64.zip spark-editor_amd64.deb spark-linux-x64.tar.gz
+  Spark-Editor-arm64.dmg spark-macos-arm64.tar.gz)
 for file in "${files[@]}"; do
   sha256sum --check "$file.sha256"
 done

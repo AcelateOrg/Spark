@@ -99,6 +99,10 @@ impl Job {
         let mut cmd = Command::new(exe);
         cmd.args(args).current_dir(cwd).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
         cmd.envs(envs.iter().copied());
+        // The game and `spark check` read `.blend` files with the same Blender as the editor.
+        if let Some(blender) = engine::blend::chosen().filter(|_| std::env::var_os(engine::blend::PROGRAM_VARIABLE).is_none()) {
+            cmd.env(engine::blend::PROGRAM_VARIABLE, blender);
+        }
         // Colors / timestamps off: the console parses the plain env_logger format.
         cmd.env("RUST_LOG_STYLE", "never");
         #[cfg(windows)]
@@ -256,17 +260,20 @@ pub fn parse_line(job: JobKind, stream: Stream, raw: &str, time: f64) -> LogLine
     let lower = text.to_ascii_lowercase();
     let crash = !tagged && (lower.contains("panicked at") || lower.starts_with("fatal") || lower.contains("stack overflow"));
     let error_line = lower.starts_with("error") || lower.contains(": error:") || lower.starts_with("spark: ") && lower.contains("error");
-    let build_failure = job == JobKind::Build
-        && stream == Stream::Stderr
-        && !tagged
-        && lower.starts_with("spark build: ")
-        && !lower.starts_with("spark build: warning:");
-    if crash || build_failure || (level < Level::Warn && error_line) {
+    let build = (job == JobKind::Build && stream == Stream::Stderr && !tagged).then(|| build_message(text)).flatten();
+    if build.is_some_and(|m| m.starts_with("check: ") || m.starts_with("compiling ")) {
+        level = Level::Info;
+    } else if crash || build.is_some_and(|m| !m.starts_with("warning:")) || (level < Level::Warn && error_line) {
         level = Level::Error;
     } else if level < Level::Warn && lower.contains("warning:") {
         level = Level::Warn;
     }
     LogLine { level, stream, job, run: None, text: text.to_string(), time, location: find_location(text) }
+}
+
+/// What `spark build`, with or without `--web`, says about itself: its text without the name of the command.
+pub fn build_message(text: &str) -> Option<&str> {
+    text.strip_prefix("spark build: ").or_else(|| text.strip_prefix("spark build --web: "))
 }
 
 /// First `something.luau:123` (or `.wgsl:`) in a message.

@@ -2,6 +2,7 @@
 struct PassInfo {
     input_size: vec4<f32>,   // xy = input image size in pixels
     output_size: vec4<f32>,  // xy = this pass's output size in pixels, w = 1 on the stage that writes the screen
+    display: vec4<f32>,      // x = how many times brighter than white the screen can be, 1 without HDR
 };
 
 @group(0) @binding(1) var input_texture: texture_2d<f32>;
@@ -13,6 +14,8 @@ struct PassInfo {
 @group(1) @binding(2) var texture2: texture_2d<f32>;
 @group(1) @binding(3) var linear_sampler: sampler;
 @group(1) @binding(4) var nearest_sampler: sampler;
+@group(1) @binding(5) var<storage, read> buffer1: array<vec4<f32>>;
+@group(1) @binding(6) var<storage, read> buffer2: array<vec4<f32>>;
 
 struct PostInput {
     @builtin(position) position: vec4<f32>,  // output pixel position
@@ -25,6 +28,11 @@ fn input_size() -> vec2<f32> {
 
 fn output_size() -> vec2<f32> {
     return pass_info.output_size.xy;
+}
+
+// How many times brighter than white the screen can be: 1 without graphics.hdr. An effect that cuts at 1 cuts here.
+fn headroom() -> f32 {
+    return max(pass_info.display.x, 1.0);
 }
 
 // The image so far (3D scene + 2D scene layer + earlier passes), linear rgb. Uses graphics.upscale filtering.
@@ -71,6 +79,9 @@ fn spark_fs(p: PostInput) -> @location(0) vec4<f32> {
     let c = post(p);
     if (pass_info.output_size.w < 0.5) {
         return c;
+    }
+    if (pass_info.display.x > 1.0) {
+        return vec4<f32>(clamp(c.rgb, vec3<f32>(0.0), vec3<f32>(pass_info.display.x)), c.a);
     }
     // The stage that writes the 8-bit screen: a triangular dither of one display step, so smooth gradients (sky, fog,
     // a dark wall) do not band. Only here, so an intermediate pass never quantizes noise twice.

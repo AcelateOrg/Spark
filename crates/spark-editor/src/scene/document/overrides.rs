@@ -26,7 +26,22 @@ impl Change {
     /// Setting a property must never masquerade as removing that pin.
     pub fn property(&self) -> Option<&str> {
         let (_, path) = self.key.rsplit_once('/')?;
+        if self.shape().is_some() {
+            return None;
+        }
         path.contains('.').then_some(path.strip_prefix("node.").unwrap_or(path))
+    }
+
+    /// `(node of the prefab, what)`: the node was removed, moved or lost components (`removed`, `parent`, `without`).
+    fn shape(&self) -> Option<(&str, &str)> {
+        let (key, path) = self.key.rsplit_once('/')?;
+        let what = path.strip_prefix("node.").filter(|f| matches!(*f, "removed" | "parent" | "without"))?;
+        Some((key, what))
+    }
+
+    /// Whether [`SceneDocument::revert_override`] can take it back.
+    pub fn can_revert(&self) -> bool {
+        self.property().is_some() || self.shape().is_some()
     }
 }
 
@@ -65,28 +80,10 @@ impl SceneDocument {
         Ok(nodes)
     }
 
-    /// The remove-component guard must use the same source, not a possibly newer file on disk.
-    pub(super) fn inherited_owner(&self, ids: &[NodeId], component: &str) -> Result<Option<NodeId>, String> {
-        let selected: HashSet<_> = ids.iter().collect();
-        for (root, instance) in self.world.prefab_instances() {
-            let mut members = instance.members.iter().filter(|(_, id)| selected.contains(id)).peekable();
-            if members.peek().is_none() {
-                continue;
-            }
-            let source = self.prefab_nodes(root, instance)?;
-            for (key, id) in members {
-                let node = source.get(key.as_str()).ok_or_else(|| format!("no prefab node '{key}' for '{id}'"))?;
-                if node.component(component).is_some() {
-                    return Ok(Some(id.clone()));
-                }
-            }
-        }
-        Ok(None)
-    }
-
     fn compare_instance(&mut self, root: &NodeId) -> Result<Report, String> {
         let oid = self.object(root).ok_or_else(|| format!("no node '{root}'"))?;
         let mut live = engine::doc::capture_subtrees(&mut self.world, &[oid]);
+        let outside = spark_scene::strays(&self.world, &live);
         // An independently placed prefab parented below this instance has its own diff.
         live.nodes.retain(|n| n.member.as_ref().is_some_and(|m| &m.instance == root));
         let instance = self.world.prefab_instance(root).ok_or_else(|| format!("'{root}' is not a prefab instance"))?;
@@ -97,8 +94,18 @@ impl SceneDocument {
         let mut rows = Vec::new();
         let mut add = |key: &str, path: &str, local: Value| -> Result<(), String> {
             let source = base.get(key).ok_or_else(|| format!("no source for '{key}'"))?;
-            let id = ids.get(key).copied().ok_or_else(|| format!("no instance member for '{key}'"))?;
-            rows.push(Change { key: format!("{key}/{path}"), node: id.clone(), inherited: inherited(source, path), local });
+            let value = match path {
+                "node.removed" => Value::Bool(false),
+                "node.without" => Value::List(Vec::new()),
+                "node.parent" => {
+                    let parent = base.iter().find(|(_, n)| Some(&n.id) == source.parent.as_ref());
+                    Value::Str(parent.map(|(key, _)| key.clone()).unwrap_or_default())
+                }
+                _ => inherited(source, path),
+            };
+            // A removed node is gone: its row stands at the instance.
+            let id = ids.get(key).copied().unwrap_or(root);
+            rows.push(Change { key: format!("{key}/{path}"), node: id.clone(), inherited: value, local });
             Ok(())
         };
         // The root's metadata and whole components are written on the instance, not in [node.overrides].
@@ -117,9 +124,14 @@ impl SceneDocument {
         }
         for (address, value) in &node.overrides {
             let (key, path) = address.rsplit_once('/').ok_or_else(|| format!("invalid prefab address: {address}"))?;
+            if path == "node.removed" && ids.get(key).is_some_and(|id| self.world.find_node(id).is_some()) {
+                continue; // moved out of the instance, see the warning
+            }
             add(key, path, value.clone())?;
         }
-        Ok(Report { rows, warnings: saved.warnings })
+        let mut warnings = saved.warnings;
+        warnings.extend(outside);
+        Ok(Report { rows, warnings })
     }
 
     /// Lazily built only for the expanded inspector. Document edits, undo/redo and accepted reloads
@@ -132,13 +144,81 @@ impl SceneDocument {
     }
 
     pub(crate) fn revert_override(&mut self, root: &NodeId, expected: &Change) -> Result<(), String> {
-        let path = expected.property().ok_or("whole component replacements cannot be reverted as a field")?;
+        if !expected.can_revert() {
+            return Err("whole component replacements cannot be reverted as a field".into());
+        }
         // A click is rare. Re-read the live values rather than trusting a cached UI row.
         if !self.compare_instance(root)?.rows.contains(expected) {
             self.override_cache = None;
             return Err(format!("'{}' changed; review the prefab differences again", expected.key));
         }
+        if let Some((key, what)) = expected.shape() {
+            return self.revert_shape(root, key, what, &expected.local);
+        }
+        let path = expected.property().ok_or("no such property")?;
         self.apply(Command::SetProperty { node: expected.node.clone(), path: path.into(), value: expected.inherited.clone() })?;
+        Ok(())
+    }
+
+    /// Brings a removed node back, a moved one home, or the missing components of a node back: one undo step.
+    fn revert_shape(&mut self, root: &NodeId, key: &str, what: &str, local: &Value) -> Result<(), String> {
+        let mut instance = self.world.prefab_instance(root).ok_or_else(|| format!("'{root}' is not a prefab instance"))?.clone();
+        let live = |key: &str| instance.members.iter().find(|(k, _)| k.as_str() == key).map(|(_, id)| id.clone());
+        let base = self.prefab_nodes(root, &instance)?;
+        let source = base.get(key).ok_or_else(|| format!("no source for '{key}'"))?;
+        let home = base.iter().find(|(_, n)| Some(&n.id) == source.parent.as_ref()).and_then(|(key, _)| live(key));
+        if what == "parent" {
+            let node = live(key).ok_or_else(|| format!("no instance member for '{key}'"))?;
+            self.apply(Command::Reparent { node, parent: home, index: None })?;
+            return Ok(());
+        }
+        if what == "without" {
+            let node = live(key).ok_or_else(|| format!("no instance member for '{key}'"))?;
+            let Value::List(names) = local else { return Ok(()) };
+            let names = names.iter().filter_map(|n| if let Value::Str(n) = n { Some(n) } else { None });
+            let add = names.map(|component| Command::AddComponent {
+                node: node.clone(),
+                component: component.clone(),
+                value: source.component(component).cloned(),
+            });
+            self.apply(Command::Batch(add.collect()))?;
+            return Ok(());
+        }
+        // The instance as it is saved, without this removal, built beside the scene: the node comes from there.
+        let oid = self.object(root).ok_or_else(|| format!("no node '{root}'"))?;
+        let mut file = engine::doc::capture_subtrees(&mut self.world, &[oid]);
+        file.nodes.retain(|n| n.member.as_ref().is_some_and(|m| &m.instance == root));
+        file.kind = FileKind::Prefab;
+        let mut saved = collapse(&file, &mut self.prefab_loader.previous()).map_err(|e| e.to_string())?.file;
+        saved.nodes.retain(|n| n.id == *root);
+        let removal = format!("{key}/node.removed");
+        for node in &mut saved.nodes {
+            (node.parent, node.parent_in) = (None, None);
+            node.overrides.retain(|(k, _)| *k != removal);
+        }
+        let expanded = spark_scene::expand(&saved, &mut self.prefab_loader.previous(), &|_| false).map_err(|e| e.to_string())?;
+        let node = expanded.nodes.iter().find(|n| n.member.as_ref().is_some_and(|m| m.node.as_str() == key));
+        let id = node.map(|n| n.id.clone()).ok_or_else(|| format!("the prefab has no node '{key}'"))?;
+        let mut scratch = engine::World::new();
+        std::mem::swap(&mut self.world.assets, &mut scratch.assets);
+        let made = engine::doc::instantiate(&expanded, &mut scratch).map_err(|e| e.to_string());
+        let subtree = scratch.find_node(&id).map(|oid| scratch.capture(oid));
+        std::mem::swap(&mut self.world.assets, &mut scratch.assets);
+        made?;
+        let subtree = subtree.ok_or_else(|| format!("the prefab has no node '{key}'"))?;
+        let mut ids = HashSet::from([id]);
+        while let Some(n) = expanded.nodes.iter().find(|n| !ids.contains(&n.id) && n.parent.as_ref().is_some_and(|p| ids.contains(p))) {
+            ids.insert(n.id.clone());
+        }
+        for n in &expanded.nodes {
+            if let Some(m) = n.member.as_ref().filter(|_| ids.contains(&n.id)) {
+                instance.members.push((m.node.clone(), n.id.clone()));
+            }
+        }
+        let spawn = Command::Spawn { subtree: engine::SceneDoc::new(subtree), parent: home, index: None };
+        let register = Command::Restore { node: root.clone(), state: engine::ComponentState::Prefab(Some(instance)) };
+        self.apply(Command::Batch(vec![spawn, register]))?;
+        self.remember_instances();
         Ok(())
     }
 }

@@ -16,7 +16,7 @@ use spark_reflect::{
 
 use crate::error::{ErrorKind, SceneError};
 use crate::migrate::{FORMAT_VERSION, STEPS, migrate_table};
-use crate::prefab::{Target, override_target, split_override_key};
+use crate::prefab::{SHAPE_FIELDS, Target, check_shape, override_target, split_override_key};
 use crate::text::parse_hex_color;
 use crate::tree::{Entry, N, Source, Span, Tv, from_table, from_text, to_toml_table};
 
@@ -580,6 +580,17 @@ impl Reader {
                         tags.push(Value::Str(s.to_string()));
                     }
                     Value::List(tags)
+                }
+                Some(field) if SHAPE_FIELDS.contains(&field) && matches!(override_target(&k), Target::Node) => {
+                    let value = match &e.val.v {
+                        Tv::Bool(b) => Value::Bool(*b),
+                        Tv::Array(items) => {
+                            Value::List(items.iter().map(|t| t.as_str().map_or(Value::None, |s| Value::Str(s.into()))).collect())
+                        }
+                        _ => e.val.as_str().map_or(Value::None, |s| Value::Str(s.into())),
+                    };
+                    check_shape(field, &value).map_err(|m| self.err(&e.val.span, ErrorKind::Invalid, m))?;
+                    value
                 }
                 Some(field) => {
                     let (ty, fields): (&'static str, &'static [FieldInfo]) = match override_target(&k) {

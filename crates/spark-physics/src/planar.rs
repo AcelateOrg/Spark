@@ -37,6 +37,15 @@ fn shape(shape: Shape2d) -> SharedShape {
         Shape2d::Circle { radius } => SharedShape::ball(radius),
         Shape2d::Capsule { radius, height } if height == radius * 2.0 => SharedShape::ball(radius),
         Shape2d::Capsule { radius, height } => SharedShape::capsule_y(height * 0.5 - radius, radius),
+        Shape2d::Polygon { points } => {
+            let corners: Vec<rp::Vector> = points.points().iter().map(|&p| rv(p)).collect();
+            // An outline always has an area, so the box is only for corners too close for the solver's own tolerance.
+            SharedShape::convex_polyline(corners.clone()).or_else(|| SharedShape::convex_hull(&corners)).unwrap_or_else(|| {
+                let (lo, hi) = points.points().iter().fold((Vec2::INFINITY, Vec2::NEG_INFINITY), |(a, b), &p| (a.min(p), b.max(p)));
+                let half = ((hi - lo) * 0.5).max(Vec2::splat(physics2d::MIN_DIMENSION));
+                SharedShape::compound(vec![(pose((lo + hi) * 0.5, 0.0), SharedShape::cuboid(half.x, half.y))])
+            })
+        }
     }
 }
 
@@ -63,6 +72,7 @@ struct MotionSettings {
     damping: f32,
     angular_damping: f32,
     ccd: bool,
+    solver_iterations: u32,
 }
 
 impl From<&Body2d> for MotionSettings {
@@ -73,6 +83,7 @@ impl From<&Body2d> for MotionSettings {
             damping: b.linear_damping,
             angular_damping: b.angular_damping,
             ccd: b.ccd,
+            solver_iterations: b.solver_iterations,
         }
     }
 }
@@ -84,6 +95,7 @@ impl MotionSettings {
         rb.set_linear_damping(self.damping);
         rb.set_angular_damping(self.angular_damping);
         rb.enable_ccd(self.ccd);
+        rb.set_additional_solver_iterations(self.solver_iterations.min(64) as usize);
     }
 }
 
@@ -178,6 +190,16 @@ pub struct RapierBackend2d {
 impl RapierBackend2d {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// Queries find the collider of `id` as if its body was at `at`.
+    fn place_collider(&mut self, id: ObjectId, at: rp::Pose) {
+        let Some(e) = self.entries.get(&id) else { return };
+        let Some(c) = self.world.colliders.get_mut(e.collider) else { return };
+        let offset = c.position_wrt_parent().copied().unwrap_or_default();
+        c.set_position(at * offset);
+        let aabb = c.compute_aabb();
+        self.world.broad_phase.set_aabb(&self.world.integration_parameters, e.collider, aabb);
     }
 
     fn sync_bodies(&mut self, world: &World, stepping: bool) -> Result<(), String> {
@@ -369,6 +391,7 @@ impl RapierBackend2d {
 
 impl PhysicsBackend2d for RapierBackend2d {
     fn step(&mut self, world: &mut World, dt: f32) {
+        spark_core::tasks::threads();
         self.world.gravity = rv(world.physics2d().gravity);
         self.world.integration_parameters.dt = dt;
         if let Err(e) = self.sync_bodies(world, true) {
@@ -446,6 +469,26 @@ impl PhysicsBackend2d for RapierBackend2d {
         for e in self.entries.values() {
             let c = &self.world.colliders[e.collider];
             self.world.broad_phase.set_aabb(&self.world.integration_parameters, e.collider, c.compute_aabb());
+        }
+    }
+
+    fn show(&mut self, scene: &spark_core::Scene, ids: &[ObjectId]) {
+        for &id in ids {
+            if self.entries.contains_key(&id) && scene.get(id).is_some() {
+                let (p, a) = physics2d::world_pose(scene, id);
+                if p.is_finite() {
+                    self.place_collider(id, pose(p, a));
+                }
+            }
+        }
+    }
+
+    fn hide(&mut self, ids: &[ObjectId]) {
+        for &id in ids {
+            if let Some(e) = self.entries.get(&id) {
+                let at = *self.world.bodies[e.body].position();
+                self.place_collider(id, at);
+            }
         }
     }
 
@@ -553,7 +596,8 @@ fn joint_data(j: &Joint2d) -> GenericJoint {
         builder.build()
     };
     match j.kind {
-        JointKind::Fixed => frames(JointAxesMask::LOCKED_FIXED_AXES).build(),
+        // `physics2d.joint` has no type for the second one.
+        JointKind::Fixed | JointKind::Axes(_) => frames(JointAxesMask::LOCKED_FIXED_AXES).build(),
         JointKind::Hinge { limits } => motor(JointAxesMask::LOCKED_REVOLUTE_AXES, JointAxis::AngX, limits),
         JointKind::Ball => motor(JointAxesMask::LOCKED_REVOLUTE_AXES, JointAxis::AngX, None),
         // In 2D only the twist around the bone axis exists; swing would leave the plane.

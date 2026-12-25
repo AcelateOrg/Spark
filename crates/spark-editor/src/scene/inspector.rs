@@ -19,7 +19,9 @@ use eframe::egui::{self, Align, Layout, RichText};
 use engine::doc::Environment;
 use engine::registry::{ComponentInfo, registry};
 use engine::{ColliderPart, MeshSource, NodeId};
-use spark_reflect::{EnumInfo, FieldFlags, FieldInfo, FieldType, Reflect, ReflectEnum, ReflectField, TypeInfo, Unit, Value, VariantInfo};
+use spark_reflect::{
+    AssetKind, EnumInfo, FieldFlags, FieldInfo, FieldType, Reflect, ReflectEnum, ReflectField, TypeInfo, Unit, Value, VariantInfo,
+};
 
 use super::SceneEvent;
 use super::document::SceneDocument;
@@ -27,6 +29,7 @@ use crate::i18n::{t, tf};
 use crate::theme;
 
 mod captions;
+pub(crate) mod curves;
 mod explain;
 mod favorites;
 mod lists;
@@ -185,7 +188,21 @@ pub fn unit_suffix(meta: &Meta) -> String {
     match meta.unit {
         None => String::new(),
         Some(Unit::Radians | Unit::Degrees) => "°".into(),
-        Some(u) => format!(" {}", u.symbol()),
+        Some(u) => format!(" {}", unit_symbol(u)),
+    }
+}
+
+/// The unit as people write it in the language of the editor.
+fn unit_symbol(unit: Unit) -> &'static str {
+    match unit {
+        Unit::Meters => t("units.m"),
+        Unit::Seconds => t("units.s"),
+        Unit::Kilograms => t("units.kg"),
+        Unit::MetersPerSecond => t("units.m_s"),
+        Unit::MetersPerSecondSquared => t("units.m_s2"),
+        Unit::RadiansPerSecond => t("units.rad_s"),
+        Unit::Hertz => t("units.hz"),
+        Unit::Radians | Unit::Degrees | Unit::Percent => unit.symbol(),
     }
 }
 
@@ -281,6 +298,24 @@ pub fn set_variant_field(v: &mut Value, name: &str, value: Value) -> bool {
     }
 }
 
+/// Writes a value somewhere inside another one: `on` or `kind.radius`. False when there is no such place.
+fn set_inside(v: &mut Value, path: &str, value: Value) -> bool {
+    let (name, rest) = path.split_once('.').map_or((path, None), |(name, rest)| (name, Some(rest)));
+    let slot = match v {
+        Value::Map(fields) | Value::Enum { fields, .. } => fields.iter_mut().find(|(k, _)| k == name).map(|(_, v)| v),
+        Value::List(items) => name.parse::<usize>().ok().and_then(|i| items.get_mut(i)),
+        _ => None,
+    };
+    match (slot, rest) {
+        (Some(slot), Some(rest)) => set_inside(slot, rest, value),
+        (Some(slot), None) => {
+            *slot = value;
+            true
+        }
+        (None, _) => false,
+    }
+}
+
 fn as_f64(v: &Value) -> Option<f64> {
     match v {
         Value::Int(i) => Some(*i as f64),
@@ -335,7 +370,7 @@ struct Cx<'a> {
     color_dirty: &'a mut bool,
     /// Mixed values across the selection: the property path or a specific vector axis.
     mixed: HashSet<String>,
-    colors: std::collections::HashMap<String, [u8; 4]>,
+    colors: Colors,
     affected: String,
     overrides: std::collections::HashMap<String, (String, String)>,
     revert: Option<String>,
@@ -345,6 +380,8 @@ struct Cx<'a> {
     read_only: bool,
     highlight: Option<usize>,
     menu: Option<property::Menu>,
+    /// Folder of the project, for fields that name a file of it.
+    root: Option<std::path::PathBuf>,
 }
 
 impl<'a> Cx<'a> {
@@ -365,6 +402,7 @@ impl<'a> Cx<'a> {
             read_only: false,
             highlight: None,
             menu: None,
+            root: None,
         }
     }
 
@@ -758,12 +796,17 @@ fn variant_combo(
 
 /// Resolve an existing, project-local resource before opening it or mutating the scene.
 /// The engine receives a portable relative path, not a canonical host path.
+/// Whether a file has this extension; one with a point (`graph.toml`) counts too.
+fn ends_with(path: &str, extension: &str) -> bool {
+    path.to_ascii_lowercase().strip_suffix(extension).is_some_and(|name| name.ends_with('.'))
+}
+
 pub(crate) fn checked_file(root: &std::path::Path, relative: &str, extensions: &[&str]) -> Option<String> {
     let relative = relative.trim().replace('\\', "/");
     let path = std::path::Path::new(&relative);
     if relative.contains(':')
         || path.components().any(|c| !matches!(c, std::path::Component::Normal(_)))
-        || !path.extension().is_some_and(|ext| extensions.iter().any(|e| ext.eq_ignore_ascii_case(e)))
+        || !extensions.iter().any(|e| ends_with(&relative, e))
     {
         return None;
     }
@@ -808,8 +851,7 @@ impl ProjectFiles {
                 .iter()
                 .enumerate()
                 .filter_map(|(n, path)| {
-                    let ext = std::path::Path::new(path).extension()?;
-                    (self.extensions.iter().any(|e| ext.eq_ignore_ascii_case(e))
+                    (self.extensions.iter().any(|e| ends_with(path, e))
                         && kind.is_none_or(|k| crate::workspace::file_kind(std::path::Path::new(path)) == k)
                         && path.to_lowercase().contains(text))
                     .then_some(n)
@@ -866,6 +908,7 @@ fn simple_widget(ui: &mut egui::Ui, cx: &mut Cx, ty: &FieldType, meta: &Meta, pa
                 cx.push(path, Value::Bool(on), false);
             }
         }
+        (FieldType::Int, Value::Int(mask)) if input::is_layer_mask(path) => input::layer_mask(ui, cx, path, *mask),
         (FieldType::Int, v) if as_f64(v).is_some() => {
             if let Some((x, continuous)) = number(ui, cx, meta, path, true, as_f64(v).unwrap_or_default(), "", true) {
                 cx.push(path, Value::Int(x.round() as i64), continuous);
@@ -881,6 +924,9 @@ fn simple_widget(ui: &mut egui::Ui, cx: &mut Cx, ty: &FieldType, meta: &Meta, pa
             if let Some(text) = text_field(ui, cx.text, path, display, !meta.read_only, f32::INFINITY) {
                 cx.push(path, Value::Str(text), false);
             }
+        }
+        (FieldType::Asset(kind), Value::Asset(s) | Value::Str(s)) if !meta.read_only && file_types(*kind).is_some() => {
+            file_field(ui, cx, *kind, path, s);
         }
         (FieldType::Vec2, Value::Vec2(a)) => vector(ui, cx, meta, path, *a, Value::Vec2),
         (FieldType::Vec3, Value::Vec3(a)) => vector(ui, cx, meta, path, *a, Value::Vec3),
@@ -908,6 +954,60 @@ fn simple_widget(ui: &mut egui::Ui, cx: &mut Cx, ty: &FieldType, meta: &Meta, pa
         (_, v) => {
             ui.weak(value_text(v));
         }
+    }
+}
+
+/// Extensions of files a field of this kind takes; `None` = its section has a widget of its own.
+fn file_types(kind: AssetKind) -> Option<&'static [&'static str]> {
+    match kind {
+        AssetKind::Texture => Some(engine::ImageData::SOURCE_EXTENSIONS),
+        AssetKind::Sound => Some(&["wav", "ogg", "mp3", "flac"]),
+        _ => None,
+    }
+}
+
+/// The path of a project file: typed, or picked from the files that fit.
+fn file_field(ui: &mut egui::Ui, cx: &mut Cx, kind: AssetKind, path: &str, current: &str) {
+    let extensions = file_types(kind).unwrap_or_default();
+    let shown = if cx.mixed.contains(path) { "" } else { current };
+    ui.spacing_mut().item_spacing.x = 4.0;
+    let mut wanted = text_field(ui, cx.text, path, shown, !cx.read_only, (ui.available_width() - 32.0).max(16.0));
+    let Some(root) = cx.root.clone().filter(|_| !cx.read_only) else { return };
+    let id = ui.id().with(("files", path));
+    let menu = ui.menu_button(theme::icon::FOLDER_OPEN, |ui| {
+        let state = ui.data_mut(|d| {
+            let new = || std::sync::Arc::new(std::sync::Mutex::new((ProjectFiles::start(&root, extensions), String::new())));
+            d.get_temp_mut_or_insert_with(id, new).clone()
+        });
+        let Ok(mut state) = state.lock() else { return };
+        let (files, search) = &mut *state;
+        let size = ui.ctx().content_rect().size();
+        ui.set_width((size.x - 56.0).clamp(110.0, 320.0));
+        let field = theme::search_field(ui, search, t("inspect_ui.browse"), ui.available_width());
+        if ui.is_sizing_pass() {
+            field.request_focus();
+        }
+        let glyph = if kind == AssetKind::Sound { theme::icon::SOUND } else { theme::icon::IMAGE };
+        if !current.is_empty() && ui.button(t("inspect_ui.clear_asset")).clicked() {
+            wanted = Some(String::new());
+            ui.close();
+        }
+        if let Some(file) = files.choose(ui, search, (size.y * 0.45).min(270.0), glyph, field.has_focus() || field.lost_focus()) {
+            wanted = Some(file);
+            ui.close();
+        }
+    });
+    menu.response.on_hover_text(t("inspect_ui.browse"));
+    if menu.inner.is_none() {
+        ui.data_mut(|d| d.remove::<std::sync::Arc<std::sync::Mutex<(ProjectFiles, String)>>>(id));
+    }
+    let Some(file) = wanted.filter(|f| f != current) else { return };
+    if file.trim().is_empty() {
+        cx.push(path, Value::Asset(String::new()), false);
+    } else if let Some(file) = checked_file(&root, &file, extensions) {
+        cx.push(path, Value::Asset(file), false);
+    } else {
+        input::reject(ui, cx.text, path, file, t("inspect_ui.bad_asset"));
     }
 }
 
@@ -958,6 +1058,18 @@ fn transform_label(field: &str) -> Option<&'static str> {
     }
 }
 
+/// A property path as people read it: the component and the field.
+pub(crate) fn place_label(path: &str) -> String {
+    let (owner, field) = path.split_once('.').unwrap_or((path, ""));
+    let title = registry().components.iter().find(|c| c.name == owner).map(|c| picker::describe(c.name).title);
+    let field = if field.is_empty() { "" } else { field_label(path, owner == "environment").unwrap_or(field) };
+    match (title, field) {
+        (Some(title), "") => title.to_string(),
+        (Some(title), field) => format!("{title}: {field}"),
+        (None, _) => path.to_string(),
+    }
+}
+
 /// Display-only translations. Keep the reflection path in the tooltip and in every edit.
 fn field_label(path: &str, environment: bool) -> Option<&'static str> {
     if !environment {
@@ -971,6 +1083,7 @@ fn field_label(path: &str, environment: bool) -> Option<&'static str> {
                 "near" => "studio.camera_near",
                 "far" => "studio.camera_far",
                 "ortho" => "studio.camera_ortho",
+                "layers" => "property.layers",
                 _ => return None,
             }));
         }
@@ -987,6 +1100,9 @@ fn field_label(path: &str, environment: bool) -> Option<&'static str> {
                 let (owner, _) = path.split_once('.')?;
                 if owner == "script" || !registry().components.iter().any(|component| component.name == owner) {
                     return None;
+                }
+                if path.starts_with("particles.forces") && path.ends_with(".strength") {
+                    return Some(t("property.power"));
                 }
                 captions::caption(path.rsplit('.').next()?)
             });
@@ -1006,6 +1122,8 @@ fn field_label(path: &str, environment: bool) -> Option<&'static str> {
         "sky.bottom" => t("inspector.env_bottom"),
         "sky.blend" => t("inspector.env_blend"),
         "sky.lighting" => t("inspector.env_lighting"),
+        "sky.cubemap" => t("property.cubemap"),
+        "sun.layers" => t("property.layers"),
         _ => return None,
     })
 }
@@ -1042,6 +1160,14 @@ fn field_row(ui: &mut egui::Ui, cx: &mut Cx, f: &FieldInfo, read_only: bool, pat
         return;
     }
     let label = translated.unwrap_or(f.name);
+    if matches!(cx.owner, FieldOwner::Component) && curves::is_curve(path) {
+        curves::curve(ui, cx, path, label, value, meta);
+        return;
+    }
+    if matches!(cx.owner, FieldOwner::Component) && curves::is_gradient(path) {
+        curves::colors(ui, cx, path, label, value, meta);
+        return;
+    }
     if let Some((source, local)) = cx.overrides.get(path) {
         ui.horizontal(|ui| {
             let width = ui.available_width();
@@ -1381,6 +1507,7 @@ fn collider_widgets(ui: &mut egui::Ui, cx: &mut Cx, field: &FieldInfo, parts: &[
 /// The Inspector panel. Holds only what must survive between frames of one interaction.
 #[derive(Default)]
 pub struct InspectorPanel {
+    shared: Shared,
     /// The text field being typed into.
     text: TextBuffer,
     /// An open color picker has uncommitted changes.
@@ -1797,7 +1924,14 @@ impl InspectorPanel {
         }
     }
 
-    pub fn ui(&mut self, ui: &mut egui::Ui, doc: &mut SceneDocument, events: &mut Vec<SceneEvent>) {
+    /// `more` adds the sections of extensions below the components.
+    pub fn ui(
+        &mut self,
+        ui: &mut egui::Ui,
+        doc: &mut SceneDocument,
+        events: &mut Vec<SceneEvent>,
+        more: &mut dyn FnMut(&mut egui::Ui, &mut SceneDocument),
+    ) {
         self.prepare_scene(doc);
         self.publish_favorites(ui.ctx());
         let panel = ui.max_rect();
@@ -1965,7 +2099,12 @@ impl InspectorPanel {
             ui.spacing_mut().item_spacing.y = if compact { 2. } else { 7. };
             // Keep focus, popups and pending drags private to the set of actual write targets.
             ui.push_id(("inspected", &selection), |ui| match target {
-                Some(_) => self.node(ui, doc, &selection, events, compact, expand),
+                Some(_) => {
+                    self.node(ui, doc, &selection, events, compact, expand);
+                    if self.filter.is_empty() && doc.selection() == selection {
+                        more(ui, doc);
+                    }
+                }
                 None => self.environment(ui, doc, events, compact),
             });
         });
@@ -2231,6 +2370,7 @@ impl InspectorPanel {
         let reveal = self.reveal.take();
         // Keep related appearance controls next to the mesh and the script in reach, rather than
         // below an unbounded stack of parameters. New registry components still work automatically.
+        let mut shared = std::mem::take(&mut self.shared);
         let mut common: Vec<_> = registry()
             .components
             .iter()
@@ -2249,7 +2389,7 @@ impl InspectorPanel {
                 }
                 Some((c, value))
             })
-            .filter(|(c, _)| c.required || selection.iter().all(|other| other == id || has_component(doc, other, c)))
+            .filter(|(c, _)| c.required || shared.count(doc, selection, c) == selection.len())
             .filter(|(c, value)| {
                 if !needle.is_empty() {
                     return true;
@@ -2262,7 +2402,9 @@ impl InspectorPanel {
                     })
                 };
                 let idle = c.name == "material" && selection.iter().all(bare);
-                !idle && !self.pinned_whole(c.name) && self.passes(c, value)
+                // The mesh of a solid is made from its faces.
+                let made = c.name == "mesh" && doc.world.scene[oid].solid.is_some();
+                !idle && !made && !self.pinned_whole(c.name) && self.passes(c, value)
             })
             .collect();
         common.sort_by_key(|(c, _)| section_order(c.name));
@@ -2272,7 +2414,7 @@ impl InspectorPanel {
                 .iter()
                 .filter(|c| !c.required && component_matches(c, &filter))
                 .filter_map(|c| {
-                    let count = selection.iter().filter(|id| has_component(doc, id, c)).count();
+                    let count = shared.count(doc, selection, c);
                     (count > 0 && count < selection.len()).then_some((c, count))
                 })
                 .collect::<Vec<_>>();
@@ -2289,6 +2431,7 @@ impl InspectorPanel {
                 });
             }
         }
+        self.shared = shared;
         for (component, value) in common {
             shown += 1;
             let name = component.name;
@@ -2595,6 +2738,7 @@ impl InspectorPanel {
     ) {
         let wanted: Vec<_> = component.info().fields.iter().filter(|f| self.field_passes(component.name, f, value)).collect();
         let mut cx = Cx::new(&mut self.text, &mut self.color_dirty);
+        cx.root = Some(doc.root().to_owned());
         cx.multiple = selection.len() > 1;
         cx.read_only = selection.iter().all(|id| doc.is_locked(id));
         if let [id] = selection
@@ -2617,19 +2761,8 @@ impl InspectorPanel {
             }
         }
         cx.highlight = self.filter.trim().rsplit_once('.').and_then(|(_, axis)| axis_index(axis));
-        for id in selection.iter().rev().skip(1) {
-            if let Some(other) = doc.object(id).and_then(|o| (component.get)(&doc.world.scene[o])) {
-                mixed_values(component.name, value, &other, &mut cx.mixed);
-                if let Value::Map(fields) = &other {
-                    for (field, color) in fields {
-                        if let Value::Color(rgba) = color
-                            && value.field(field) != Some(color)
-                        {
-                            cx.colors.entry(join_path(component.name, field)).or_insert_with(|| color_to_u8(*rgba));
-                        }
-                    }
-                }
-            }
+        if cx.multiple {
+            (cx.mixed, cx.colors) = self.shared.differences(doc, selection, component, value);
         }
         let needle = self.filter.trim().to_lowercase();
         let term = property_term(component.name, &needle).unwrap_or_default();
@@ -2659,7 +2792,7 @@ impl InspectorPanel {
                 ("camera", "near" | "far") => 1,
                 ("camera", _) => 0,
                 (_, "rate" | "life" | "shape" | "duration" | "length_seconds" | "min_distance") => 0,
-                (_, "speed" | "direction" | "spread" | "gravity" | "drag" | "local") => 1,
+                (_, "speed" | "direction" | "spread" | "gravity" | "drag" | "local" | "forces" | "collide") => 1,
                 (_, "max" | "seed") => 3,
                 _ => 2,
             };
@@ -2797,7 +2930,7 @@ impl InspectorPanel {
                 commit = true;
             }
         });
-        if let Some(file) = favorites::file_slot(ui, &slot, doc, t("inspector.mesh_kind"), &["glb", "gltf", "fbx"]) {
+        if let Some(file) = favorites::file_slot(ui, &slot, doc, t("inspector.mesh_kind"), &["glb", "gltf", "fbx", "blend"]) {
             match doc.model_mesh(&file) {
                 Ok((source, parts)) => {
                     if parts > 1 {
@@ -3015,6 +3148,59 @@ impl InspectorPanel {
     }
 }
 
+type Colors = std::collections::HashMap<String, [u8; 4]>;
+
+/// What the selected nodes have in common. Read once per change: with ten thousand of them it is too slow for every frame.
+#[derive(Default)]
+struct Shared {
+    scene: std::path::PathBuf,
+    revision: u64,
+    selection: Vec<NodeId>,
+    counts: std::collections::HashMap<&'static str, usize>,
+    differences: std::collections::HashMap<&'static str, (HashSet<String>, Colors)>,
+}
+
+impl Shared {
+    fn refresh(&mut self, doc: &SceneDocument, selection: &[NodeId]) {
+        if self.revision != doc.revision() || self.scene != doc.path() || self.selection != selection {
+            *self = Self { scene: doc.path().into(), revision: doc.revision(), selection: selection.to_vec(), ..Default::default() };
+        }
+    }
+
+    fn count(&mut self, doc: &SceneDocument, selection: &[NodeId], component: &ComponentInfo) -> usize {
+        self.refresh(doc, selection);
+        *self.counts.entry(component.name).or_insert_with(|| selection.iter().filter(|id| has_component(doc, id, component)).count())
+    }
+
+    /// The properties that differ from `value` (the primary node's), and one other color of each that is a color.
+    fn differences(
+        &mut self,
+        doc: &SceneDocument,
+        selection: &[NodeId],
+        component: &ComponentInfo,
+        value: &Value,
+    ) -> (HashSet<String>, Colors) {
+        self.refresh(doc, selection);
+        let read = || {
+            let (mut mixed, mut colors) = (HashSet::new(), Colors::new());
+            for id in selection.iter().rev().skip(1) {
+                let Some(other) = doc.object(id).and_then(|o| (component.get)(&doc.world.scene[o])) else { continue };
+                mixed_values(component.name, value, &other, &mut mixed);
+                let Value::Map(fields) = &other else { continue };
+                for (field, color) in fields {
+                    if let Value::Color(rgba) = color
+                        && value.field(field) != Some(color)
+                    {
+                        colors.entry(join_path(component.name, field)).or_insert_with(|| color_to_u8(*rgba));
+                    }
+                }
+            }
+            (mixed, colors)
+        };
+        self.differences.entry(component.name).or_insert_with(read).clone()
+    }
+}
+
 fn has_component(doc: &SceneDocument, id: &NodeId, component: &ComponentInfo) -> bool {
     doc.object(id).is_some_and(|o| (component.get)(&doc.world.scene[o]).is_some())
 }
@@ -3099,7 +3285,7 @@ fn prefab_changes(ui: &mut egui::Ui, doc: &mut SceneDocument, root: &NodeId, eve
                 let width = (ui.available_width() - action - 4.0).max(1.0);
                 ui.add_sized([width, top], egui::Label::new(RichText::new(member).small().color(theme::INFO)).truncate())
                     .on_hover_text(&target);
-                if row.property().is_some() {
+                if row.can_revert() {
                     let button = egui::Button::new(RichText::new(t("prefab_diff.revert")).small()).truncate();
                     if ui.add_sized([action, top], button).on_hover_text(t("prefab_diff.revert_hint")).clicked() {
                         revert = Some(row.clone());

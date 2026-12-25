@@ -2,7 +2,7 @@
 
 > Diagnosis codes, the scene map and headless scenario tests.
 
-Spark 1.0.1. Generated from `docs/api/_guide.md` and `docs/spark.d.luau`; do not edit this page. Change the
+Spark 1.0.2. Generated from `docs/api/_guide.md` and `docs/spark.d.luau`; do not edit this page. Change the
 source and run `SPARK_BLESS=1 cargo test -p spark-api`. Router: [SPARK_API.md](../SPARK_API.md); all names:
 [API_REFERENCE.md](../API_REFERENCE.md).
 
@@ -189,7 +189,7 @@ test.snapshot("door_open", { quest = Quest.state })  -- the world + your state v
 | `test.press(key)` / `test.release(key)` | hold / release a key from the next frame on |
 | `test.tap(key)` / `test.hold(key, seconds)` | press and release (waits) |
 | `test.mouse(x, y)` / `test.button(name, down)` / `test.click(x?, y?, button?)` | mouse (window pixels) |
-| `test.pad_button(button, down)` / `test.tap_pad(button)` / `test.pad_axis(axis, value)` | virtual gamepad input, applied on the next frame. Triggers accept 0 to 1 and sticks accept -1 to 1 |
+| `test.pad_button(button, down)` / `test.tap_pad(button)` / `test.pad_axis(axis, value)` / `test.pad_motion(gyro, acceleration?)` | virtual gamepad input, applied on the next frame. Triggers accept 0 to 1 and sticks accept -1 to 1 |
 | `test.text(s)` / `test.type(s)` | text input |
 | `test.wait(s)` / `test.frames(n)` | wait for unscaled seconds or a number of frames |
 | `test.wait_until(fn, timeout?, what?)` | wait for a condition, fail after `timeout` s (default 10) |
@@ -248,6 +248,23 @@ file; later runs print what changed, e.g. `~ obj "guard_2": pos (0.00, 0.00, 4.0
 Output: `PASS tests/a.luau (12.0 s game, 0.3 s real)` / `FAIL ...` with `file:line: message` and `at step: ...`;
 `--json`: `{"ok":false,"passed":1,"failed":1,"tests":[{"test":"tests/b.luau","ok":false,"error":{"file","line","message"},"step":"...","diffs":[{"snapshot","changes":[...]}]}]}`.
 
+## Merging scenes (spark merge)
+
+```sh
+spark merge --install                     # once per repository: Git merges .scene and .prefab files with Spark
+spark merge BASE OURS THEIRS [--out FILE] [--side ours|theirs] [--json]
+spark diff before.scene after.scene [--json]
+```
+
+A scene is merged node by node and field by field, so two people who work on different objects of one level never get a
+conflict. New games are set up for it. Exit code 0 means a clean merge and 1 means that both sides gave the same field
+different values: the file is still a valid scene with the values of `--side` (yours by default), and the Git panel of
+the editor shows every such place with both values to choose from. With `--json` the report lists them:
+
+```json
+{"command":"merge","ok":false,"file":"level.scene","conflicts":[{"node":"d1","name":"D","what":"material.color","base":"#00ff00","ours":"#0000ff","theirs":"#ffffff","chosen":"ours"}]}
+```
+
 ## API reference
 
 Signatures, field names, defaults and units for the items on this page. The full declarations are in
@@ -267,9 +284,16 @@ test.button(name: string, down: boolean)
 test.pad_button(button: PadButton, down: boolean)
 test.pad_axis(axis: PadAxis, value: number)
 test.tap_pad(button: PadButton)
+test.pad_motion(gyro: vector, acceleration: vector?)
 test.click(x: number?, y: number?, button: string?)
 test.text(s: string)
 test.type(s: string)
+test.window_mouse(window: GameWindow, x: number?, y: number?)
+test.window_button(window: GameWindow, button: MouseButton, down: boolean)
+test.window_wheel(window: GameWindow, amount: number)
+test.window_resize(window: GameWindow, width: number, height: number)
+test.window_close(window: GameWindow)
+test.speak(samples: buffer | { number })
 test.widgets() -> { TestWidget }
 test.widget(id: WidgetId) -> TestWidget
 test.click_widget(id: WidgetId)
@@ -296,6 +320,9 @@ test.players: number
 test.sync(name: string, timeout: number?)
 ```
 
+- `pad_motion`: what input.motion gives from the next frame on; acceleration defaults to a pad held flat
+- `window_mouse`: what the player does to a window of window:open: the mouse in its pixels (nil = leaves it), the wheel, its size, the close button
+- `speak`: The microphone hears this from now on, and then silence: samples as `sound.from_samples` takes them, at 48000.
 - `widgets`: the interactive widgets drawn last frame, by the id the game gave them (ui.button"save", ...)
 - `click_widget`: clicks the middle of the widget
 - `texts`: every text drawn in the last completed frame (draw.text and ui), in draw order; shadow copies are listed once

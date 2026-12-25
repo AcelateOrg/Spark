@@ -96,12 +96,24 @@ impl Owned {
 struct Worker {
     jobs: Arc<Mutex<VecDeque<Task>>>,
     wake: SyncSender<()>,
+    /// A browser has no threads: the queue is worked off by [`Worker::turn`].
+    inline: Option<Receiver<()>>,
 }
 
 impl Worker {
     fn mailbox() -> (Self, Receiver<()>) {
         let (wake, rx) = mpsc::sync_channel(1);
-        (Self { jobs: Arc::default(), wake }, rx)
+        (Self { jobs: Arc::default(), wake, inline: None }, rx)
+    }
+
+    /// Without a thread, one cell per frame is read here.
+    fn turn(&self) {
+        let Some(wake) = &self.inline else { return };
+        let _ = wake.try_recv();
+        let task = self.jobs.lock().unwrap_or_else(std::sync::PoisonError::into_inner).pop_front();
+        if let Some(task) = task {
+            task.run();
+        }
     }
 }
 
@@ -187,6 +199,9 @@ struct WorldStream {
 // The stream is discovered by directory and coordinate, not by an authored reference to each cell.
 // Missing packed cells must stay empty, even when a loose world from another game sits beside the executable.
 fn has_stream_file(root: &Path, path: &str) -> bool {
+    if vfs::jail(root, path).is_ok_and(|full| vfs::in_mod(&full)) {
+        return true;
+    }
     if let Some(pack) = vfs::mounted_pack(root) {
         return pack.contains(path);
     }
@@ -213,14 +228,11 @@ impl WorldStream {
         let folder = folder.to_string();
         let root = &world.assets.root;
         let dir = vfs::jail(root, &folder).map_err(|e| format!("world.stream: {e}"))?;
-        if cfg!(target_arch = "wasm32") {
-            return Err("world.stream: background cell loading requires a desktop player".into());
-        }
         let packed = vfs::mounted_pack(root);
-        if !packed.map_or_else(|| dir.is_dir(), |pack| pack.contains_dir(&folder)) {
+        if !vfs::mod_has_dir(&folder) && !packed.map_or_else(|| dir.is_dir() || vfs::web_has_dir(&dir), |pack| pack.contains_dir(&folder)) {
             return Err(format!("world.stream: '{folder}' is not a folder in the game"));
         }
-        let manifest = if packed.is_some_and(|pack| !pack.contains(&format!("{folder}/{}", spark_scene::WORLD_MANIFEST_FILE))) {
+        let manifest = if packed.is_some() && !has_stream_file(root, &format!("{folder}/{}", spark_scene::WORLD_MANIFEST_FILE)) {
             WorldManifest::default()
         } else {
             WorldManifest::load(&dir).map_err(|e| format!("world.stream: {e}"))?
@@ -313,7 +325,8 @@ impl WorldStream {
             Some(target) => world.scene.get(target).map(|_| world.scene.world_position(target)),
             None => Some(world.scene.camera.position),
         };
-        config.grid.cell_of(position.unwrap_or(world.scene.camera.position))
+        // Cells are numbered from where the origin of the world was at first.
+        config.grid.cell_of(position.unwrap_or(world.scene.camera.position) + world.origin.at())
     }
 
     /// Cells that should be loaded now, nearest first (distance, then X, then Z: deterministic).
@@ -363,6 +376,9 @@ impl WorldStream {
     }
 
     fn pump(&mut self, world: &mut World, events: &mut Vec<(String, (i32, i32))>) {
+        if let Some(worker) = &self.worker {
+            worker.turn();
+        }
         // This runs even after world.stop(). A final sweep releases the old image once
         // its last tail is gone; still shared assets pass to the level on shutdown.
         if self.fading.iter().any(|id| world.particles().get(*id).is_none_or(|e| e.count() == 0)) {
@@ -558,7 +574,11 @@ impl WorldStream {
 }
 
 fn spawn_worker() -> Result<Worker, String> {
-    let (worker, wake) = Worker::mailbox();
+    let (mut worker, wake) = Worker::mailbox();
+    if cfg!(target_arch = "wasm32") {
+        worker.inline = Some(wake);
+        return Ok(worker);
+    }
     let jobs = Arc::clone(&worker.jobs);
     let spawned = std::thread::Builder::new().name("spark-world-stream".into()).spawn(move || {
         // Dropping the last sender wakes the idle worker on shutdown. No join on the frame thread.
@@ -809,8 +829,8 @@ fn stats_call(lua: &Lua) -> LuaResult<Table> {
 }
 
 fn on_call(lua: &Lua, (event, f, opts): (String, Function, Option<Table>)) -> LuaResult<crate::flow::LuaListener> {
-    if event != "cell_loaded" && event != "cell_unloaded" {
-        return Err(rt(format!("world.on: unknown event '{event}' (allowed: cell_loaded, cell_unloaded)")));
+    if !matches!(event.as_str(), "cell_loaded" | "cell_unloaded" | "origin_shifted") {
+        return Err(rt(format!("world.on: unknown event '{event}' (allowed: cell_loaded, cell_unloaded, origin_shifted)")));
     }
     let opts = opts.map(Value::Table).unwrap_or(Value::Nil);
     crate::flow::listen(lua, &event, f, &opts, false, None)
@@ -824,7 +844,45 @@ pub(crate) fn install(lua: &Lua, g: &Table) -> LuaResult<()> {
     ns.set("cells", lua.create_function(|lua, ()| cells_call(lua))?)?;
     ns.set("stats", lua.create_function(|lua, ()| stats_call(lua))?)?;
     ns.set("on", lua.create_function(on_call)?)?;
+    ns.set(
+        "shift",
+        lua.create_function(|lua, to: Value| {
+            let to = to_vec3(&to, "world.shift")?;
+            with(lua, |w| Ok(vv(w.shift_origin(to))))
+        })?,
+    )?;
+    ns.set(
+        "auto_shift",
+        lua.create_function(|lua, distance: Option<Num>| {
+            let distance = distance.map_or(0.0, |d| d.0);
+            if !(distance == 0.0 || (distance.is_finite() && distance >= spark_core::origin::STEP)) {
+                return Err(rt(format!(
+                    "world.auto_shift: the distance is 0 (off) or at least {} m, got {distance}",
+                    spark_core::origin::STEP
+                )));
+            }
+            with(lua, |w| {
+                w.origin.distance = distance;
+                Ok(())
+            })
+        })?,
+    )?;
+    ns.set("origin", lua.create_function(|lua, ()| with(lua, |w| Ok(vv(w.origin.at()))))?)?;
+    ns.set(
+        "offset",
+        lua.create_function(|lua, of: mlua::AnyUserData| {
+            let id = of.borrow::<crate::types::Obj>().map(|o| o.0).ok();
+            with(lua, |w| Ok(vv(id.map_or(w.origin.at(), |id| spark_core::origin::offset(w, id)))))
+        })?,
+    )?;
     g.set("world", ns)?;
+    Ok(())
+}
+
+/// Before anything else a frame runs: the game hears that every position has changed.
+pub(crate) fn tell_shift(lua: &Lua) -> LuaResult<()> {
+    let Some(by) = with(lua, |w| Ok(w.origin.take_moved()))? else { return Ok(()) };
+    crate::runtime::emit(lua, "origin_shifted", mlua::MultiValue::from_vec(vec![Value::Vector(vv(by))]))?;
     Ok(())
 }
 

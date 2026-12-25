@@ -170,6 +170,12 @@ pub(crate) struct SkinDraw {
     pub(crate) source: (u64, u64),
 }
 
+impl SkinDraw {
+    pub(crate) fn pose(&self) -> Option<u64> {
+        self.pose
+    }
+}
+
 pub(crate) struct Skinning {
     pipeline: wgpu::ComputePipeline,
     meshes: HashMap<MeshId, SkinMesh>,
@@ -182,10 +188,7 @@ pub(crate) struct Skinning {
 
 impl Skinning {
     fn new(device: &wgpu::Device) -> Self {
-        let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-            label: Some("spark skinning"),
-            source: wgpu::ShaderSource::Wgsl(SHADER.into()),
-        });
+        let module = crate::gpu_util::wgsl(device, "spark skinning", SHADER);
         let pipeline = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
             label: Some("spark skinning"),
             layout: None,
@@ -223,6 +226,7 @@ impl Renderer {
             limits.max_storage_buffer_binding_size.min(limits.max_buffer_size),
             limits.max_compute_workgroups_per_dimension,
         );
+        world.ray_tracing = self.ray_tracing();
     }
 
     /// Deforms every skinned instance of this frame.
@@ -331,7 +335,7 @@ impl Renderer {
                             vertices: self.device.create_buffer(&wgpu::BufferDescriptor {
                                 label: Some("spark skinned vertices"),
                                 size: count as u64 * VERTEX_BYTES,
-                                usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::STORAGE,
+                                usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC,
                                 mapped_at_creation: false,
                             }),
                             vertex_count: count,

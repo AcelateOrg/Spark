@@ -2,7 +2,7 @@
 -- They follow the immediate-mode rules: call them every frame, keep the value they return. Only what must outlive a frame
 -- and is not a value of the game (is a dropdown open, which tree node is expanded) is kept here, by widget id.
 -- Loaded by ui_api.rs with the `ui` table as its argument.
-local ui, modal_scope = ...
+local ui, modal_scope, native = ...
 
 local open_dropdowns = {}
 local expanded = {}
@@ -156,4 +156,61 @@ function ui.confirm(id, title, message, ok_text, cancel_text)
     if answer then return answer end
     if closed then return "cancel" end
     return nil
+end
+
+-- What is in the air: the payload of the source that was picked up.
+local carried = nil
+
+-- Something that can be picked up and carried: an item of an inventory. The game draws it where it lies; `preview(x, y,
+-- payload)` draws the copy that follows the mouse, over everything else. Returns "click", "start", "drag" or "drop".
+function ui.drag(id, x, y, w, h, payload, preview)
+    local phase = native.drag(id, x, y, w, h)
+    if phase == "start" then carried = { id = id, payload = payload } end
+    if carried and carried.id == id and (phase == "start" or phase == "drag") then
+        local px, py = native.dragged()
+        if preview and px then
+            draw.on_top(function() preview(px, py, carried.payload) end)
+        end
+    end
+    return phase
+end
+
+-- A place to drop things on. `accepts(payload)` may refuse one. Returns what was dropped here this frame, and what hangs
+-- over it now.
+function ui.drop(id, x, y, w, h, accepts)
+    if not carried then return nil, nil end
+    if accepts and not accepts(carried.payload) then return nil, nil end
+    local over, dropped = native.drop(id, x, y, w, h)
+    if dropped then return carried.payload, nil end
+    return nil, if over then carried.payload else nil
+end
+
+-- What is being carried, or nil.
+function ui.dragging()
+    if native.dragged() == nil then return nil end
+    return carried and carried.payload
+end
+
+-- A hint next to the mouse while it rests on a rectangle.
+local hint = { key = "", since = 0 }
+function ui.tooltip(x, y, w, h, text, delay)
+    local mx, my = screen.mouse()
+    local key = `{x},{y},{w},{h}`
+    if mx < x or my < y or mx > x + w or my > y + h then
+        if hint.key == key then hint.key = "" end
+        return false
+    end
+    if hint.key ~= key then
+        hint.key = key
+        hint.since = time.unscaled_elapsed
+    end
+    if time.unscaled_elapsed - hint.since < (delay or 0.4) then return false end
+    draw.on_top(function()
+        local tw, th = ui.measure(text, 16)
+        local bx = math.clamp(mx + 14, 0, math.max(0, screen.width - tw - 16))
+        local by = if my + 22 + th + 10 > screen.height then my - th - 14 else my + 22
+        ui.panel(bx, by, tw + 16, th + 10, "#14161cf0", "#5a6075")
+        ui.label(bx + 8, by + 5, text, 16)
+    end)
+    return true
 end

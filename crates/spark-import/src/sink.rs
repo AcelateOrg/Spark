@@ -2,6 +2,7 @@ use std::collections::BTreeMap;
 use std::path::PathBuf;
 
 use spark_types::clock::SystemTime;
+use spark_types::virtual_mesh::VirtualMesh;
 use spark_types::{Aabb, ImageData, MeshData, MeshId, TextureId};
 
 use crate::model::ModelData;
@@ -13,13 +14,21 @@ pub trait AssetSink {
     fn mesh_bounds(&self, id: MeshId) -> Aabb;
     fn add_texture(&mut self, image: ImageData) -> TextureId;
     fn texture(&self, id: TextureId) -> Option<&ImageData>;
+    /// The second UV set of a mesh just added, one pair per vertex. Only maps that read it lose something without it.
+    fn set_mesh_uv2(&mut self, id: MeshId, uvs: Vec<[f32; 2]>) {
+        let _ = (id, uvs);
+    }
 }
+
+/// Mesh ids to their second UV set. Most meshes have none.
+pub type Uv2Streams = BTreeMap<MeshId, Box<[[f32; 2]]>>;
 
 /// Standalone staging buffer implementing [`AssetSink`] for worker-thread model decoding.
 #[derive(Default)]
 pub struct StagingAssets {
     pub meshes: Vec<(MeshData, Aabb)>,
     pub textures: Vec<ImageData>,
+    pub uv2: Uv2Streams,
 }
 
 impl AssetSink for StagingAssets {
@@ -41,6 +50,10 @@ impl AssetSink for StagingAssets {
     fn texture(&self, id: TextureId) -> Option<&ImageData> {
         self.textures.get(id.0 as usize)
     }
+
+    fn set_mesh_uv2(&mut self, id: MeshId, uvs: Vec<[f32; 2]>) {
+        self.uv2.insert(id, uvs.into_boxed_slice());
+    }
 }
 
 /// Model and its resources, prepared without access to the live game's asset ids.
@@ -55,6 +68,12 @@ pub struct PreparedModel {
     pub model: ModelData,
     pub meshes: Vec<(MeshData, Aabb)>,
     pub textures: Vec<ImageData>,
+    /// Second UV sets by local mesh id. The cache keeps them in a table of their own.
+    #[serde(skip)]
+    pub uv2: Uv2Streams,
+    /// Virtual geometry by local mesh id. It has a file of its own beside the cache.
+    #[serde(skip)]
+    pub clusters: BTreeMap<MeshId, VirtualMesh>,
 }
 
 impl PreparedModel {
@@ -100,7 +119,15 @@ impl PreparedModelWithStreams {
         let mut staging = StagingAssets::default();
         let mut sheen_uvs = SheenStreams::new();
         let model = ModelData::load_bytes_cancellable(&path, bytes, &mut staging, cancelled, with_streams.then_some(&mut sheen_uvs))?;
-        let prepared = PreparedModel { path, stamp, model, meshes: staging.meshes, textures: staging.textures };
+        let prepared = PreparedModel {
+            path,
+            stamp,
+            model,
+            meshes: staging.meshes,
+            textures: staging.textures,
+            uv2: staging.uv2,
+            clusters: BTreeMap::new(),
+        };
         Ok(Self { prepared, sheen_uvs })
     }
 

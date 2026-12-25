@@ -300,10 +300,7 @@ impl GpuCull {
                 bind_group_layouts: &[Some(layout)],
                 immediate_size: 0,
             });
-            let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-                label: Some("spark gpu cull"),
-                source: wgpu::ShaderSource::Wgsl(include_str!("shaders/gpu_cull.wgsl").into()),
-            });
+            let module = crate::gpu_util::wgsl(device, "spark gpu cull", include_str!("shaders/gpu_cull.wgsl"));
             self.pipeline = Some(device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
                 label: Some("spark gpu cull"),
                 layout: Some(&pipeline_layout),

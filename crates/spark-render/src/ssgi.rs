@@ -103,10 +103,7 @@ impl Ssgi {
                 texture(4, float),
             ],
         });
-        let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-            label: Some("spark ssgi"),
-            source: wgpu::ShaderSource::Wgsl(include_str!("shaders/ssgi.wgsl").into()),
-        });
+        let module = crate::gpu_util::wgsl(device, "spark ssgi", include_str!("shaders/ssgi.wgsl"));
         let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("spark ssgi"),
             bind_group_layouts: &[Some(&layout)],

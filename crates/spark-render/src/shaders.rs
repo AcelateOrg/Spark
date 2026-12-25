@@ -17,26 +17,76 @@ impl Renderer {
             // loop bound is assets.shader_count(), so id is in range.
             let Some(data) = assets.shader(spark_core::ShaderId(i as u32)) else { continue };
             if self.shaders.get(i).is_none_or(|s| s.version != data.version) {
-                let g = gpu_shader(&self.device, &self.shader_layout, &self.texture_samplers, &self.white, &self.textures, data);
+                let g =
+                    gpu_shader(&self.device, &self.shader_layout, &self.texture_samplers, &self.white, &self.textures, &self.compute, data);
                 if i < self.shaders.len() {
                     self.shaders[i] = g;
                 } else {
                     self.shaders.push(g);
                 }
-            } else if self.shaders[i].textures != data.textures {
+            } else if self.shaders[i].textures != data.textures || self.shaders[i].buffers != data.buffers {
                 let s = &mut self.shaders[i];
                 s.resources = shader_resources(
                     &self.device,
                     &self.shader_layout,
                     &self.texture_samplers,
-                    &self.white,
-                    &self.textures,
+                    (&self.white, &self.textures),
                     &s.params,
                     data.textures,
+                    self.compute.drawn(data.buffers),
                 );
                 s.textures = data.textures;
+                s.buffers = data.buffers;
             }
             self.queue.write_buffer(&self.shaders[i].params, 0, &data.values);
+        }
+        self.warm_shaders();
+    }
+
+    /// Builds the pipelines of shaders that were loaded but not drawn yet, in the variants the game already draws with.
+    /// The driver takes tens of milliseconds for one: better while a level loads than when its first explosion appears.
+    fn warm_shaders(&mut self) {
+        const MOST: usize = 8;
+        for kind in [ShaderKind::Surface, ShaderKind::Post] {
+            if !self.shaders.iter().any(|s| s.kind == kind && s.module.is_some() && s.pipelines.is_empty()) {
+                continue;
+            }
+            let base = if kind == ShaderKind::Surface { &self.default_surface } else { &self.copy_post };
+            let mut keys: Vec<PipelineKey> = Vec::new();
+            for shader in std::iter::once(base).chain(self.shaders.iter().filter(|s| s.kind == kind)) {
+                for (key, pipeline) in &shader.pipelines {
+                    // The debug views are looked at on purpose: no game waits for them.
+                    let debug = key.1 & (VARIANT_WIREFRAME | VARIANT_OVERDRAW) != 0;
+                    if pipeline.is_some() && !debug && !keys.contains(key) {
+                        keys.push(*key);
+                    }
+                }
+            }
+            // Plain variants first: the numbers grow with the rarer features.
+            keys.sort_unstable_by_key(|key| (key.1, key.2));
+            keys.truncate(MOST);
+            if keys.is_empty() {
+                continue; // nothing was drawn yet: the next frame knows the format
+            }
+            let plain = if kind == ShaderKind::Surface { &self.mesh_pipeline_layout } else { &self.post_pipeline_layout };
+            let (layers, tracer, clusters) = (&self.layers, &self.tracer, &self.virtual_layouts);
+            let device = &self.device;
+            let warm = |_, shaders: &mut [GpuShader]| {
+                for shader in shaders.iter_mut().filter(|s| s.kind == kind && s.module.is_some() && s.pipelines.is_empty()) {
+                    for key in &keys {
+                        let layout = match kind {
+                            ShaderKind::Surface => surface_layout(plain, layers, tracer, clusters, key.1),
+                            _ => plain,
+                        };
+                        ensure_pipeline(device, layout, shader, *key);
+                    }
+                }
+            };
+            #[cfg(not(target_arch = "wasm32"))]
+            spark_core::tasks::for_each_chunk(&mut self.shaders, 1, warm);
+            // The objects of WebGPU belong to one thread; the browser compiles beside it by itself.
+            #[cfg(target_arch = "wasm32")]
+            warm(0, &mut self.shaders);
         }
     }
 
@@ -66,8 +116,7 @@ impl Renderer {
 
     /// Asset shader `id` if it exists and is of `kind`.
     pub(crate) fn asset_shader(&self, id: Option<spark_core::ShaderId>, kind: ShaderKind) -> Option<ShaderRef> {
-        let i = id?.0 as usize;
-        (self.shaders.get(i)?.kind == kind).then_some(ShaderRef::Asset(i))
+        asset_shader(&self.shaders, id, kind)
     }
 
     /// Builds the pipeline of `r` for `format` if needed. `false` = the shader cannot be used.
@@ -79,8 +128,9 @@ impl Renderer {
             ShaderRef::Fx(k) => &mut self.built_in_post[k as usize],
         };
         let layout = match s.kind {
-            ShaderKind::Surface => &self.mesh_pipeline_layout,
+            ShaderKind::Surface => surface_layout(&self.mesh_pipeline_layout, &self.layers, &self.tracer, &self.virtual_layouts, key.1),
             ShaderKind::Post => &self.post_pipeline_layout,
+            ShaderKind::Compute => return false,
         };
         ensure_pipeline(&self.device, layout, s, key);
         s.pipelines.get(&key).is_some_and(|p| p.is_some())
@@ -110,6 +160,23 @@ impl Renderer {
     }
 }
 
+/// The frame group of some variants has more in it, and clusters have an object group of their own.
+fn surface_layout<'a>(
+    plain: &'a wgpu::PipelineLayout,
+    layers: &'a Option<crate::layers::Layers>,
+    tracer: &'a Option<crate::raytrace::Tracer>,
+    clusters: &'a Option<crate::virtual_geometry::Layouts>,
+    variant: u16,
+) -> &'a wgpu::PipelineLayout {
+    let has = |bit: u16| variant & bit != 0;
+    match (layers, clusters, tracer) {
+        (Some(layers), _, _) if has(VARIANT_LAYERED) => &layers.mesh_layout,
+        (_, Some(clusters), _) if has(VARIANT_VIRTUAL) => clusters.surface(has(VARIANT_TRACED)),
+        (_, _, Some(tracer)) if has(VARIANT_TRACED) => &tracer.mesh_layout,
+        _ => plain,
+    }
+}
+
 /// Uploads a shader to the GPU (its module is validated by the GPU here; a rejected shader logs an error).
 pub(crate) fn gpu_shader(
     device: &wgpu::Device,
@@ -117,13 +184,23 @@ pub(crate) fn gpu_shader(
     samplers: &[wgpu::Sampler; 4],
     white: &GpuTexture,
     textures: &[GpuTexture],
+    compute: &crate::compute::Compute,
     data: &ShaderData,
 ) -> GpuShader {
     let scope = crate::gpu_util::validation_scope(device);
-    let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-        label: Some(&data.name),
-        source: wgpu::ShaderSource::Wgsl(data.source.as_str().into()),
-    });
+    let mut source = std::borrow::Cow::from(data.source.as_str());
+    if data.kind == ShaderKind::Surface && crate::layers::supported(&device.limits()) {
+        source.to_mut().push_str(crate::layers::SURFACE);
+    }
+    if data.kind == ShaderKind::Surface && crate::raytrace::supported(device.features(), &device.limits()) {
+        source.to_mut().push_str(crate::raytrace::SURFACE);
+    }
+    let own_depth = data.source.contains("fn spark_fs_raster(");
+    if data.kind == ShaderKind::Surface && crate::virtual_geometry::supported(&device.limits()) {
+        source.to_mut().push_str(crate::virtual_geometry::SURFACE);
+    }
+    let moves = data.kind == ShaderKind::Surface && source.contains("= vertex(spark_turned(");
+    let module = crate::gpu_util::wgsl(device, &data.name, source);
     let mut errors = Vec::new();
     let module = match crate::gpu_util::scope_error(scope) {
         None => Some(module),
@@ -134,31 +211,35 @@ pub(crate) fn gpu_shader(
         }
     };
     let params = uniform_buffer(device, "spark shader params", data.values.len().clamp(16, MAX_PARAMS_SIZE) as u64);
-    let resources = shader_resources(device, layout, samplers, white, textures, &params, data.textures);
+    let resources = shader_resources(device, layout, samplers, (white, textures), &params, data.textures, compute.drawn(data.buffers));
     GpuShader {
         name: data.name.clone(),
         kind: data.kind,
         version: data.version,
+        own_depth,
         module,
         pipelines: HashMap::new(),
         errors,
         params,
         resources,
         textures: data.textures,
+        buffers: data.buffers,
+        moves,
     }
 }
 
+/// `white` stands in for a texture that is not among the loaded ones.
 pub(crate) fn shader_resources(
     device: &wgpu::Device,
     layout: &wgpu::BindGroupLayout,
     samplers: &[wgpu::Sampler; 4],
-    white: &GpuTexture,
-    textures: &[GpuTexture],
+    (white, textures): (&GpuTexture, &[GpuTexture]),
     params: &wgpu::Buffer,
     bound: [Option<TextureId>; 2],
+    data: [&wgpu::Buffer; 2],
 ) -> wgpu::BindGroup {
     let view = |t: Option<TextureId>| t.and_then(|t| textures.get(t.0 as usize)).map(|g| &g.view).unwrap_or(&white.view);
-    shader_resource_views(device, layout, samplers, params, bound.map(view))
+    shader_resource_views(device, layout, samplers, params, bound.map(view), data)
 }
 
 pub(crate) fn shader_resource_views(
@@ -167,6 +248,7 @@ pub(crate) fn shader_resource_views(
     samplers: &[wgpu::Sampler; 4],
     params: &wgpu::Buffer,
     views: [&wgpu::TextureView; 2],
+    data: [&wgpu::Buffer; 2],
 ) -> wgpu::BindGroup {
     device.create_bind_group(&wgpu::BindGroupDescriptor {
         label: Some("spark shader resources"),
@@ -177,6 +259,8 @@ pub(crate) fn shader_resource_views(
             wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::TextureView(views[1]) },
             wgpu::BindGroupEntry { binding: 3, resource: wgpu::BindingResource::Sampler(&samplers[1]) },
             wgpu::BindGroupEntry { binding: 4, resource: wgpu::BindingResource::Sampler(&samplers[0]) },
+            wgpu::BindGroupEntry { binding: 5, resource: data[0].as_entire_binding() },
+            wgpu::BindGroupEntry { binding: 6, resource: data[1].as_entire_binding() },
         ],
     })
 }
@@ -224,30 +308,65 @@ pub(crate) fn ensure_pipeline(device: &wgpu::Device, layout: &wgpu::PipelineLayo
     };
     let scope = crate::gpu_util::validation_scope(device);
     let fabric = variant & VARIANT_SHEEN_UVS != 0;
+    let baked = variant & VARIANT_LIGHTMAP != 0;
+    let uv2 = baked || variant & VARIANT_UV2 != 0;
+    const SECOND_UVS: [wgpu::VertexAttribute; 1] = wgpu::vertex_attr_array![6 => Float32x2];
+    const LIGHT_UVS: [wgpu::VertexAttribute; 1] = wgpu::vertex_attr_array![6 => Float32x4];
     let vertex_buffers = [
         Some(wgpu::VertexBufferLayout {
             array_stride: size_of::<Vertex>() as u64,
             step_mode: wgpu::VertexStepMode::Vertex,
             attributes: &VERTEX_ATTRIBUTES,
         }),
-        Some(wgpu::VertexBufferLayout {
+        fabric.then_some(wgpu::VertexBufferLayout {
             array_stride: size_of::<[f32; 4]>() as u64,
             step_mode: wgpu::VertexStepMode::Vertex,
-            attributes: &wgpu::vertex_attr_array![5 => Float32x4],
+            attributes: const { &wgpu::vertex_attr_array![5 => Float32x4] },
+        }),
+        Some(wgpu::VertexBufferLayout {
+            array_stride: if baked { size_of::<[f32; 4]>() } else { size_of::<[f32; 2]>() } as u64,
+            step_mode: wgpu::VertexStepMode::Vertex,
+            attributes: if baked { &LIGHT_UVS } else { &SECOND_UVS },
         }),
     ];
+    let layered = variant & VARIANT_LAYERED != 0;
+    let mut constants = Vec::new();
+    if s.kind == ShaderKind::Surface && variant & VARIANT_UV_MAPS != 0 {
+        constants.push(("SPARK_UV_MAPS", 1.0));
+    }
+    if layered {
+        constants.push(("SPARK_SAMPLES", f64::from(samples)));
+        constants.push(("SPARK_ADDS_LIGHT", f64::from(u8::from(variant & VARIANT_ADDITIVE != 0))));
+    }
     let surface = s.kind == ShaderKind::Surface;
+    let clusters = surface && variant & VARIANT_VIRTUAL != 0;
+    // The vertices come from the clusters; what else a mesh has is read only where it is used.
+    let extra = [("SPARK_VIRTUAL_UV2", f64::from(u8::from(uv2))), ("SPARK_VIRTUAL_FABRIC", f64::from(u8::from(fabric)))];
     let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
         label: Some(&s.name),
         layout: Some(layout),
         vertex: wgpu::VertexState {
             module,
-            entry_point: Some(if fabric { "spark_sheen_vs" } else { "spark_vs" }),
-            compilation_options: Default::default(),
-            buffers: if !surface {
+            entry_point: Some(match (fabric, uv2) {
+                (false, false) if clusters => "spark_virtual_vs",
+                _ if clusters => "spark_virtual_extra_vs",
+                (false, false) => "spark_vs",
+                (true, false) => "spark_sheen_vs",
+                (false, true) if baked => "spark_light_vs",
+                (true, true) if baked => "spark_sheen_light_vs",
+                (false, true) => "spark_uv2_vs",
+                (true, true) => "spark_sheen_uv2_vs",
+            }),
+            compilation_options: wgpu::PipelineCompilationOptions {
+                constants: if clusters && (fabric || uv2) { &extra } else { &[] },
+                ..Default::default()
+            },
+            buffers: if !surface || clusters {
                 &[]
-            } else if fabric {
+            } else if uv2 {
                 &vertex_buffers
+            } else if fabric {
+                &vertex_buffers[..2]
             } else {
                 &vertex_buffers[..1]
             },
@@ -255,7 +374,7 @@ pub(crate) fn ensure_pipeline(device: &wgpu::Device, layout: &wgpu::PipelineLayo
         primitive: if surface {
             wgpu::PrimitiveState {
                 topology: if wire { wgpu::PrimitiveTopology::LineList } else { wgpu::PrimitiveTopology::TriangleList },
-                front_face: wgpu::FrontFace::Ccw,
+                front_face: if variant & VARIANT_MIRRORED != 0 { wgpu::FrontFace::Cw } else { wgpu::FrontFace::Ccw },
                 cull_mode: if wire || variant & VARIANT_DOUBLE_SIDED != 0 { None } else { Some(wgpu::Face::Back) },
                 ..Default::default()
             }
@@ -276,10 +395,16 @@ pub(crate) fn ensure_pipeline(device: &wgpu::Device, layout: &wgpu::PipelineLayo
                 "spark_wire_fs"
             } else if overdraw {
                 "spark_overdraw_fs"
+            } else if layered {
+                "spark_layered_fs"
+            } else if variant & VARIANT_TRACE_SURFACE != 0 {
+                "spark_trace_surface_fs"
+            } else if variant & VARIANT_TRACED != 0 {
+                if s.own_depth { "spark_traced_fs_stable" } else { "spark_traced_fs" }
             } else {
                 "spark_fs"
             }),
-            compilation_options: Default::default(),
+            compilation_options: wgpu::PipelineCompilationOptions { constants: &constants, ..Default::default() },
             targets: &[Some(wgpu::ColorTargetState { format, blend, write_mask: wgpu::ColorWrites::ALL })],
         }),
         multiview_mask: None,
@@ -294,4 +419,10 @@ pub(crate) fn ensure_pipeline(device: &wgpu::Device, layout: &wgpu::PipelineLayo
         }
     };
     s.pipelines.insert(key, pipeline);
+}
+
+/// See [`Renderer::asset_shader`].
+pub(crate) fn asset_shader(shaders: &[GpuShader], id: Option<spark_core::ShaderId>, kind: ShaderKind) -> Option<ShaderRef> {
+    let i = id?.0 as usize;
+    (shaders.get(i)?.kind == kind).then_some(ShaderRef::Asset(i))
 }

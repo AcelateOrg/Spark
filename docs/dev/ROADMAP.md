@@ -29,7 +29,7 @@ unverified build stable or to hold the preview for work on unrelated platforms.
 | Agent workflow | Verify the installed CLI, generated documentation, starter scenarios and packaging. Independent model scoring is optional research. |
 | Multiplayer | Verify ownership, leave/rejoin and continued play under latency and loss, then repeat multi-process play across native hosts. A localhost run does not cover routing, sleep or device migration. |
 | Extensions | Version the editor/import/export data contract. Verify edited settings, diagnostics and failure without modifying unrelated artifacts. Native in-process code is not part of this contract. |
-| Desktop portability | Before shipping a Linux desktop, pass its locked gate with real graphics, input and sound. The development CLI is not a desktop release. macOS is deferred and does not gate this preview. |
+| Desktop portability | Before shipping a Linux desktop, pass its locked gate with real graphics, input and sound. The development CLI is not a desktop release. The same holds for macOS, which does not gate this preview. |
 
 ## 1. Architecture and tooling (now)
 
@@ -50,7 +50,7 @@ Target: the look of a modern Unreal/Blender Eevee scene out of the box, at 60 fp
 | R-SHADOW | PCSS sun, Poisson point-light and screen-space contact shadows done. Screen-space contacts also cover point and spot lights with a two-ray local budget per pixel |
 | R-MATERIAL | Clear coat, RGB sheen (independent transforms and rigid/skinned glTF UV channels with sparse and external buffers), transmission and subsurface. `graphics/material-import` pairs glTF lacquer, glass and fabrics with native controls. Left: alternate UVs for morph targets, generated LOD and wider asset parity |
 | R-AA | Temporal upscaling, MSAA, opaque and deformed motion vectors, depth-history rejection and two-frame reactive masks for blended 3D surfaces. Left: extended comparisons of moving sequences across GPUs |
-| R-GPU | Stable GPU object records, shared pass indices, resident cull bounds and indirect templates expose host writes via `scene_residency`. Opt-in `graphics.meshlet_lod` culls and stitches terrain tiles and selects detail per patch for supported static glTF draws. Left: instanced and deforming meshlets, scene streaming budgets and broader hardware profiling |
+| R-GPU | Stable GPU object records, shared pass indices, resident cull bounds and indirect templates expose host writes via `scene_residency`. Opt-in `graphics.meshlet_lod` culls and stitches terrain tiles and selects detail per patch for supported static glTF draws. Virtual geometry ([ADR 0019](adr/0019-virtual-geometry.md)) covers instanced static meshes with streamed clusters, also in shadows. Left: deforming meshlets and broader hardware profiling |
 | R-PARTICLES | `Particles:set_compute` advances persistent local/world streams with variable lifetimes, overlapping bursts, gravity and drag. Seeded births, recovery and alpha ordering stay on CPU. `burst_gpu` remains the single-shower path |
 | R-SKY | Physical atmosphere follows the sun. Clouds, stars and moon are optional; try C and N in the [offline kit](RELEASING.md#offline-check-kit) scene `graphics/day-cycle` |
 
@@ -71,8 +71,8 @@ Target: the look of a modern Unreal/Blender Eevee scene out of the box, at 60 fp
 | ID | Work |
 |---|---|
 | X-LINUX | Development CLI tested. Run the full native desktop gate on Linux x64 and verify installation, graphics, audio and input before shipping |
-| X-MAC | Postponed. Before a future release, run the full desktop gate on Apple Silicon and verify installation, Metal, audio and input |
-| X-WEB | Experimental WebGPU export: wasm32 runtime, browser VFS, `spark build --web` ([ADR 0016](adr/0016-experimental-web-target.md)). Left: browser CI gate, threads, `net.*`/`storage.*`, device recovery, mobile browsers |
+| X-MAC | Built and packaged by the workflow. Before calling it supported, run the full desktop gate on Apple Silicon and verify installation, Metal, audio and input |
+| X-WEB | Experimental WebGPU export: wasm32 runtime, browser VFS, `spark build --web` ([ADR 0016](adr/0016-experimental-web-target.md)). Browsers join network games but cannot host them. Left: browser CI gate, threads, device recovery, mobile browsers |
 | X-MOBILE | Future work, not shipped: Android, then iOS. Touch input, ASTC textures, lifecycle and mobile packaging |
 
 ## 5. Ecosystem
@@ -101,7 +101,7 @@ must activate it in a running game, and undo, replacement and reload must preser
 
 | ID | Risk | Closes when |
 |---|---|---|
-| XPLAT-01 | Linux desktop remains unverified; macOS is postponed | Native desktop, filesystem, hardware graphics, audio and input checks pass on each platform before shipping it |
+| XPLAT-01 | Linux and macOS desktops are built but remain unverified on hardware | Native desktop, filesystem, hardware graphics, audio and input checks pass on each platform before shipping it |
 | NET-03 | Local socket tests cannot establish replication order or reconnect across desktop hosts | Run the [ADR 0010](adr/0010-replication-ordering.md) matrix on native targets |
 | PKG-01 | Package installs are untested against power loss | Fault-injection plan passes on each OS |
 | FUZZ-01 | Coverage-guided fuzzing cannot link on Windows | Every target runs 1 h on a Linux/macOS host |

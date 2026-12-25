@@ -21,7 +21,7 @@ use std::collections::{HashMap, HashSet};
 use spark_core::doc::{FileKind, FileNode, PrefabInstance, SceneFile, capture_subtrees, instantiate_replacing_in_place};
 use spark_core::{NodeId, World};
 
-use crate::prefab::{FsLoader, PrefabSource, collapse, expand_reusing, normalize_path};
+use crate::prefab::{FsLoader, PrefabSource, collapse, expand_reusing, normalize_path, strays};
 
 /// What [`reload_prefabs`] did.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -222,6 +222,10 @@ fn replace_instances(world: &mut World, update: &mut PrefabUpdate<'_>) -> Result
         if cut.contains(&node.id) {
             node.parent = None;
         }
+    }
+    let outside = strays(world, &captured);
+    if !outside.is_empty() {
+        return Err(outside.join("; "));
     }
     let rebuilt = update.reexpand(&captured, "").map_err(|e| e.to_string())?;
     if !rebuilt.warnings.is_empty() {

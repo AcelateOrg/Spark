@@ -77,12 +77,14 @@ fn sheet(dialog: &Dialog, project: &str, root: &Path, scene: &str) -> Sheet {
         Dialog::Launch(review) => Sheet::new(icon::RUN, review.title(), 480.).context(project),
         Dialog::TerrainBrush(brush) => Sheet::new(icon::TERRAIN, t("heightmap.title"), 696.0)
             .context(brush.source().map_or_else(|| t("terrain_slot.flat").to_owned(), relative)),
+        Dialog::Extensions(_) => Sheet::new(icon::COMPONENT, t("extensions.ask"), 520.).context(project),
         Dialog::ExportPlan(_) => Sheet::new(icon::BUILD, t("export.title"), 600.0).context(project),
         Dialog::Transfer(job) => Sheet::new(icon::FOLDER_OPEN, job.title(), 560.0).context(project),
         Dialog::NewScript { dir, .. } => Sheet::new(icon::SCRIPT, t("dialog.new_script"), 448.0).context(folder(dir)),
         Dialog::ReplaceScript { .. } => Sheet::new(icon::SCRIPT, t("dialog.replace_script"), 480.0).warning().context(scene),
         Dialog::DeleteMany { .. } => Sheet::new(icon::TRASH, t("dialog.delete"), 480.0).warning().context(project),
         Dialog::ImportAssets(_) => Sheet::new(icon::FOLDER_OPEN, t("intake.title"), 584.0).context(project),
+        Dialog::NewMap(form) => Sheet::new(icon::GRID, t("tile_shapes.title"), 560.0).context(folder(form.dir())),
         Dialog::NewFile { dir, .. } => Sheet::new(icon::FILE_PLUS, t("dialog.new_file"), 448.0).context(folder(dir)),
         Dialog::NewFolder { dir, .. } => Sheet::new(icon::FOLDER_PLUS, t("dialog.new_folder"), 448.0).context(folder(dir)),
         Dialog::NewScene { dir, .. } => Sheet::new(icon::SCENE, t("scene.new"), 448.0).context(folder(dir)),
@@ -159,6 +161,22 @@ impl Workspace {
                     close = brush.ui(ui, &self.project.root, &self.docs, self.game.write_blocker(), actions, scene);
                     if !saved && brush.saved() {
                         self.explorer.invalidate();
+                    }
+                }
+                Dialog::Extensions(files) => {
+                    let text = format!("{}\n\n{}", t("extensions.ask_body"), files.join("\n"));
+                    let buttons = Actions::new(t("extensions.enable")).discard(t("extensions.not_now"));
+                    let no = || Action::TrustExtensions(false);
+                    close = decide(ui, &text, buttons, actions, || Action::TrustExtensions(true), no);
+                }
+                Dialog::NewMap(form) => {
+                    if let Some(made) = form.ui(ui, &self.project.root) {
+                        if let Some(path) = made {
+                            self.explorer.invalidate();
+                            self.explorer.locate(&path);
+                            actions.push(Action::OpenFile(path));
+                        }
+                        close = true;
                     }
                 }
                 Dialog::ExportPlan(preview) => {
@@ -472,6 +490,7 @@ impl Workspace {
     /// Open tabs, the scene and what is remembered about files follow a file or folder that moved.
     pub(super) fn relocated(&mut self, from: &Path, to: &Path) {
         self.docs.rename(from, to);
+        self.debugger.renamed(&self.project.root, from, to);
         self.assets.rename(from, to);
         if let Some(doc) = &mut self.scene {
             let new = moved(doc.path(), from, to);
@@ -580,7 +599,13 @@ pub(super) fn create_entry(root: &Path, target: &Path, name: &str, file: bool) -
             // New File and New Scene must produce the same reopenable scene or rooted prefab.
             SceneDocument::new_scene(root, target).save()
         } else {
-            std::fs::OpenOptions::new().write(true).create_new(true).open(target).map(|_| ()).map_err(|e| e.to_string())
+            let start = super::file_view::empty(target);
+            std::fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(target)
+                .and_then(|mut file| std::io::Write::write_all(&mut file, start.as_bytes()))
+                .map_err(|e| e.to_string())
         }
     } else {
         std::fs::create_dir_all(target).map_err(|e| e.to_string())

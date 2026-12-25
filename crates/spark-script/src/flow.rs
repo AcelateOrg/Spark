@@ -19,10 +19,31 @@ local function check(name)
         error(name .. "() only works in a Spark task; use task(function() ... end) instead of a raw coroutine", 3)
     end
 end
-function wait(seconds) check("wait") return yield("time", seconds or 0) end
-function wait_frames(n) check("wait_frames") return yield("frames", n or 1) end
-function wait_until(condition, timeout) check("wait_until") return yield("until", condition, timeout) end
-function wait_event(name, timeout) check("wait_event") return yield("event", name, timeout) end
+-- A wrong argument is an error of the caller's line, which pcall catches; after the yield it could only end the task.
+local function number(value, what)
+    if value == nil then return end
+    if type(value) ~= "number" then
+        error(what .. ": expected a number, got " .. typeof(value), 3)
+    elseif value ~= value or math.abs(value) == math.huge then
+        error(what .. ": expected a finite number, got " .. (if value ~= value then "NaN" else tostring(value)), 3)
+    end
+end
+function wait(seconds) check("wait") number(seconds, "wait") return yield("time", seconds or 0) end
+function wait_frames(n) check("wait_frames") number(n, "wait_frames") return yield("frames", n or 1) end
+function wait_until(condition, timeout)
+    check("wait_until")
+    if type(condition) ~= "function" then
+        error("wait_until: expected a function returning true/false, got " .. typeof(condition), 2)
+    end
+    number(timeout, "wait_until timeout")
+    return yield("until", condition, timeout)
+end
+function wait_event(name, timeout)
+    check("wait_event")
+    if type(name) ~= "string" then error("wait_event: expected a string, got " .. typeof(name), 2) end
+    number(timeout, "wait_event timeout")
+    return yield("event", name, timeout)
+end
 "#;
 
 #[derive(Default)]

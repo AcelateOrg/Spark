@@ -27,7 +27,7 @@ use spark_reflect::{EnumInfo, FieldFlags, FieldInfo, FieldType, Reflect, Reflect
 
 use crate::error::{SaveError, SaveIssue};
 use crate::migrate::FORMAT_VERSION;
-use crate::prefab::{Target, override_target, split_override_key};
+use crate::prefab::{SHAPE_FIELDS, Target, check_shape, override_target, split_override_key};
 use crate::text::{array, color_text, f32_scalar, f64_scalar, key, quote, radians_to_degrees};
 
 /// The canonical text of `file`. Fails, listing every problem, when the document has parts that cannot be saved:
@@ -359,6 +359,7 @@ fn override_text(k: &str, v: &Value) -> Result<String, String> {
             }
             _ => Err("`tags` must be a list of strings".into()),
         },
+        (Target::Node, Some(f)) if SHAPE_FIELDS.contains(&f) => check_shape(f, v).map(|()| generic(v)),
         (Target::Node, Some(f)) => field_override(fields_of(registry().node_info()), f, v),
         (Target::Node, None) => Err("`node` has the fields `name` and `visible`".into()),
         (Target::Reserved, None) => Ok(generic(v)),

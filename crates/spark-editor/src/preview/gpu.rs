@@ -18,6 +18,19 @@ struct Target {
     size: (u32, u32),
 }
 
+/// Leaves the device where a document's own preview finds it.
+pub fn share(ctx: &egui::Context, gpu: Option<&egui_wgpu::RenderState>) {
+    if let Some(gpu) = gpu {
+        ctx.data_mut(|d| {
+            d.get_temp_mut_or_insert_with(egui::Id::new("preview-gpu"), || gpu.clone());
+        });
+    }
+}
+
+pub fn shared(ctx: &egui::Context) -> Option<egui_wgpu::RenderState> {
+    ctx.data(|d| d.get_temp(egui::Id::new("preview-gpu")))
+}
+
 /// A preview's renderer and output texture.
 #[derive(Default)]
 pub struct Surface {
@@ -68,7 +81,7 @@ impl Surface {
             sample_count: 1,
             dimension: wgpu::TextureDimension::D2,
             format: wgpu::TextureFormat::Rgba8Unorm,
-            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_SRC,
             view_formats: &[VIEW_FORMAT],
         });
         let view = texture.create_view(&wgpu::TextureViewDescriptor { format: Some(VIEW_FORMAT), ..Default::default() });
@@ -88,6 +101,15 @@ impl Surface {
     /// Renders `world` into the panel rectangle and paints it. The camera of `world.scene` is used as it is. Returns
     /// the reason when nothing could be drawn (no GPU, a refused device, a failed frame): the panel shows it.
     pub fn draw(&mut self, ui: &egui::Ui, rect: Rect, world: &mut World) -> Option<String> {
+        self.paint(ui, rect, world, false)
+    }
+
+    /// The same for a world whose frame has run already: what it drew on its canvas is kept.
+    pub fn draw_canvas(&mut self, ui: &egui::Ui, rect: Rect, world: &mut World) -> Option<String> {
+        self.paint(ui, rect, world, true)
+    }
+
+    fn paint(&mut self, ui: &egui::Ui, rect: Rect, world: &mut World, ran: bool) -> Option<String> {
         if self.gpu.is_none() {
             return Some(super::Blocked::NoGpu.text());
         }
@@ -100,9 +122,11 @@ impl Surface {
         let frame = {
             let (Some(renderer), Some(target)) = (&mut self.renderer, &self.target) else { return None };
             let (w, h) = target.size;
-            world.canvas.set_output_size(w, h);
-            let internal = world.render.internal_size(w, h);
-            world.canvas.begin_frame(internal);
+            if !ran {
+                world.canvas.set_output_size(w, h);
+                let internal = world.render.internal_size(w, h);
+                world.canvas.begin_frame(internal);
+            }
             (target.id, crate::workspace::run_guarded(|| renderer.render_to_view(world, &target.view, VIEW_FORMAT)))
         };
         self.error = match frame.1 {

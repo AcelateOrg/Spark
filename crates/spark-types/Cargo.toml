@@ -17,6 +17,7 @@ spark-reflect = { workspace = true, features = ["glam"] }
 log.workspace = true
 image.workspace = true
 miniz_oxide = "0.8"
+half = "2"
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 web-time.workspace = true

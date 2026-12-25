@@ -10,6 +10,7 @@ use std::path::{Path, PathBuf};
 use eframe::egui::{self, Align2, Color32, CornerRadius, FontId, Key, RichText, Sense, vec2};
 
 use super::Action;
+use super::game::Platform;
 use crate::i18n::t;
 use crate::theme::{
     self,
@@ -155,8 +156,13 @@ pub fn rank(entries: &[Entry], query: &str) -> Vec<usize> {
                 Action::ShowTab(super::Tab::SceneView) => "scene viewport сцена",
                 Action::ShowTab(super::Tab::Viewport) => "game игра",
                 Action::ShowTab(super::Tab::Profiler) => "profiler профайлер",
+                Action::ShowTab(super::Tab::Timeline) => "timeline sequence cutscene таймлайн катсцена анимация",
                 Action::ShowTab(super::Tab::Debug) => "debug отладка",
-                Action::Build => "build export сборка",
+                Action::ShowTab(super::Tab::Packages) => "packages store assets library install магазин ресурсов пакеты библиотека",
+                Action::ShowTab(super::Tab::Git) => "git commit branch merge version control гит коммит ветка слияние версии",
+                Action::ShowTab(super::Tab::Debugger) => "debugger breakpoints отладчик точки останова",
+                Action::Build(Platform::Desktop) => "build export сборка",
+                Action::Build(Platform::Browser) => "build export web browser html сборка браузер веб",
                 Action::AddComponent => "add component добавить компонент",
                 _ => "",
             };

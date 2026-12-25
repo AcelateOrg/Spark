@@ -27,6 +27,34 @@ impl TextureFilter {
     }
 }
 
+/// How the 3D image gets to the size of the window.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum Upscale {
+    /// Sharp pixels.
+    Nearest,
+    /// Smooth.
+    #[default]
+    Linear,
+    /// Along the edges, then sharpened (FSR 1).
+    Fsr,
+}
+
+impl Upscale {
+    pub const ALL: [(&'static str, Self); 3] = [("linear", Self::Linear), ("nearest", Self::Nearest), ("fsr", Self::Fsr)];
+
+    pub fn from_name(name: &str) -> Option<Self> {
+        match name {
+            "pixel" => Some(Self::Nearest),
+            "smooth" => Some(Self::Linear),
+            _ => Self::ALL.iter().find(|(n, _)| *n == name).map(|(_, u)| *u),
+        }
+    }
+
+    pub fn name(self) -> &'static str {
+        Self::ALL.iter().find(|(_, u)| *u == self).map_or("linear", |(n, _)| n)
+    }
+}
+
 /// Resolution a post pass renders at.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 pub enum PassSize {
@@ -69,10 +97,71 @@ impl Default for GiProbes {
     }
 }
 
+/// Output to a monitor in HDR mode (`graphics.hdr`), in nits. What is `None` comes from the monitor and the system.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Hdr {
+    /// How bright white is: a menu, a page, a lit white wall.
+    pub white: Option<f32>,
+    /// The brightest highlight.
+    pub peak: Option<f32>,
+}
+
+/// Clouds with volume (`graphics.clouds`): a layer of air around the whole world, lit by the scene sun and the sky.
+/// Heights are absolute (y = 0 is the ground), lengths in metres.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Clouds {
+    /// How much of the sky they cover, 0..1.
+    pub coverage: f32,
+    /// How thick they are to look through; 1 = a summer cloud.
+    pub density: f32,
+    pub bottom: f32,
+    pub top: f32,
+    /// After this distance the pattern of the billows repeats: smaller = smaller clouds.
+    pub scale: f32,
+    /// How frayed the edges are, 0..1.
+    pub detail: f32,
+    /// Where they drift (x and z, m/s).
+    pub wind: crate::Vec2,
+    /// Clouds farther than this melt into the sky.
+    pub distance: f32,
+    /// How dark their shadow on the ground is, 0..1.
+    pub shadows: f32,
+    pub brightness: f32,
+    /// Most steps along a ray. The graphics level scales it.
+    pub steps: u32,
+}
+
+impl Default for Clouds {
+    fn default() -> Self {
+        Self {
+            coverage: 0.5,
+            density: 1.0,
+            bottom: 1500.0,
+            top: 4000.0,
+            scale: 6000.0,
+            detail: 1.0,
+            wind: crate::Vec2::new(12.0, 5.0),
+            distance: 40_000.0,
+            shadows: 0.7,
+            brightness: 1.0,
+            steps: 64,
+        }
+    }
+}
+
 /// Fixed boxes for diffuse GI. Validate the entire layout before replacing a live set: all boxes
 /// share the same probe capacity, even if an author temporarily mutes one with zero strength.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct GiVolumes(Vec<GiProbes>);
+
+impl RenderSettings {
+    pub(crate) fn shift(&mut self, by: Vec3) {
+        for b in self.gi_volumes.0.iter_mut().chain(&mut self.gi_probes) {
+            b.min += by;
+            b.max += by;
+        }
+    }
+}
 
 impl GiVolumes {
     /// Simultaneously resident boxes, also the shader's uniform array length.
@@ -117,6 +206,36 @@ impl GiVolumes {
     }
 }
 
+/// Virtual geometry in the last frame. What the GPU counted comes back a few frames later.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct VirtualStats {
+    /// Meshes with clusters on the GPU.
+    pub meshes: u32,
+    /// Copies the camera could see, and the triangles they have in full detail.
+    pub objects: u32,
+    pub full_triangles: u64,
+    /// What the camera drew.
+    pub clusters: u32,
+    pub triangles: u32,
+    /// The part of `clusters` that the depth of the last frame had hidden and the new one did not.
+    pub late_clusters: u32,
+    /// All shadow maps of the frame together.
+    pub shadow_clusters: u32,
+    pub shadow_triangles: u32,
+    pub pages: u32,
+    pub resident_pages: u32,
+    /// Pages asked for lately, and those of them that are not there yet.
+    pub wanted_pages: u32,
+    pub missing_pages: u32,
+    pub page_bytes: u64,
+    pub budget_bytes: u64,
+    /// All buffers, the lists of a frame included.
+    pub buffer_bytes: u64,
+    pub upload_bytes: u64,
+    /// Pixels a cluster may be off: `virtual_error`, more while a frame would not fit the largest buffers.
+    pub pixel_error: f32,
+}
+
 /// How the frame is produced. Frame = 3D scene at the internal resolution -> 2D "scene" layer ->
 /// post passes in order (or a plain upscale when there are none) -> 2D "ui" layer.
 #[derive(Clone, Debug, PartialEq)]
@@ -125,8 +244,14 @@ pub struct RenderSettings {
     pub height: Option<u32>,
     /// Internal resolution relative to the window when `height` is `None` (1 = native).
     pub scale: f32,
+    /// Part of the screen the main camera draws to (`None` = all of it): split screen.
+    pub viewport: Option<crate::view::ScreenRect>,
+    /// Follow the GPU's load with the internal resolution (`None` = always `scale`). Not used with a fixed `height`.
+    pub dynamic_resolution: Option<DynamicResolution>,
     /// How the internal image is sampled when it is stretched to the window (and by post passes).
-    pub upscale: TextureFilter,
+    pub upscale: Upscale,
+    /// Sharpening after an upscale (`Upscale::Fsr` and the temporal one), 0..1.
+    pub sharpness: f32,
     /// How mesh textures are sampled.
     pub filter: TextureFilter,
     /// Surface shader for every material that has none of its own. `None` = the engine default.
@@ -141,6 +266,12 @@ pub struct RenderSettings {
     /// Allow terrain and supported static imports to mix independently culled detail levels.
     /// Off by default so existing projects keep the exact authored whole-mesh selection.
     pub meshlet_lod: bool,
+    /// Draw meshes that have clusters as virtual geometry (off: their coarse stand-ins).
+    pub virtual_geometry: bool,
+    /// Largest error of virtual geometry on the screen, in pixels.
+    pub virtual_error: f32,
+    /// Megabytes of GPU memory for clusters. What does not fit is drawn coarser.
+    pub virtual_memory: u32,
     /// Sun shadows (shadow map around the camera).
     pub shadows: bool,
     /// How far from the camera shadows are drawn, meters.
@@ -174,10 +305,16 @@ pub struct RenderSettings {
     pub ssgi_distance: f32,
     /// Diffuse irradiance probes off screen (`None` = off). See [`GiProbes`].
     pub gi_probes: Option<GiProbes>,
+    /// Pictures brighter than white on a monitor in HDR mode (`None` = off).
+    pub hdr: Option<Hdr>,
+    /// Clouds with volume (`None` = off).
+    pub clouds: Option<Clouds>,
     /// Bounded local volumes. A nonempty layout replaces the single grid without changing its settings.
     pub gi_volumes: GiVolumes,
     /// Optional CPU-baked initial irradiance. A box without a matching source is traced normally.
     pub gi_bake: Option<crate::gi_bake::GiBake>,
+    /// Light worked out ahead of time for what stands still (`None` = none). See [`crate::lightmap`].
+    pub lightmap: Option<std::sync::Arc<crate::lightmap::Lightmap>>,
     /// Optional per-room background caches. Configured slots take precedence over `gi_bake`.
     pub gi_stream: Option<crate::gi_bake::GiStream>,
     /// Screen-space contact shadows from the sun, 0..1 (0 = off): the small shadows where objects touch the ground and
@@ -185,13 +322,54 @@ pub struct RenderSettings {
     pub contact_shadows: f32,
     /// How far, in metres, a contact shadow ray looks for an occluder towards the sun.
     pub contact_shadow_length: f32,
+    /// Ray traced reflections, 0..1 (0 = off): what a glossy surface shows is found in the scene itself, off screen too.
+    /// Like every `rt_*` setting it does nothing on a device without ray queries ([`crate::World::ray_tracing`]), where
+    /// [`Self::ssr`] and the other settings stay in force.
+    pub rt_reflections: f32,
+    /// Ray traced shadows of the sun and of the nearest lamps, soft by the size of the light.
+    pub rt_shadows: bool,
+    /// Ray traced ambient occlusion, 0..1 (0 = off).
+    pub rt_ao: f32,
+    /// How far, in metres, a surface still darkens another.
+    pub rt_ao_distance: f32,
+    /// Ray traced diffuse light bounced once off the scene, 0..1 (0 = off).
+    pub rt_gi: f32,
+    /// How far from the camera, in metres, the scene is in reach of rays.
+    pub rt_distance: f32,
+    /// Width of the sun in the sky, in degrees: how soft its traced shadows get.
+    pub rt_sun_size: f32,
+    /// Radius of point and spot lights for traced shadows, in metres.
+    pub rt_light_size: f32,
+    /// One ray for every four pixels instead of one per pixel.
+    pub rt_half_resolution: bool,
     /// Height fog: how fast the fog thins out above [`Self::fog_height`], per metre (0 = the same fog at every height;
     /// 0.1 thins it to a third 10 m up). Low valleys stay misty, hilltops clear.
     pub fog_falloff: f32,
     /// The height (m) below which the fog has its full `fog(...)` strength.
     pub fog_height: f32,
+    /// The wind over the scene, along x and z: how far it bends what gives way to it, per metre of height
+    /// (`Material::wind` = 1).
+    pub wind: crate::Vec2,
+    /// How softly levels of detail swap: both are drawn, dithered, over this share of the distance where the next one
+    /// begins (0 = a hard swap).
+    pub lod_fade: f32,
+    /// How many see-through surfaces over each pixel are put in the right order, on average (0 = whole objects are
+    /// sorted by distance instead). Each takes 16 bytes per pixel.
+    pub transparent_layers: u32,
+    /// How many flat mirrors (`Material::mirror`) are drawn per frame, 0 to 4. Each draws the scene once more; mirrors in
+    /// one plane share a picture, and the largest on the screen come first.
+    pub mirrors: u32,
+    /// Size of the picture in a mirror as a share of the 3D image, 0.1 to 1.
+    pub mirror_resolution: f32,
+    /// Megabytes of GPU memory for textures. Large ones are there only as fine as they are seen, and levels nobody needs
+    /// go when the budget is full. 0 = every texture is always whole.
+    pub texture_budget: u32,
+    /// Characters that are small on the screen change their pose every second to fourth frame.
+    pub animation_lod: bool,
     /// Shows one input of the lighting instead of the lit image (see [`DebugView`]).
     pub debug_view: DebugView,
+    /// The graphics level the player chose (see [`RenderSettings::set_quality`]).
+    pub(crate) quality: crate::quality::QualityState,
 }
 
 /// What the default surface shader outputs instead of the lit color: for finding why a surface looks wrong.
@@ -223,11 +401,15 @@ pub enum DebugView {
     Overdraw,
     /// Effective diffuse probe support, independent of how much light the probes found.
     ProbeCoverage,
+    /// Every cluster of virtual geometry in a color of its own.
+    Clusters,
+    /// Virtual geometry by level of detail: from red (full detail) over green to blue (coarse).
+    ClusterLevels,
 }
 
 impl DebugView {
     /// Every view in shader order (index = the value the shader reads), with its script name.
-    pub const ALL: [(DebugView, &'static str); 12] = [
+    pub const ALL: [(DebugView, &'static str); 14] = [
         (DebugView::Off, "off"),
         (DebugView::Albedo, "albedo"),
         (DebugView::Normals, "normals"),
@@ -240,6 +422,8 @@ impl DebugView {
         (DebugView::Wireframe, "wireframe"),
         (DebugView::Overdraw, "overdraw"),
         (DebugView::ProbeCoverage, "probe_coverage"),
+        (DebugView::Clusters, "clusters"),
+        (DebugView::ClusterLevels, "cluster_levels"),
     ];
 
     pub fn name(self) -> &'static str {
@@ -261,18 +445,24 @@ impl Default for RenderSettings {
         Self {
             height: None,
             scale: 1.0,
-            upscale: TextureFilter::Linear,
+            viewport: None,
+            dynamic_resolution: None,
+            upscale: Upscale::Linear,
+            sharpness: 0.5,
             filter: TextureFilter::Linear,
             shader: None,
             post: Vec::new(),
             postfx: PostProcessing::default(),
             msaa: 4,
             meshlet_lod: false,
+            virtual_geometry: true,
+            virtual_error: 1.0,
+            virtual_memory: 512,
             shadows: true,
             shadow_distance: 40.0,
             shadow_size: 2048,
             shadow_cascades: 1,
-            light_shadows: 8,
+            light_shadows: 32,
             light_shadow_size: 512,
             light_shadow_updates: 0,
             light_shadow_soft: true,
@@ -282,14 +472,34 @@ impl Default for RenderSettings {
             ssgi: 0.0,
             ssgi_distance: 3.0,
             gi_probes: None,
+            hdr: None,
+            clouds: None,
             gi_volumes: GiVolumes::default(),
             gi_bake: None,
+            lightmap: None,
             gi_stream: None,
             contact_shadows: 0.0,
             contact_shadow_length: 0.4,
+            rt_reflections: 0.0,
+            rt_shadows: false,
+            rt_ao: 0.0,
+            rt_ao_distance: 1.5,
+            rt_gi: 0.0,
+            rt_distance: 100.0,
+            rt_sun_size: 1.0,
+            rt_light_size: 0.05,
+            rt_half_resolution: true,
             fog_falloff: 0.0,
             fog_height: 0.0,
+            wind: crate::Vec2::new(0.16, 0.07),
+            lod_fade: 0.1,
+            texture_budget: 1024,
+            animation_lod: true,
+            transparent_layers: 0,
+            mirrors: 2,
+            mirror_resolution: 0.5,
             debug_view: DebugView::Off,
+            quality: Default::default(),
         }
     }
 }
@@ -310,6 +520,11 @@ impl RenderSettings {
 
     /// Internal render size for an output of `width` x `height`.
     pub fn internal_size(&self, width: u32, height: u32) -> (u32, u32) {
+        self.internal_size_at(width, height, self.scale)
+    }
+
+    /// [`Self::internal_size`] with another scale (dynamic resolution).
+    pub fn internal_size_at(&self, width: u32, height: u32, scale: f32) -> (u32, u32) {
         let (w, h) = (width.max(1) as f32, height.max(1) as f32);
         let (iw, ih) = match self.height {
             Some(ph) => {
@@ -317,7 +532,7 @@ impl RenderSettings {
                 (w * ih / h, ih)
             }
             None => {
-                let s = self.scale.clamp(0.05, 2.0);
+                let s = scale.clamp(0.05, 2.0);
                 (w * s, h * s)
             }
         };
@@ -578,8 +793,87 @@ impl AutoExposure {
     }
 }
 
+/// A color table (LUT): the look an artist made in an image editor or a grading tool, applied after tonemapping.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Lut {
+    /// A strip of N slices of N x N pixels (`.cube` files are loaded as one). `None` = no table.
+    pub texture: Option<crate::TextureId>,
+    /// 0 = no effect, 1 = the table's colors.
+    pub strength: f32,
+}
+
+impl Default for Lut {
+    fn default() -> Self {
+        Self { texture: None, strength: 1.0 }
+    }
+}
+
+/// Lens flare settings: ghosts and a ring that bright spots leave in a camera lens.
+#[derive(Clone, Debug, PartialEq)]
+pub struct LensFlare {
+    /// Brightness of the flare.
+    pub strength: f32,
+    /// Brightness where it starts (linear; the HDR scene can go above 1).
+    pub threshold: f32,
+    /// Number of ghosts (0 to 12).
+    pub ghosts: u32,
+    /// Distance between the ghosts, as a part of the way to the middle of the screen.
+    pub spacing: f32,
+    /// Radius of the ring as a part of the screen height (0 = no ring).
+    pub halo: f32,
+    /// How far the colors split (0 = not).
+    pub dispersion: f32,
+    /// Color of the glass coating.
+    pub tint: crate::Color,
+}
+
+impl Default for LensFlare {
+    fn default() -> Self {
+        Self { strength: 0.15, threshold: 2.0, ghosts: 5, spacing: 0.35, halo: 0.45, dispersion: 1.0, tint: crate::Color::WHITE }
+    }
+}
+
+/// Lets the renderer lower the internal resolution while the GPU is too slow and raise it again when it has time.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct DynamicResolution {
+    /// Frames per second to hold.
+    pub fps: f32,
+    /// Lowest part of [`RenderSettings::scale`] it may go to.
+    pub min: f32,
+    /// Highest part.
+    pub max: f32,
+}
+
+impl Default for DynamicResolution {
+    fn default() -> Self {
+        Self { fps: 60.0, min: 0.5, max: 1.0 }
+    }
+}
+
+impl DynamicResolution {
+    /// Steps of the scale: a new size means new images on the GPU, so it does not follow every millisecond.
+    const STEP: f32 = 0.05;
+
+    /// The next scale after frames that took `gpu_ms` at `scale`. The cost follows the number of pixels.
+    pub fn next(&self, scale: f32, gpu_ms: f32) -> f32 {
+        let (min, max) = (self.min.clamp(0.1, 1.0), self.max.clamp(0.1, 2.0));
+        let (min, max) = (min.min(max), max.max(min));
+        let budget = 1000.0 / self.fps.max(1.0);
+        if !gpu_ms.is_finite() || gpu_ms <= 0.0 {
+            return scale.clamp(min, max);
+        }
+        // Aim at 85% of the budget and leave everything between 70% and 95% alone, so it does not swing.
+        let load = gpu_ms / budget;
+        if (0.7..=0.95).contains(&load) {
+            return scale.clamp(min, max);
+        }
+        let wanted = scale * (0.85 / load).sqrt().clamp(0.7, 1.15);
+        ((wanted / Self::STEP).floor() * Self::STEP).clamp(min, max)
+    }
+}
+
 /// All built-in post-processing effects. Effects run in this order:
-/// TAA → SSAO → Motion blur → DoF → Bloom → Auto exposure → Color grading → Tonemap → FXAA →
+/// TAA → SSAO → Motion blur → DoF → Lens flare → Bloom → Auto exposure → Color grading → Tonemap → LUT → FXAA →
 /// Chromatic aberration → Film grain → Vignette.
 #[derive(Clone, Debug, PartialEq)]
 pub struct PostProcessing {
@@ -602,6 +896,8 @@ pub struct PostProcessing {
     pub chromatic_aberration: Option<ChromaticAberration>,
     pub film_grain: Option<FilmGrain>,
     pub vignette: Option<Vignette>,
+    pub lut: Option<Lut>,
+    pub lens_flare: Option<LensFlare>,
 }
 
 impl Default for PostProcessing {
@@ -621,6 +917,8 @@ impl Default for PostProcessing {
             chromatic_aberration: None,
             film_grain: None,
             vignette: None,
+            lut: None,
+            lens_flare: None,
         }
     }
 }
@@ -662,6 +960,20 @@ impl PostProcessing {
                 ],
             ));
         }
+        if let Some(f) = self.lens_flare.as_ref().filter(|f| f.strength > 0.0) {
+            out.push((
+                PostFxKind::LensFlare,
+                vec![
+                    ("strength", vec![f.strength]),
+                    ("threshold", vec![f.threshold]),
+                    ("ghosts", vec![f.ghosts as f32]),
+                    ("spacing", vec![f.spacing]),
+                    ("halo", vec![f.halo]),
+                    ("dispersion", vec![f.dispersion]),
+                    ("tint", f.tint.to_linear()[..3].to_vec()),
+                ],
+            ));
+        }
         if let Some(b) = &self.bloom {
             out.push((
                 PostFxKind::Bloom,
@@ -695,6 +1007,9 @@ impl PostProcessing {
         };
         if let Some(mode) = mode {
             out.push((PostFxKind::Tonemap, vec![("mode", vec![mode])]));
+        }
+        if let Some(l) = self.lut.as_ref().filter(|l| l.texture.is_some() && l.strength > 0.0) {
+            out.push((PostFxKind::Lut, vec![("strength", vec![l.strength.min(1.0)])]));
         }
         if self.fxaa {
             out.push((PostFxKind::Fxaa, Vec::new()));

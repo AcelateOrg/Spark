@@ -17,12 +17,44 @@ env:
   CARGO_TERM_COLOR: always
 
 jobs:
+  # The engine for browsers is the same file in every package.
+  web:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-22.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Install the tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libasound2-dev libudev-dev libxkbcommon-dev libdbus-1-dev libwayland-dev libffi-dev
+          rustup toolchain install "$(sed -n 's/^channel = "\(.*\)"/\1/p' rust-toolchain.toml)" --profile minimal
+          rustup target add wasm32-unknown-unknown
+          git clone --depth 1 --branch 7.0.5 https://github.com/emscripten-core/emsdk "$RUNNER_TEMP/emsdk"
+          "$RUNNER_TEMP/emsdk/emsdk" install 7.0.5
+          "$RUNNER_TEMP/emsdk/emsdk" activate 7.0.5
+          cargo install --locked wasm-bindgen-cli --version 0.2.129
+          "$RUNNER_TEMP/emsdk/upstream/emscripten/embuilder" build libc libc++abi-legacyexcept libc++-legacyexcept libunwind-legacyexcept
+      - name: Build the engine for browsers
+        run: |
+          cargo build --locked -p spark-cli
+          SPARK_EMSDK="$RUNNER_TEMP/emsdk" target/debug/spark build --web --engine-only --out web
+      - uses: actions/upload-artifact@v7
+        with:
+          name: web-engine
+          path: web/*
+          if-no-files-found: error
+          retention-days: 7
+
   build:
+    needs: web
     if: github.ref == 'refs/heads/main'
     strategy:
       fail-fast: false
       matrix:
-        os: [windows-2025, ubuntu-22.04]
+        os: [windows-2025, ubuntu-22.04, macos-15]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 100
     steps:
@@ -32,6 +64,10 @@ jobs:
       - uses: actions/setup-python@v7
         with:
           python-version: '3.12'
+      - uses: actions/download-artifact@v8
+        with:
+          name: web-engine
+          path: target/release/web
       - name: Read workspace version
         shell: bash
         run: |
@@ -51,6 +87,11 @@ jobs:
           sudo apt-get install -y libasound2-dev libudev-dev libxkbcommon-dev libdbus-1-dev libwayland-dev libffi-dev desktop-file-utils
           desktop-file-validate tools/distribution/spark-editor.desktop
           cargo build --locked --release -p spark-cli -p spark-editor
+      - name: Build macOS binaries
+        if: runner.os == 'macOS'
+        env:
+          MACOSX_DEPLOYMENT_TARGET: '11.0'
+        run: cargo build --locked --release -p spark-cli -p spark-editor
       - name: Check examples and package
         run: python tools/distribution/package.py
       - name: Test Windows installation and removal
@@ -75,6 +116,12 @@ jobs:
           python tools/distribution/package.py /usr/bin
           sudo apt-get purge -y spark-editor
           test ! -e /usr/bin/spark-editor
+      - name: Test the macOS disk image
+        if: runner.os == 'macOS'
+        run: |
+          hdiutil attach dist/Spark-Editor-arm64.dmg -nobrowse -mountpoint "$RUNNER_TEMP/spark"
+          python tools/distribution/package.py "$RUNNER_TEMP/spark/Spark Editor.app/Contents/MacOS"
+          hdiutil detach "$RUNNER_TEMP/spark"
       - uses: actions/upload-artifact@v7
         with:
           name: desktop-${{ runner.os }}

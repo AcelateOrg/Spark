@@ -44,7 +44,7 @@ pub(crate) fn install(lua: &Lua, g: &Table, modules: SharedModules) -> LuaResult
 }
 
 /// Game-relative file of the Luau code that called `require` (chunk names are `@relative/path.luau`).
-fn caller(lua: &Lua) -> String {
+pub(crate) fn caller(lua: &Lua) -> String {
     for level in 0..10 {
         let src = lua.inspect_stack(level, |d| d.source().source.map(|s| s.into_owned()));
         match src {
@@ -118,7 +118,10 @@ fn require(lua: &Lua, spec: String) -> LuaResult<Value> {
 /// Runs the module's file once and returns what it returned (`true` for a module that returns nothing).
 fn run_module(lua: &Lua, modules: &SharedModules, rel: &str, source: &str) -> LuaResult<Value> {
     crate::convert::try_mut(modules, "modules")?.loading.push(rel.to_string());
-    let result = crate::chunk(lua, source).set_name(format!("@{rel}")).into_function().and_then(|f| f.call::<Value>(()));
+    let result = crate::chunk(lua, source).set_name(format!("@{rel}")).into_function().and_then(|f| {
+        crate::debugger::loaded(lua, rel, &f);
+        crate::debugger::call::<Value>(lua, &f, ())
+    });
     crate::convert::try_mut(modules, "modules")?.loading.pop();
     Ok(match result? {
         Value::Nil => Value::Boolean(true),
@@ -154,6 +157,9 @@ pub(crate) fn reload(lua: &Lua, path: &std::path::Path, call_hook: bool) -> LuaR
     let root = modules.borrow().root.clone();
     let rel = path.strip_prefix(&root).unwrap_or(path).to_string_lossy().replace('\\', "/");
     let cache: Table = lua.named_registry_value(CACHE)?;
+    if path.extension().is_none_or(|e| e != "luau") {
+        return Ok(Reload::NeedsRestart(format!("{rel} was built again")));
+    }
     let old: Value = cache.raw_get(rel.as_str())?;
     let mtime = spark_core::vfs::modified(path);
     if let Ok(mut m) = modules.try_borrow_mut()
@@ -207,7 +213,7 @@ pub(crate) fn reload(lua: &Lua, path: &std::path::Path, call_hook: bool) -> LuaR
             n.set_metatable(Some(proxy))?;
             o.set_metatable(n_meta)?;
             if call_hook && let Some(hook) = o.raw_get::<Option<mlua::Function>>("on_reload")? {
-                hook.call::<()>(snapshot.clone()).map_err(|e| e.context(format!("in on_reload() of {rel}")))?;
+                crate::debugger::call::<()>(lua, &hook, snapshot.clone()).map_err(|e| e.context(format!("in on_reload() of {rel}")))?;
             }
             Ok(Reload::InPlace(Some(snapshot)))
         }

@@ -68,7 +68,7 @@ does not break anything that points at it.
 ## Components
 
 A component is a sub-table of the node: `[node.transform]`, `[node.mesh]`, `[node.material]`, `[node.body]`, `[node.body2d]`,
-`[node.terrain]`, `[node.vehicle]`, `[node.cloth]`, `[node.trail]`, `[node.spline]`, `[node.light]`, `[node.camera]`, `[node.particles]`,
+`[node.terrain]`, `[node.vehicle]`, `[node.cloth]`, `[node.hair]`, `[node.soft_body]`, `[node.trail]`, `[node.spline]`, `[node.light]`, `[node.camera]`, `[node.particles]`,
 `[node.animator]`, `[node.reflection_probe]`, `[node.nav_agent]`, `[node.nav_obstacle]` and `[node.script]`. A missing
 component means the node does not have it; a missing field means the default. `transform` and `material` are always
 there, so writing them is only needed to change something.
@@ -168,7 +168,10 @@ grip = 0.9
 - `wheels`: one entry per wheel with its local mount `position`; each also has `radius`, `suspension_rest`, `stiffness`,
   `damping` and the flags `steer`, `drive`, `brake`. Their order is the order of the wheel state.
 - `engine_force` (N), `brake_force` (N), `max_steer` (degrees, like every angle in a file) and `grip` tune the car.
+- `tracks = { speed = 14, turn = 60 }` makes a tank, `balance = {}` a motorcycle; `thrusters = [{ position, direction, force, top_speed,
+  medium, control, swing }]` and `wings = [{ position, up, area, aspect, stall, angle, control, swing }]` make boats and planes.
 - The driver inputs and the per-wheel contact state are runtime state: they are never written and cannot be set here.
+  A script drives a loaded car through `vehicle.of(obj)`; see [Vehicles](api/vehicles.md).
 
 ### Cloth
 
@@ -192,7 +195,33 @@ gravity_scale = 0.9
 - `pins` lists the particles that follow the node (row 0 is the top). Omitted keys keep their defaults.
 - Colliders (they name objects) and the simulated particles are runtime state: a script sets colliders through
   `cloth.of(obj)`, and the particles are never written.
-  A script drives a loaded car through `vehicle.of(obj)`; see [Vehicles](api/vehicles.md).
+
+### Soft bodies
+
+`[node.hair]` grows hair or fur on the node's mesh. Its keys are those of `HairSpec` in the script API; a node may have one.
+
+```toml
+[node.hair]
+count = 30000
+guides = 200        # simulated strands; 0 is fur
+length = 0.35
+density_map = "textures/scalp.png"
+color = "#2b1a10"
+```
+
+`[node.soft_body]` makes the node's mesh bend and spring back. It takes the place of a body.
+
+```toml
+[node.soft_body]
+kind = "solid"
+detail = 6
+mass = 20.0
+stiffness = 4.0
+damping = 0.2
+pins = [{ point = [0.0, 0.5, 0.0], radius = 0.1 }]
+```
+
+- The keys and defaults are those of `soft.attach`; see [Soft bodies](api/soft-bodies.md). `pins` are in the node's space.
 
 ### Trails and lines
 
@@ -291,6 +320,28 @@ The player needs the matching imported mesh. Set `lod = true` for that model in 
 run `spark import . --asset models/bridge.glb --json`. A tiny mesh or one with skinning or morph targets
 may have no simplified levels. Keep the base recipe when no compatible level is available.
 
+### Solids
+
+A `solid` is a shape of flat faces that is written into the scene itself: walls, floors, ramps, rooms. The Shape tool of
+the editor makes them. The mesh and the collider are built from the faces, so the node has no `mesh`.
+
+```toml
+[node.solid]
+tile = 2.0        # metres per repeat of a texture
+smooth = 40.0     # edges flatter than this many degrees are shaded round
+paints = [{ name = "brick", color = "#c05a40", texture = "brick.png", surface = "brick" }]
+shape = [
+  "p 0 0 0", "p 2 0 0", "p 0 0 -2", "p 0 2 0",
+  "f 0 2 1", "f 0 1 3", "f 1 2 3 paint=1", "f 2 0 3 shift=0.5,0 turn=90 scale=2,2",
+]
+```
+
+- `p x y z` is a point. `f a b c ...` is a face: the numbers of its points, counted from 0, against the clock seen from
+  outside. `paint=1` gives it the first entry of `paints`; without it the face has the material of the node.
+- `shift`, `turn` (degrees) and `scale` place the texture on that face.
+- `mode` of a solid whose parent is a solid: `"separate"` (its own body, the default), `"join"`, `"cut"` (a hole in the
+  parent) or `"common"` (only what both share is left). Move the child to move the hole.
+
 ### Animation machines
 
 `[node.animator]` is the animation state machine of a model node: the states it plays, the transitions between them and
@@ -386,9 +437,12 @@ name = "Knob"
   local edits and both undo/redo stacks, including deleted instances that can be restored. If a replacement cannot be
   applied, the previous instances and history stay in use. Snapshots, saves and new instances continue to use the last
   accepted prefab versions until the change can be applied.
-- **Limits**: Removing a prefab node, moving it to another parent, removing one of its components or showing an
-  instance whose prefab root is hidden cannot be written: when a game saves such a change the save reports it as a warning and the file keeps
-  the prefab's version. A prefab must have exactly one root.
+- **Shape of an instance**: three more fields of `node` change what the instance is made of. Saving a scene writes them by itself.
+  - `"leaf/node.removed" = true` leaves the node out, with everything below it. It stays valid when the prefab loses the node.
+  - `"knob/node.parent" = "frame"` puts the node under another node of the same prefab (`"root"`: under the root).
+  - `"frame/node.without" = ["body"]` takes components away. The root can lose components too.
+- **Limits**: a prefab node can move inside its instance only. When a game moves one out of it and saves, the save reports a
+  warning and the node is back in its place on load. A prefab must have exactly one root.
 
 ## What the writer does
 
@@ -433,6 +487,11 @@ Each mapping is an inline table, for example `sheen_color_uv = { offset = [0, 1]
 the mesh's fabric coordinates (UV0 by default), rotates around the top left and adds the offset.
 Identity mappings are omitted. Rigid and skinned glTF/GLB meshes may supply a separate dense or sparse UV set for each
 fabric map. The original model and its mesh reference carry these sets, not the material table.
+
+`map_uvs` holds the coordinates of the other maps of an imported material whose maps do not all share the mesh's UVs:
+`normal`, `metallic_roughness`, `occlusion` and `emissive`, each `{ second = true, u = [1, 0, 0], v = [0, 1, 0] }` (read the
+mesh's second UV set or not; `u` and `v` are the rows of a matrix applied to `(x, y, 1)`), and `normal_scale`. The importer
+writes it; it is omitted when every map uses the mesh's own coordinates.
 
 ### Asset ids and renames
 
@@ -481,7 +540,27 @@ Version history:
 | 1 | First released format. (Version 0 was the draft: data-carrying enum tables named their variant with `kind` instead of `type`.) |
 | 2 | Nested prefabs (see "Prefabs"). An asset reference may also be written as `guid:<hex>`; that needs no version of its own, because a path stays an alias of the same asset (see "Asset ids and renames"). |
 
+## Git
+
+Two people can change the same scene. `spark merge` joins the versions node by node and field by field instead of line by line,
+so moving one object and painting another never collide, and neither does changing two fields of the same object. New games
+come with the `.gitattributes` lines for it; for an older one run `spark merge --install` once in the repository. The Git
+panel of the editor needs no setup.
+
+```text
+*.scene merge=spark
+*.prefab merge=spark
+```
+
+A conflict is left only where both sides gave the same field different values, or one side deleted a node the other changed.
+The file stays a valid scene with your values, and Git marks it as unmerged. Choose the values in the Git panel of the editor,
+or take one side whole: `spark merge BASE OURS THEIRS --side theirs`.
+
+`spark diff a.scene b.scene` lists the objects and fields that differ.
+
 ## For tools
+
+`spark_scene::merge` has the three-way merge (`merge`, `merge_files`) and the comparison (`diff`).
 
 The document model (`SceneFile`, `FileNode`, `capture`, `instantiate`) is in `spark-core` (`spark_core::doc`) and has no
 parser; the `spark-scene` crate reads and writes the text (`spark_scene::parse`, `spark_scene::to_string`).

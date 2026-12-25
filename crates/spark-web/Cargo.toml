@@ -1,6 +1,6 @@
 [package]
 name = "spark-web"
-description = "Experimental browser runner: WebGPU canvas, fetched game files, winit input."
+description = "Browser runner: WebGPU canvas, fetched game files, saves kept by the page."
 publish = false
 version.workspace = true
 edition.workspace = true
@@ -20,10 +20,16 @@ spark-script.workspace = true
 spark-window.workspace = true
 spark-audio.workspace = true
 spark-physics.workspace = true
+# game.toml: title, folder of the saves, hosts of `http`.
+spark-project.workspace = true
 wgpu.workspace = true
 log.workspace = true
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
+js-sys = "0.3"
 wasm-bindgen = "0.2"
 wasm-bindgen-futures = "0.4"
-web-sys = { version = "0.3", features = ["Document", "Element", "HtmlCanvasElement", "Performance", "Window", "console"] }
+web-sys = { version = "0.3", features = [
+    "Clipboard", "ClipboardEvent", "CssStyleDeclaration", "DataTransfer", "Document", "DomTokenList", "Element",
+    "HtmlCanvasElement", "HtmlElement", "KeyboardEvent", "Navigator", "Performance", "Window", "console",
+] }

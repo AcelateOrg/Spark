@@ -1,16 +1,15 @@
-//! Project Hub. Recent paths are cached for display, never deleted from disk.
-//! Templates dispatch to the same generators as spark new.
+//! Project Hub: recent projects, and the page that makes a new one (`create`).
+//! Recent paths are cached for display, never deleted from disk.
 
 use std::path::{Path, PathBuf};
 
 use eframe::egui::{self, Align, Align2, Color32, FontId, Layout, Margin, RichText, Sense, Stroke, vec2};
-use spark_project::template::Template;
 
 use crate::app::AppAction;
 use crate::i18n::{Lang, t, tf};
+mod create;
 mod keyboard;
 mod preferences;
-mod starters;
 use crate::settings::{Settings, now_unix};
 use crate::theme::{self, icon};
 pub(crate) use preferences::{Decision, Preferences};
@@ -18,7 +17,6 @@ pub(crate) use preferences::{Decision, Preferences};
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Page {
     Projects,
-    Templates,
     About,
 }
 
@@ -68,42 +66,13 @@ impl RecentRow {
     }
 }
 
-struct NewProject {
-    name: String,
-    location: String,
-    template: Template,
-    error: Option<String>,
-    focus: bool,
-}
-
-impl NewProject {
-    fn target(&self) -> Result<PathBuf, String> {
-        if !spark_project::valid_name(&self.name) {
-            return Err(t("welcome.bad_name").into());
-        }
-        let parent = Path::new(self.location.trim());
-        if self.location.trim().is_empty() || parent.is_file() {
-            return Err(t("hub.bad_location").into());
-        }
-        let target = parent.join(self.name.trim());
-        match target.try_exists() {
-            Ok(false) => {}
-            Ok(true) if std::fs::read_dir(&target).is_ok_and(|mut dir| dir.next().is_none()) => {}
-            Ok(true) => return Err(tf("welcome.exists", &[("path", &target.display())])),
-            Err(error) => return Err(error.to_string()),
-        }
-        Ok(target)
-    }
-}
-
 pub struct WelcomeScreen {
     page: Page,
-    by_name: bool,
     search: String,
     rows: Vec<RecentRow>,
     show_unavailable: bool,
     notice: Option<String>,
-    new_project: Option<NewProject>,
+    new_project: Option<create::NewProject>,
     preferences: Option<Box<Preferences>>,
 }
 
@@ -111,7 +80,6 @@ impl WelcomeScreen {
     pub fn new(settings: &Settings) -> Self {
         let mut hub = Self {
             page: Page::Projects,
-            by_name: false,
             search: String::new(),
             rows: Vec::new(),
             show_unavailable: false,
@@ -124,9 +92,6 @@ impl WelcomeScreen {
     }
 
     pub fn refresh(&mut self, settings: &Settings) {
-        if settings.recent.is_empty() && self.page == Page::Templates {
-            self.page = Page::Projects;
-        }
         self.rows = settings
             .recent
             .iter()
@@ -143,155 +108,83 @@ impl WelcomeScreen {
     /// Prepare a preview for the screenshot driver, without submitting the form.
     pub(crate) fn prepare_shot(&mut self, step: &str, settings: &Settings) {
         match step {
-            "new_project" => self.start(settings, Template::D3),
+            "new_project" => self.start(settings),
             "preferences" => self.preferences = Some(Box::new(Preferences::new(settings))),
             _ => {}
         }
     }
-    fn start(&mut self, settings: &Settings, template: Template) {
-        self.new_project = Some(NewProject {
-            name: unique_name(settings),
-            location: settings.projects_dir().display().to_string(),
-            template,
-            error: None,
-            focus: true,
-        });
+    fn start(&mut self, settings: &Settings) {
+        self.new_project = Some(create::NewProject::new(settings));
     }
 
     pub fn ui(&mut self, ui: &mut egui::Ui, settings: &mut Settings) -> Option<AppAction> {
         let mut action = None;
-        let shortcuts = self.new_project.is_none() && self.preferences.is_none() && self.page != Page::About;
-        if shortcuts && ui.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::Comma)) {
-            self.preferences = Some(Box::new(Preferences::new(settings)));
+        // Folders may have moved while another window was in front.
+        if ui.input(|i| i.raw.events.iter().any(|e| matches!(e, egui::Event::WindowFocused(true)))) {
+            self.refresh(settings);
         }
+        if let Some(form) = self.new_project.as_mut() {
+            match form.ui(ui) {
+                create::Step::Editing => {}
+                create::Step::Cancel => self.new_project = None,
+                create::Step::Create(create) => {
+                    self.new_project = None;
+                    action = Some(create);
+                }
+            }
+            return action;
+        }
+        let shortcuts = self.preferences.is_none();
+        let key = |ui: &mut egui::Ui, key| shortcuts && ui.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, key));
+        let mut customize = key(ui, egui::Key::Comma);
+        let mut new = key(ui, egui::Key::N);
+        let mut open = key(ui, egui::Key::O);
         if shortcuts && let Some(path) = ui.ctx().input(|i| i.raw.dropped_files.first().map(|f| f.path().to_path_buf())) {
             action = Some(AppAction::OpenProject(path));
         }
-        let mut new = shortcuts && ui.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::N));
-        let mut open = shortcuts && ui.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::O));
 
-        let mut import = false;
-        egui::CentralPanel::default().frame(egui::Frame::new().fill(theme::PANEL)).show(ui, |ui| {
-            let bounds = ui.available_rect_before_wrap();
-            let mut body = bounds;
-            let side = if bounds.width() > 700. { 208. } else { 54. };
-            let full = side > 60.;
-            body.min.x += side;
-            let mut rail = bounds;
-            rail.max.x = body.left();
-            ui.painter().rect_filled(rail, 0., theme::BG);
-            let mut nav = ui.new_child(egui::UiBuilder::new().max_rect(rail.shrink(12.)).layout(Layout::top_down(Align::Min)));
-            nav.add_space(10.);
-            nav.horizontal(|ui| {
-                crate::brand::mark(ui, 30., theme::ACCENT);
-                if full {
-                    ui.vertical(|ui| {
-                        ui.spacing_mut().item_spacing.y = 0.;
-                        ui.label(RichText::new(t("app.name")).size(18.).strong());
-                        ui.label(RichText::new(crate::VERSION).small().color(theme::TEXT_DIM));
-                    });
-                }
+        egui::CentralPanel::default().frame(egui::Frame::new().fill(theme::BG)).show(ui, |ui| {
+            let (mut rail, body) = split(ui, 212.);
+            rail.add_space(8.);
+            rail.horizontal(|ui| {
+                ui.add_space(6.);
+                crate::brand::mark(ui, 34., theme::ACCENT);
+                ui.add_space(2.);
+                ui.vertical(|ui| {
+                    ui.spacing_mut().item_spacing.y = 1.;
+                    ui.label(RichText::new(t("app.name")).size(14.));
+                    ui.label(RichText::new(crate::VERSION).size(12.).color(theme::TEXT_FAINT));
+                });
             });
-            nav.add_space(24.);
-            let entry = |ui: &mut egui::Ui, glyph: &str, label: &str, on: bool| {
-                let (rect, hit) = ui.allocate_exact_size(vec2(ui.available_width(), 32.), Sense::click());
-                hit.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::Button, true, on, label));
-                let paint = ui.painter();
-                if on || hit.hovered() {
-                    paint.rect_filled(rect, 2., if hit.hovered() { theme::RAISED } else { theme::SURFACE });
-                }
-                if on {
-                    paint.vline(rect.left(), rect.shrink(5.).y_range(), (2., theme::ACCENT));
-                }
-                theme::symbol(paint, rect.left_center() + vec2(16., 0.), glyph, 17., if on { theme::ACCENT } else { theme::TEXT_DIM });
-                if full {
-                    paint.text(rect.left_center() + vec2(34., 0.), Align2::LEFT_CENTER, label, FontId::proportional(13.), theme::TEXT);
-                }
-                if hit.has_focus() {
-                    theme::focus_ring(ui, rect);
-                }
-                hit.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(label).clicked()
-            };
-            for (page, glyph, label) in
-                [(Page::Projects, icon::FOLDER, t("welcome.projects")), (Page::Templates, icon::GRID, t("editor_ui.welcome_templates"))]
-            {
-                if self.rows.is_empty() && page == Page::Templates {
-                    continue;
-                }
-                if entry(&mut nav, glyph, label, self.page == page) {
-                    self.page = page;
-                }
+            rail.add_space(18.);
+            rail.spacing_mut().item_spacing.y = 2.;
+            if rail_entry(&mut rail, None, t("welcome.projects"), self.page == Page::Projects) {
+                self.page = Page::Projects;
             }
-            nav.separator();
-            import = entry(&mut nav, icon::IMPORT, t("hub.import_file"), false);
-            nav.add_space((nav.available_height() - if full { 112. } else { 76. }).max(0.));
-            if entry(&mut nav, icon::SETTINGS, t("welcome.customize"), false) {
-                self.preferences = Some(Box::new(Preferences::new(settings)));
-            }
-            if entry(&mut nav, icon::INFO, t("welcome.about"), self.page == Page::About) {
+            customize |= rail_entry(&mut rail, None, t("welcome.customize"), false);
+            if rail_entry(&mut rail, None, t("welcome.about"), self.page == Page::About) {
                 self.page = Page::About;
             }
-            if full && language_picker(&mut nav, settings) {
-                action = Some(AppAction::SettingsChanged);
-            }
-            let area = body.shrink(if full { 24. } else { 10. });
-            let mut content = ui.new_child(egui::UiBuilder::new().max_rect(area).layout(Layout::top_down(Align::Min)));
+            let mut content = ui.new_child(egui::UiBuilder::new().max_rect(body).layout(Layout::top_down(Align::Min)));
             let ui = &mut content;
-            ui.shrink_clip_rect(area);
-            let empty = self.rows.is_empty() && self.page == Page::Projects;
-            ui.horizontal_wrapped(|ui| {
-                let title = match self.page {
-                    Page::About => t("welcome.about"),
-                    Page::Templates => t("editor_ui.welcome_templates"),
-                    Page::Projects if empty => t("welcome.empty_title"),
-                    Page::Projects => t("welcome.projects"),
-                };
-                ui.label(RichText::new(title).size(21.).strong());
-                if self.page != Page::About {
-                    let free = ui.available_size_before_wrap().x;
-                    if free > 262. {
-                        ui.add_space(free - 262.);
-                    }
-                    open |= ui
-                        .add_sized([104., 30.], egui::Button::new(format!("{}  {}", icon::FOLDER_OPEN, t("welcome.open"))))
-                        .on_hover_text(t("welcome.open_hint"))
-                        .clicked();
-                    new |= ui
-                        .add_sized([144., 30.], theme::primary_button(format!("{}  {}", icon::PLUS, t("welcome.new_project"))))
-                        .on_hover_text("Ctrl+N")
-                        .clicked();
-                }
-            });
-            if let Some(message) = &self.notice {
-                ui.colored_label(theme::WARN, message);
-            }
-            if empty {
-                ui.label(RichText::new(t("welcome.empty_body")).color(theme::TEXT_DIM));
-            }
-            ui.add_space(13.);
-            ui.separator();
-            ui.add_space(8.);
+            ui.shrink_clip_rect(body);
             match self.page {
                 Page::About => {
-                    egui::ScrollArea::vertical().show(ui, about_page);
+                    egui::Frame::new().inner_margin(Margin::same(28)).show(ui, |ui| egui::ScrollArea::vertical().show(ui, about_page));
                 }
-                Page::Projects if !empty => self.recent(ui, settings, &mut action),
-                _ => {
-                    if let Some(template) = starters::gallery(ui) {
-                        self.start(settings, template);
-                    }
+                Page::Projects if self.rows.is_empty() => greeting(ui, self.notice.as_deref(), &mut new, &mut open),
+                Page::Projects => {
+                    egui::Frame::new().inner_margin(Margin { left: 16, right: 16, top: 14, bottom: 8 }).show(ui, |ui| {
+                        self.recent(ui, settings, &mut action, &mut new, &mut open);
+                    });
                 }
             }
         });
-        if import && let Some(file) = rfd::FileDialog::new().add_filter("game.toml", &["toml"]).pick_file() {
-            if file.file_name().is_some_and(|n| n.eq_ignore_ascii_case("game.toml")) {
-                action = Some(AppAction::OpenProject(file.parent().unwrap_or(&file).to_owned()));
-            } else {
-                self.notice = Some(t("hub.import_file").to_owned());
-            }
+        if customize {
+            self.preferences = Some(Box::new(Preferences::new(settings)));
         }
         if new {
-            self.start(settings, Template::D3);
+            self.start(settings);
         } else if open
             && let Some(dir) =
                 rfd::FileDialog::new().set_title(t("welcome.open_title")).set_directory(settings.projects_dir()).pick_folder()
@@ -311,45 +204,37 @@ impl WelcomeScreen {
                 self.preferences = None;
             }
         }
-        if let Some(a) = self.new_project_dialog(ui.ctx()) {
-            action = Some(a);
-        }
         if matches!(action, Some(AppAction::SettingsChanged)) {
             self.refresh(settings);
         }
         action
     }
 
-    fn recent(&mut self, ui: &mut egui::Ui, settings: &mut Settings, action: &mut Option<AppAction>) {
-        ui.horizontal_wrapped(|ui| {
-            ui.selectable_value(&mut self.by_name, false, t("editor_ui.welcome_recent"));
-            ui.selectable_value(&mut self.by_name, true, t("hub.sort_name"));
-            if theme::icon_button(ui, icon::RELOAD, false, t("hub.refresh")).clicked() {
-                self.notice = None;
-                self.refresh(settings);
-            }
+    fn recent(&mut self, ui: &mut egui::Ui, settings: &mut Settings, action: &mut Option<AppAction>, new: &mut bool, open: &mut bool) {
+        ui.horizontal(|ui| {
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                ui.spacing_mut().button_padding = vec2(12., 5.);
+                *open |= ui.button(t("welcome.open")).on_hover_text(t("welcome.open_hint")).clicked();
+                *new |= ui.button(t("welcome.new_project")).on_hover_text("Ctrl+N").clicked();
+                ui.add_space(8.);
+                let width = ui.available_width();
+                let search = theme::search_field(ui, &mut self.search, t("welcome.search"), width);
+                if self.preferences.is_none() && ui.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::F)) {
+                    search.request_focus();
+                }
+            });
         });
-        ui.add_space(6.0);
-        let available = ui.available_width();
-        let search = theme::search_field(ui, &mut self.search, t("welcome.search"), available);
-        if self.new_project.is_none()
-            && self.preferences.is_none()
-            && ui.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::F))
-        {
-            search.request_focus();
+        if let Some(message) = &self.notice {
+            ui.colored_label(theme::WARN, message);
         }
-
-        ui.add_space(4.0);
+        ui.add_space(8.0);
         let query = self.search.trim().to_lowercase();
         let mut pending = None;
-        let mut sorted: Vec<_> = self.rows.iter().collect();
-        if self.by_name {
-            sorted.sort_by_cached_key(|r| r.title.to_lowercase());
-        }
         let rows = |ui: &mut egui::Ui| {
+            ui.spacing_mut().item_spacing.y = 2.;
             let mut found = 0;
             let mut missed = 0;
-            for row in sorted {
+            for row in &self.rows {
                 if !row.matches(&query) {
                     continue;
                 }
@@ -357,18 +242,13 @@ impl WelcomeScreen {
                     missed += 1;
                     continue;
                 }
-                if let Some(cmd) = recent_row(ui, row, !self.by_name && found == 0 && query.is_empty()) {
+                if let Some(cmd) = recent_row(ui, row) {
                     pending = Some((row.path.clone(), cmd));
                 }
                 found += 1;
             }
             if found == 0 {
-                if query.is_empty() && missed == 0 {
-                    ui.add_space(12.0);
-                    ui.add(egui::Label::new(RichText::new(t("welcome.empty_title")).strong().size(16.0)).wrap());
-                    ui.add(egui::Label::new(RichText::new(t("welcome.empty_body")).color(theme::TEXT_DIM)).wrap());
-                    ui.add_space(8.0);
-                } else if missed == 0 {
+                if missed == 0 {
                     ui.label(t("hub.no_match"));
                 } else if query.is_empty() {
                     ui.label(t("hub.only_missing"));
@@ -390,7 +270,7 @@ impl WelcomeScreen {
                 if expanded {
                     ui.label(RichText::new(t("hub.keep_history")).small().color(theme::TEXT_DIM));
                     for row in self.rows.iter().filter(|row| row.status != Availability::Ready && row.matches(&query)) {
-                        if let Some(cmd) = recent_row(ui, row, false) {
+                        if let Some(cmd) = recent_row(ui, row) {
                             pending = Some((row.path.clone(), cmd));
                         }
                     }
@@ -423,143 +303,6 @@ impl WelcomeScreen {
             }
         }
     }
-
-    fn new_project_dialog(&mut self, ctx: &egui::Context) -> Option<AppAction> {
-        let np = self.new_project.as_mut()?;
-        use crate::theme::dialog::{self, Actions, Choice, Sheet};
-        let decision = Sheet::new(icon::FOLDER_PLUS, t("welcome.new_project"), 660.0).show(ctx, egui::Id::new("new-project"), |ui| {
-            let height = (dialog::body_height(ui, 530.0) - 30.0).max(38.0);
-            let submit = dialog::body(ui, height, |ui| {
-                let wide = ui.available_width() >= 575. && height >= 360.;
-                ui.horizontal_top(|ui| {
-                    if wide {
-                        ui.allocate_ui_with_layout(vec2(194., 330.), Layout::top_down(Align::Min), |ui| {
-                            ui.spacing_mut().item_spacing.y = 4.;
-                            ui.set_width(194.);
-                            theme::subsection(ui, t("hub.template"));
-                            for template in TEMPLATES {
-                                let (glyph, title, hint) = template_info(template);
-                                let (row, hit) = ui.allocate_exact_size(vec2(ui.available_width(), 62.), Sense::click());
-                                let chosen = template == np.template;
-                                hit.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::Button, true, chosen, title));
-                                let p = ui.painter_at(row);
-                                if chosen || hit.hovered() {
-                                    p.rect_filled(row, 2., if chosen { theme::SELECT } else { theme::SURFACE });
-                                }
-                                if chosen {
-                                    p.vline(row.left() + 1., row.shrink(5.).y_range(), (2., theme::ACCENT));
-                                }
-                                let mini = egui::Rect::from_center_size(row.left_center() + vec2(45., 0.), vec2(72., 42.));
-                                starters::preview(ui, mini, template);
-                                let label = row.left_center() + vec2(90., 0.);
-                                p.text(label, Align2::LEFT_CENTER, title, FontId::proportional(13.), theme::TEXT);
-                                if hit.has_focus() {
-                                    theme::focus_ring(ui, row);
-                                }
-                                if hit.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(format!("{glyph}  {hint}")).clicked() {
-                                    np.template = template;
-                                }
-                            }
-                        });
-                        ui.add_space(8.);
-                    }
-                    ui.vertical(|ui| {
-                        ui.set_width(ui.available_width());
-                        if !wide {
-                            egui::ComboBox::from_id_salt("template")
-                                .width(ui.available_width())
-                                .selected_text(template_info(np.template).1)
-                                .height((ctx.content_rect().height() * 0.45).max(100.))
-                                .show_ui(ui, |ui| {
-                                    for template in TEMPLATES {
-                                        let (glyph, title, hint) = template_info(template);
-                                        ui.selectable_value(&mut np.template, template, format!("{glyph}   {title}")).on_hover_text(hint);
-                                    }
-                                });
-                        }
-                        if wide {
-                            theme::subsection(ui, template_info(np.template).1);
-                        }
-                        let w = ui.available_width();
-                        let (rect, _) = ui.allocate_exact_size(vec2(w, if wide { 178. } else { (w * 0.4).min(110.) }), Sense::hover());
-                        starters::preview(ui, rect, np.template);
-                        ui.add(egui::Label::new(RichText::new(template_info(np.template).2).small().color(theme::TEXT_DIM)).wrap());
-                        ui.separator();
-                        let name_label = ui.label(t("welcome.name"));
-                        let name = ui.add(egui::TextEdit::singleline(&mut np.name).desired_width(f32::INFINITY)).labelled_by(name_label.id);
-                        if std::mem::take(&mut np.focus) {
-                            name.request_focus();
-                            let mut state = egui::TextEdit::load_state(ui.ctx(), name.id).unwrap_or_default();
-                            state.cursor.set_char_range(Some(egui::text::CCursorRange::two(
-                                egui::text::CCursor::new(0),
-                                egui::text::CCursor::new(np.name.chars().count()),
-                            )));
-                            state.store(ui.ctx(), name.id);
-                        }
-                        let location_label = ui.label(t("welcome.location"));
-                        let location = ui
-                            .horizontal(|ui| {
-                                let width = (ui.available_width() - 42.0).max(50.0);
-                                let response = ui
-                                    .add(egui::TextEdit::singleline(&mut np.location).desired_width(width))
-                                    .labelled_by(location_label.id);
-                                if theme::icon_button(ui, icon::FOLDER_OPEN, false, t("common.browse")).clicked()
-                                    && let Some(dir) = rfd::FileDialog::new().set_directory(&np.location).pick_folder()
-                                {
-                                    np.location = dir.display().to_string();
-                                    np.error = None;
-                                }
-                                response
-                            })
-                            .inner;
-                        if let Some(error) = &np.error {
-                            let field = if error == t("hub.bad_location") { &location } else { &name };
-                            ui.painter().rect_stroke(field.rect, 4., (1.5, theme::ERROR), egui::StrokeKind::Inside);
-                        }
-                        if location.changed() || name.changed() {
-                            np.error = None;
-                        }
-                        (name.lost_focus() || location.lost_focus())
-                            && !egui::Popup::is_any_open(ui.ctx())
-                            && ui.input(|i| i.key_pressed(egui::Key::Enter))
-                    })
-                    .inner
-                })
-                .inner
-            });
-            let target = PathBuf::from(np.location.trim()).join(np.name.trim());
-            let preview = if ui.available_width() < 410. {
-                let parent = Path::new(np.location.trim()).file_name().unwrap_or_default().to_string_lossy();
-                format!("… / {parent} / {}", np.name.trim())
-            } else {
-                tf("welcome.will_create", &[("path", &target.display())])
-            };
-            let (text, color) = if let Some(error) = &np.error { (error, theme::ERROR) } else { (&preview, theme::TEXT_DIM) };
-            ui.horizontal(|ui| {
-                theme::symbol_label(ui, if np.error.is_some() { icon::WARN } else { icon::FOLDER }, 15., color);
-                ui.add(egui::Label::new(RichText::new(text).size(12.0).color(color)).truncate())
-                    .on_hover_text(target.display().to_string());
-            });
-            let enabled = !np.name.trim().is_empty() && !np.location.trim().is_empty();
-            match Actions::new(t("welcome.create")).enabled(enabled).show(ui) {
-                Choice::None if enabled && submit => Choice::Primary,
-                choice => choice,
-            }
-        });
-        let result = match decision {
-            None | Some(Choice::Cancel) => None,
-            Some(Choice::Primary) => match np.target() {
-                Err(error) => {
-                    np.error = Some(error);
-                    return None;
-                }
-                Ok(dir) => Some(AppAction::CreateProject { dir, title: np.name.trim().to_owned(), template: np.template }),
-            },
-            _ => return None,
-        };
-        self.new_project = None;
-        result
-    }
 }
 
 /// Update only the location and title of a validated project. Preserve tabs,
@@ -574,14 +317,74 @@ fn relocate(settings: &mut Settings, from: &Path, to: &Path, title: &str) -> boo
     true
 }
 
-const TEMPLATES: [Template; 4] = [Template::D3, Template::D2, Template::App, Template::Empty];
-fn template_info(template: Template) -> (&'static str, &'static str, &'static str) {
-    match template {
-        Template::D3 => (icon::SCENE, t("hub.scene"), t("hub.scene_detail")),
-        Template::D2 => (icon::SQUARES, t("hub.d2"), t("hub.d2_detail")),
-        Template::App => (icon::LAYOUT, t("hub.app"), t("hub.app_detail")),
-        Template::Empty => (icon::SCRIPT, t("hub.empty"), t("hub.empty_detail")),
+/// The column on the left and the rest of the window beside it.
+fn split(ui: &mut egui::Ui, side: f32) -> (egui::Ui, egui::Rect) {
+    let mut body = ui.available_rect_before_wrap();
+    let mut rail = body;
+    rail.max.x = rail.left() + side.min(rail.width() * 0.4);
+    body.min.x = rail.right();
+    ui.painter().rect_filled(rail, 0., theme::PANEL);
+    (ui.new_child(egui::UiBuilder::new().max_rect(rail.shrink(10.)).layout(Layout::top_down(Align::Min))), body)
+}
+
+/// A line of the left column. True when it was clicked.
+fn rail_entry(ui: &mut egui::Ui, glyph: Option<&str>, label: &str, on: bool) -> bool {
+    let (rect, hit) = ui.allocate_exact_size(vec2(ui.available_width(), 30.), Sense::click());
+    hit.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::Button, true, on, label));
+    let paint = ui.painter_at(rect);
+    if on || hit.hovered() {
+        paint.rect_filled(rect, 4., if on { theme::SELECT } else { theme::SURFACE });
     }
+    let mut at = rect.left_center() + vec2(12., 0.);
+    if let Some(glyph) = glyph {
+        theme::symbol(&paint, at + vec2(6., 0.), glyph, 16., if on { theme::ACCENT } else { theme::TEXT_DIM });
+        at.x += 24.;
+    }
+    paint.text(at, Align2::LEFT_CENTER, label, FontId::proportional(13.), theme::TEXT);
+    if hit.has_focus() {
+        theme::focus_ring(ui, rect);
+    }
+    hit.on_hover_cursor(egui::CursorIcon::PointingHand).clicked()
+}
+
+/// What stands in place of the list before the first project.
+fn greeting(ui: &mut egui::Ui, notice: Option<&str>, new: &mut bool, open: &mut bool) {
+    ui.add_space((ui.available_height() * 0.5 - 150.).max(16.));
+    ui.vertical_centered(|ui| {
+        ui.label(RichText::new(t("app.welcome_title")).size(24.));
+        ui.add_space(10.);
+        for line in [t("welcome.empty_new"), t("welcome.empty_open")] {
+            ui.label(RichText::new(line).color(theme::TEXT_FAINT));
+        }
+        if let Some(notice) = notice {
+            ui.colored_label(theme::WARN, notice);
+        }
+    });
+    ui.add_space(30.);
+    const TILE: egui::Vec2 = vec2(130., 92.);
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 0.;
+        ui.add_space(((ui.available_width() - TILE.x * 2.) * 0.5).max(0.));
+        let mut tile = |glyph: &str, label: &str, hint: &str| {
+            let (rect, hit) = ui.allocate_exact_size(TILE, Sense::click());
+            hit.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, label));
+            let hot = hit.hovered() || hit.has_focus();
+            let square = egui::Rect::from_center_size(rect.center_top() + vec2(0., 30.), vec2(56., 56.));
+            let paint = ui.painter();
+            paint.rect(
+                square,
+                6.,
+                if hot { theme::SURFACE } else { theme::PANEL },
+                Stroke::new(1.5, if hot { theme::ACCENT } else { theme::PANEL }),
+                egui::StrokeKind::Inside,
+            );
+            theme::symbol(paint, square.center(), glyph, 24., theme::ACCENT);
+            paint.text(rect.center_bottom() - vec2(0., 10.), Align2::CENTER_CENTER, label, FontId::proportional(13.), theme::TEXT);
+            hit.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(hint).clicked()
+        };
+        *new |= tile(icon::PLUS, t("welcome.new_project"), "Ctrl+N");
+        *open |= tile(icon::FOLDER_OPEN, t("welcome.open"), t("welcome.open_hint"));
+    });
 }
 
 enum RowAction {
@@ -606,94 +409,58 @@ fn project_preview(ctx: &egui::Context, root: &Path) -> Option<egui::TextureHand
     Some(ctx.load_texture("project-icon", egui::ColorImage::from_rgba_unmultiplied([68, 68], img.as_raw()), egui::TextureOptions::LINEAR))
 }
 
-fn recent_row(ui: &mut egui::Ui, row: &RecentRow, first: bool) -> Option<RowAction> {
+fn recent_row(ui: &mut egui::Ui, row: &RecentRow) -> Option<RowAction> {
     let ready = row.status == Availability::Ready;
     let mut cmd = None;
-    let id = ui.make_persistent_id(("recent", &row.path));
-    let hot = ui.ctx().read_response(id).is_some_and(|r| r.hovered() || r.has_focus());
-    let fill = if hot {
-        theme::RAISED
-    } else if first {
-        theme::SURFACE
-    } else {
-        theme::BG
-    };
-    let frame = egui::Frame::new().fill(fill).inner_margin(Margin::symmetric(10, 6));
-    let label = if ready { t("hub.resume") } else { t("hub.locate") };
-    let path = row.path.display().to_string();
-    let mut body = None;
-    frame.show(ui, |ui| {
-        ui.horizontal(|ui| {
-            let wide = ui.available_width() > 400.0;
-            let show_action = (first || !ready) && wide;
-            let width = (ui.available_width()
-                - if show_action {
-                    160.0
-                } else if wide {
-                    135.0
-                } else {
-                    48.0
-                })
-            .max(98.0);
-            let region = ui.allocate_ui_with_layout(vec2(width, 42.0), Layout::left_to_right(Align::Center), |ui| {
-                if ui.available_width() > 165.0 {
-                    let (avatar, _) = ui.allocate_exact_size(vec2(34.0, 34.0), Sense::hover());
-                    if ready
-                        && ui.is_rect_visible(avatar)
-                        && let Some(tex) = row.preview.get_or_init(|| project_preview(ui.ctx(), &row.path))
-                    {
-                        ui.painter().image(
-                            tex.id(),
-                            avatar,
-                            egui::Rect::from_min_max(egui::Pos2::ZERO, egui::pos2(1., 1.)),
-                            Color32::WHITE,
-                        );
-                    } else {
-                        let color = if ready { theme::avatar_color(&row.title) } else { theme::RAISED };
-                        ui.painter().rect_filled(avatar, theme::RADIUS, color);
-                        ui.painter().text(
-                            avatar.center(),
-                            Align2::CENTER_CENTER,
-                            if ready { theme::initials(&row.title) } else { icon::FOLDER_OPEN.to_owned() },
-                            FontId::proportional(14.0),
-                            if ready { Color32::WHITE } else { theme::WARN },
-                        );
-                    }
-                }
-                ui.vertical(|ui| {
-                    ui.spacing_mut().item_spacing.y = 2.0;
-                    ui.set_width(ui.available_width().max(1.0));
-                    let title = RichText::new(&row.title).strong().color(if ready { theme::TEXT } else { theme::TEXT_DIM });
-                    ui.add(egui::Label::new(title).truncate());
-                    let sub = if ready { path.as_str() } else { row.status.reason() };
-                    ui.add(egui::Label::new(RichText::new(sub).color(theme::TEXT_DIM).small()).truncate());
-                });
-            });
-            let resp = ui
-                .interact(region.response.rect, id, Sense::click())
-                .on_hover_cursor(egui::CursorIcon::PointingHand)
-                .on_hover_text(format!("{}\n{}\n{}", row.title, path, if ready { t("welcome.open") } else { t("hub.locate") }));
-            if resp.clicked() {
-                cmd = Some(if ready { RowAction::Open } else { RowAction::Locate });
-            }
-            body = Some(resp);
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                let menu = theme::icon_button(ui, icon::MENU, false, t("hub.options"));
-                egui::Popup::menu(&menu).show(|ui| row_menu(ui, ready, &mut cmd));
-                if show_action {
-                    let click = if first { ui.add(theme::primary_button(label)) } else { ui.button(label) };
-                    if click.clicked() {
-                        cmd = Some(if ready { RowAction::Open } else { RowAction::Locate });
-                    }
-                } else if ready && wide && row.last_opened > 0 {
-                    ui.add(egui::Label::new(RichText::new(ago(row.last_opened)).small().color(theme::TEXT_DIM)).truncate());
-                }
-            });
-        });
-    });
-    if let Some(response) = body {
-        response.context_menu(|ui| row_menu(ui, ready, &mut cmd));
+    let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 50.), Sense::hover());
+    if !ui.is_rect_visible(rect) {
+        return None;
     }
+    let path = row.path.display().to_string();
+    let hit = ui.interact(rect, ui.make_persistent_id(("recent", &row.path)), Sense::click());
+    hit.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, &row.title));
+    let menu_at = egui::Rect::from_center_size(rect.right_center() - vec2(24., 0.), vec2(26., 26.));
+    let menu_id = ui.make_persistent_id(("recent-menu", &row.path));
+    let menu_open = egui::Popup::is_id_open(ui.ctx(), menu_id);
+    let hot = ui.rect_contains_pointer(rect) || hit.has_focus() || menu_open;
+    let paint = ui.painter_at(rect);
+    if hot {
+        paint.rect_filled(rect, 5., theme::SURFACE);
+    }
+    let avatar = egui::Rect::from_center_size(rect.left_center() + vec2(28., 0.), vec2(32., 32.));
+    if ready && let Some(tex) = row.preview.get_or_init(|| project_preview(ui.ctx(), &row.path)) {
+        paint.image(tex.id(), avatar, egui::Rect::from_min_max(egui::Pos2::ZERO, egui::pos2(1., 1.)), Color32::WHITE);
+    } else if ready {
+        paint.rect_filled(avatar, 5., theme::avatar_color(&row.title));
+        paint.text(avatar.center(), Align2::CENTER_CENTER, theme::initials(&row.title), FontId::proportional(13.), Color32::WHITE);
+    } else {
+        paint.rect_filled(avatar, 5., theme::RAISED);
+        theme::symbol(&paint, avatar.center(), icon::FOLDER_OPEN, 16., theme::WARN);
+    }
+    let when = if ready && row.last_opened > 0 && !hot { ago(row.last_opened) } else { String::new() };
+    let when = paint.text(rect.right_center() - vec2(14., 0.), Align2::RIGHT_CENTER, when, FontId::proportional(12.), theme::TEXT_FAINT);
+    let left = avatar.right() + 12.;
+    let line = |text: &str, size: f32, color: Color32, y: f32| {
+        let mut job = egui::text::LayoutJob::simple_singleline(text.to_owned(), FontId::proportional(size), color);
+        job.wrap = egui::text::TextWrapping::truncate_at_width((when.left().min(menu_at.left()) - left - 12.).max(20.));
+        let galley = paint.layout_job(job);
+        paint.galley(egui::pos2(left, y - galley.size().y * 0.5), galley, color);
+    };
+    line(&row.title, 13., if ready { theme::TEXT } else { theme::TEXT_DIM }, rect.top() + 17.);
+    line(if ready { &path } else { row.status.reason() }, 12., theme::TEXT_FAINT, rect.top() + 34.);
+    if hit.has_focus() {
+        theme::focus_ring(ui, rect);
+    }
+    if hot {
+        let mut corner = ui.new_child(egui::UiBuilder::new().max_rect(menu_at).layout(Layout::left_to_right(Align::Center)));
+        let menu = theme::icon_button(&mut corner, icon::MENU, menu_open, t("hub.options"));
+        egui::Popup::menu(&menu).id(menu_id).show(|ui| row_menu(ui, ready, &mut cmd));
+    }
+    let hit = hit.on_hover_cursor(egui::CursorIcon::PointingHand);
+    if hit.clicked() {
+        cmd = Some(if ready { RowAction::Open } else { RowAction::Locate });
+    }
+    hit.context_menu(|ui| row_menu(ui, ready, &mut cmd));
     cmd
 }
 
@@ -724,15 +491,6 @@ fn ago(unix: u64) -> String {
         86400..172800 => t("time.yesterday").into(),
         _ => tf("time.days", &[("n", &(s / 86400))]),
     }
-}
-
-fn unique_name(settings: &Settings) -> String {
-    let base = t("welcome.default_name");
-    let dir = settings.projects_dir();
-    (1..100)
-        .map(|i| if i == 1 { base.to_string() } else { format!("{base} {i}") })
-        .find(|n| !dir.join(n).exists())
-        .unwrap_or_else(|| base.into())
 }
 
 /// Language combo box. Returns true when changed.

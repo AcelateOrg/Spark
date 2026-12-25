@@ -1,36 +1,29 @@
 //! `Tilemap`: 2D levels of tiles, drawn with `draw.tilemap` or baked to a static XY body.
 
+mod cells;
+mod collide;
 mod objects;
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{HashMap, HashSet};
 
 use mlua::{Lua, MetaMethod, Table, UserData, UserDataFields, UserDataMethods, Value};
 use serde_json::Value as Json;
 use spark_core::canvas::CanvasTexture;
-use spark_core::{Body2d, BodyKind, ColliderPart2d, Color, Shape2d, TextureId, Vec2, vfs};
+use spark_core::tilegrid::{TILE_ID as TILE_ID_MASK, TileCell, TileGrid, TileLayout};
+use spark_core::{Body2d, BodyKind, Color, TextureId, Vec2, vfs};
 
 use self::objects::ObjectLayer;
 use crate::convert::*;
 
 /// Most tiles of a map.
 const MAX_TILES: usize = 4_000_000;
-/// Compound geometry of one static body. Maps above this can bake layers into separate bodies.
-const MAX_COLLISION_PARTS: usize = 32_768;
-/// Half-tile steps of one `tilemap:move` (a move of 5000 tiles).
-const MAX_MOVE_STEPS: f32 = 10_000.0;
-/// Steps times tiles under the box of one `tilemap:move`.
-const MAX_MOVE_WORK: f32 = 2_000_000.0;
-const TILE_ID_MASK: u32 = 0x0fff_ffff;
-const FLIP_H: u32 = 0x8000_0000;
-const FLIP_V: u32 = 0x4000_0000;
-const FLIP_D: u32 = 0x2000_0000;
 
 /// One grid of tiles; 0 is empty, `n` is the n-th tile of the set (from 1, row by row).
 #[derive(Clone, Debug, Default, PartialEq)]
 struct Tiles {
     columns: usize,
     rows: usize,
-    tile: Vec2,
+    grid: TileGrid,
     /// Tiles per row of the texture (0 = as many as fit).
     set_columns: usize,
     layers: Vec<(String, Vec<u32>)>,
@@ -42,6 +35,32 @@ struct Tiles {
     parallax_origin: Vec2,
     /// Infinite maps store only non-empty tiles in Tiled's signed cell coordinates.
     sparse: Vec<Option<HashMap<(i64, i64), u32>>>,
+    /// First cell of an infinite map as it was loaded.
+    first: TileCell,
+    animations: HashMap<u32, Animation>,
+}
+
+/// Pictures a tile goes through, each with the second at which it ends.
+#[derive(Clone, Debug, Default, PartialEq)]
+struct Animation {
+    frames: Vec<(u32, f64)>,
+}
+
+impl Animation {
+    fn new(frames: impl IntoIterator<Item = (u32, f64)>) -> Self {
+        let mut end = 0.0;
+        let frames = frames.into_iter().map(|(id, seconds)| {
+            end += seconds;
+            (id, end)
+        });
+        Self { frames: frames.collect() }
+    }
+
+    fn at(&self, time: f64) -> Option<u32> {
+        let last = self.frames.last()?;
+        let t = if last.1 > 0.0 { time.rem_euclid(last.1) } else { 0.0 };
+        self.frames.iter().find(|f| t < f.1).or(Some(last)).map(|f| f.0)
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -156,12 +175,6 @@ impl TileSet {
         }
         (if self.columns > 0 { self.columns } else { columns }, slots(height, self.tile.y))
     }
-
-    /// The diagonal flag swaps the artwork's dimensions, without moving its bottom-left anchor.
-    fn artwork(&self, cell: Vec2, diagonal: bool) -> (Vec2, Vec2) {
-        let size = if diagonal { Vec2::new(self.tile.y, self.tile.x) } else { self.tile };
-        (self.offset + Vec2::new(0.0, cell.y - size.y), size)
-    }
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -184,51 +197,6 @@ impl RenderOrder {
     fn key(self, (c, r): (i64, i64)) -> (i64, i64) {
         (if self.up { !r } else { r }, if self.left { !c } else { c })
     }
-}
-
-/// What a moving box touched.
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
-struct Hits {
-    left: bool,
-    right: bool,
-    up: bool,
-    down: bool,
-}
-
-/// One merged solid rectangle in cell coordinates: `((x0, x1), (y0, y1))` with exclusive ends.
-type CellRect = ((i64, i64), (i64, i64));
-
-/// Merges solid cells `(row, column)`, sorted by row then column, into as few axis-aligned rectangles as possible:
-/// horizontal runs first, then identical runs in adjacent rows. Collision baking and the shadow occluders of
-/// `draw.tilemap` both use this one merge.
-fn merge_cells(cells: &[(i64, i64)]) -> Result<Vec<CellRect>, String> {
-    let mut rects = Vec::new();
-    let mut active = BTreeMap::<(i64, i64), (i64, i64)>::new();
-    for row in cells.chunk_by(|a, b| a.0 == b.0) {
-        let y = row[0].0;
-        let y1 = y.checked_add(1).ok_or("row is too large")?;
-        let mut next = BTreeMap::new();
-        for run in row.chunk_by(|a, b| a.1.checked_add(1) == Some(b.1)) {
-            let key = (run[0].1, run[run.len() - 1].1.checked_add(1).ok_or("column is too large")?);
-            let mut start = y;
-            if let Some(old) = active.remove(&key) {
-                if old.1 == y {
-                    start = old.0
-                } else {
-                    rects.push((key, old));
-                }
-            }
-            next.insert(key, (start, y1));
-        }
-        for (x, ys) in active {
-            rects.push((x, ys));
-        }
-        active = next;
-    }
-    for (x, ys) in active {
-        rects.push((x, ys));
-    }
-    Ok(rects)
 }
 
 impl Tiles {
@@ -274,139 +242,53 @@ impl Tiles {
             .filter(move |&i| only.is_some() || !self.layer_meta.get(i).is_some_and(|meta| meta.markers))
     }
 
+    /// First and last cell of a finite layer.
+    fn extent(&self, layer: usize) -> Option<(TileCell, TileCell)> {
+        (!matches!(self.sparse.get(layer), Some(Some(_)))).then(|| ((0, 0), (self.columns as i64 - 1, self.rows as i64 - 1)))
+    }
+
+    /// Order of drawing. Tiled has its render orders for square maps only.
+    fn draw_key(&self, cell: TileCell) -> (i64, i64) {
+        if self.grid.layout() == TileLayout::Orthogonal { self.render_order.key(cell) } else { self.grid.depth(cell) }
+    }
+
+    /// Infinite maps have no edge.
+    fn inside(&self, (c, r): TileCell) -> bool {
+        self.is_infinite() || (c >= 0 && r >= 0 && c < self.columns as i64 && r < self.rows as i64)
+    }
+
+    fn is_infinite(&self) -> bool {
+        self.sparse.iter().any(Option::is_some)
+    }
+
+    /// The filled cells of a layer, row by row.
+    fn cells(&self, layer: usize) -> Vec<TileCell> {
+        if let Some(Some(sparse)) = self.sparse.get(layer) {
+            let mut cells: Vec<_> = sparse.keys().copied().collect();
+            cells.sort_unstable_by_key(|&(c, r)| (r, c));
+            return cells;
+        }
+        let columns = self.columns.max(1);
+        let tiles = self.layers.get(layer).map_or(&[][..], |l| &l.1);
+        tiles.iter().enumerate().filter(|t| *t.1 != 0).map(|(i, _)| ((i % columns) as i64, (i / columns) as i64)).collect()
+    }
+
+    fn size(&self) -> Vec2 {
+        if self.is_infinite() && self.columns > 0 && self.rows > 0 {
+            let last = (self.first.0 + self.columns as i64 - 1, self.first.1 + self.rows as i64 - 1);
+            let (lo, hi) = self.grid.span(self.first, last);
+            return hi - lo;
+        }
+        self.grid.size(self.columns, self.rows)
+    }
+
     fn is_solid(&self, c: i64, r: i64) -> bool {
         !self.solid.is_empty() && self.runtime_layers(None).any(|l| self.solid.contains(&self.get(l, c, r)))
-    }
-
-    /// Merge horizontal runs of solid cells, then join identical runs in adjacent rows. Graphics flips,
-    /// parallax and tileset artwork offsets never affect the grid. Layer/group offsets do.
-    fn collider_parts(&self, layers: impl Iterator<Item = usize>, scale: f32) -> Result<Vec<ColliderPart2d>, String> {
-        let mut parts = Vec::new();
-        for l in layers {
-            let offset = self.layer_meta.get(l).copied().unwrap_or_default().offset;
-            let solid = |id| self.solid.contains(&(id & TILE_ID_MASK));
-            let cells: Vec<(i64, i64)> = if let Some(Some(sparse)) = self.sparse.get(l) {
-                let mut cells: Vec<_> = sparse.iter().filter_map(|(&(x, y), &id)| solid(id).then_some((y, x))).collect();
-                cells.sort_unstable();
-                cells
-            } else {
-                self.layers[l]
-                    .1
-                    .iter()
-                    .enumerate()
-                    .filter(|&(_, &id)| solid(id))
-                    .map(|(i, _)| ((i / self.columns) as i64, (i % self.columns) as i64))
-                    .collect()
-            };
-            for (x, ys) in merge_cells(&cells)? {
-                let center = |a: i64, b: i64, tile: f32, offset: f32| {
-                    ((a as f64 * 0.5 + b as f64 * 0.5) * f64::from(tile) + f64::from(offset)) * f64::from(scale)
-                };
-                let size =
-                    self.tile * scale * Vec2::new((i128::from(x.1) - i128::from(x.0)) as f32, (i128::from(ys.1) - i128::from(ys.0)) as f32);
-                let position = Vec2::new(center(x.0, x.1, self.tile.x, offset.x) as f32, center(ys.0, ys.1, self.tile.y, offset.y) as f32);
-                let shape = Shape2d::Box { size };
-                let (min, max) = (position - size * 0.5, position + size * 0.5);
-                if !shape.is_valid() || !min.is_finite() || !max.is_finite() || !max.cmpgt(min).all() {
-                    return Err("tile collision rectangles cannot be represented at this scale and offset".into());
-                }
-                if parts.len() == MAX_COLLISION_PARTS {
-                    return Err(format!("over {MAX_COLLISION_PARTS} tile collision rectangles; bake smaller maps or separate layers"));
-                }
-                parts.push(ColliderPart2d { shape, position, rotation: 0.0 });
-            }
-        }
-        Ok(parts)
-    }
-
-    /// A solid tile touches the open box.
-    fn blocked(&self, min: Vec2, max: Vec2) -> bool {
-        self.runtime_layers(None).any(|layer| {
-            let offset = self.layer_meta.get(layer).copied().unwrap_or_default().offset;
-            let lo = ((min - offset) / self.tile).floor();
-            let hi = ((max - offset) / self.tile).ceil();
-            (lo.y as i64..hi.y as i64).any(|r| (lo.x as i64..hi.x as i64).any(|c| self.solid.contains(&self.get(layer, c, r))))
-        })
-    }
-
-    /// Boundary of the first tile hit by an axis-aligned step, including layer offsets.
-    fn blocking_edge(&self, p: Vec2, size: Vec2, delta: f32, axis: usize) -> Option<f32> {
-        let mut next = p;
-        next[axis] += delta;
-        let mut edge: Option<f32> = None;
-        for layer in self.runtime_layers(None) {
-            let offset = self.layer_meta.get(layer).copied().unwrap_or_default().offset;
-            let lo = ((next - offset) / self.tile).floor();
-            let hi = ((next + size - offset) / self.tile).ceil();
-            for r in lo.y as i64..hi.y as i64 {
-                for c in lo.x as i64..hi.x as i64 {
-                    if !self.solid.contains(&self.get(layer, c, r)) {
-                        continue;
-                    }
-                    let tile_min = offset + Vec2::new(c as f32 * self.tile.x, r as f32 * self.tile.y);
-                    let candidate = if delta > 0.0 { tile_min[axis] - size[axis] } else { tile_min[axis] + self.tile[axis] };
-                    if (candidate - p[axis]) * delta < -1e-4 || (candidate - p[axis]).abs() > delta.abs() + 1e-3 {
-                        continue;
-                    }
-                    edge = Some(match edge {
-                        Some(previous) if delta > 0.0 => previous.min(candidate),
-                        Some(previous) => previous.max(candidate),
-                        None => candidate,
-                    });
-                }
-            }
-        }
-        edge
-    }
-
-    /// Moves a box (top-left `at`) by `by`, one axis after the other, and stops at solid tiles.
-    fn slide(&self, at: Vec2, size: Vec2, by: Vec2) -> Result<(Vec2, Hits), String> {
-        let (mut p, mut hits) = (at, Hits::default());
-        // Never further than half a tile at once: nothing is skipped. A move of thousands of tiles in one call (or a box
-        // of thousands of tiles) is a mistake, not something to do slowly or to cut short.
-        let steps = ((by.abs() / self.tile).max_element() * 2.0).ceil().max(1.0);
-        let cells = ((size / self.tile).ceil() + 1.0).element_product();
-        if steps > MAX_MOVE_STEPS || steps * cells * self.layers.len().max(1) as f32 > MAX_MOVE_WORK {
-            return Err(format!(
-                "tilemap:move: moving {} x {} by ({}, {}) on tiles of {} x {} is too much for one call; move less at once",
-                size.x, size.y, by.x, by.y, self.tile.x, self.tile.y
-            ));
-        }
-        let d = by / steps;
-        for _ in 0..steps as usize {
-            let x = Vec2::new(p.x + d.x, p.y);
-            if d.x != 0.0 && self.blocked(x, x + size) {
-                // Flush with the tile.
-                let edge = self.blocking_edge(p, size, d.x, 0).unwrap_or(p.x);
-                let flush = Vec2::new(edge, p.y);
-                if !self.blocked(flush, flush + size) && (edge - p.x).abs() <= d.x.abs() + 1e-3 {
-                    p = flush;
-                }
-                if d.x > 0.0 { hits.right = true } else { hits.left = true }
-            } else {
-                p = x;
-            }
-            let y = Vec2::new(p.x, p.y + d.y);
-            if d.y != 0.0 && self.blocked(y, y + size) {
-                let edge = self.blocking_edge(p, size, d.y, 1).unwrap_or(p.y);
-                let flush = Vec2::new(p.x, edge);
-                if !self.blocked(flush, flush + size) && (edge - p.y).abs() <= d.y.abs() + 1e-3 {
-                    p = flush;
-                }
-                if d.y > 0.0 { hits.down = true } else { hits.up = true }
-            } else {
-                p = y;
-            }
-        }
-        Ok((p, hits))
     }
 
     /// A Tiled JSON map with uncompressed tile layers and embedded image tilesets.
     fn from_tiled(json: &Json) -> Result<(Self, Vec<String>), String> {
         let num = |v: &Json, k: &str| v.get(k).and_then(Json::as_u64).ok_or_else(|| format!("'{k}' is missing"));
-        if json.get("orientation").and_then(Json::as_str).is_some_and(|s| s != "orthogonal") {
-            return Err("only orthogonal Tiled maps are currently supported".into());
-        }
         let infinite = json.get("infinite").and_then(Json::as_bool) == Some(true);
         let (mut columns, mut rows) = (
             usize::try_from(num(json, "width")?).map_err(|_| "map width is too large")?,
@@ -414,6 +296,16 @@ impl Tiles {
         );
         let dim = |value: u64| u32::try_from(value).map_err(|_| "tile dimensions are too large");
         let tile = Vec2::new(dim(num(json, "tilewidth")?)? as f32, dim(num(json, "tileheight")?)? as f32);
+        let text = |key: &str| json.get(key).and_then(Json::as_str);
+        let grid = TileGrid::from_tiled(
+            text("orientation"),
+            tile,
+            rows,
+            text("staggeraxis"),
+            text("staggerindex"),
+            number(json, "hexsidelength", 0.0)?,
+        )?;
+        let flags = grid.flags();
         let render_order = RenderOrder::read(json)?;
         let parallax_origin = Vec2::new(number(json, "parallaxoriginx", 0.0)?, number(json, "parallaxoriginy", 0.0)?);
         if (!infinite && (columns.saturating_mul(rows) > MAX_TILES || columns * rows == 0)) || tile.min_element() <= 0.0 {
@@ -433,6 +325,7 @@ impl Tiles {
             return Err("firstgid must be a positive Tiled tile id".into());
         }
         let mut solid = HashSet::new();
+        let mut animations = HashMap::new();
         let mut sets = Vec::new();
         let mut images = Vec::new();
         for set in sources {
@@ -445,6 +338,18 @@ impl Tiles {
             }
             let start = gid - first + 1;
             for entry in set.get("tiles").and_then(Json::as_array).into_iter().flatten() {
+                if let Some(frames) = entry.get("animation").and_then(Json::as_array).filter(|f| !f.is_empty()) {
+                    let id = |v: &Json, key: &str| -> Result<u32, String> {
+                        let id = u32::try_from(num(v, key)?).map_err(|_| "tile id too large")?;
+                        start.checked_add(id).filter(|n| *n <= TILE_ID_MASK).ok_or_else(|| "tile id too large".into())
+                    };
+                    let frames = frames
+                        .iter()
+                        .map(|f| Ok((id(f, "tileid")?, num(f, "duration")? as f64 / 1000.0)))
+                        .collect::<Result<Vec<_>, String>>()
+                        .map_err(|e| format!("tile animation: {e}"))?;
+                    animations.insert(id(entry, "id")?, Animation::new(frames));
+                }
                 if tiled_flag(entry, "solid") {
                     let id = u32::try_from(num(entry, "id")?).map_err(|_| "tile id too large")?;
                     solid.insert(start.checked_add(id).filter(|n| *n <= TILE_ID_MASK).ok_or("tile id too large")?);
@@ -499,7 +404,7 @@ impl Tiles {
         )?;
         for (l, name, meta) in flattened {
             if l.get("type").and_then(Json::as_str) == Some("objectgroup") {
-                object_layers.push(ObjectLayer::read(l, name, meta));
+                object_layers.push(ObjectLayer::read(l, name, meta, &grid));
                 continue;
             }
             if sources.is_empty() {
@@ -526,7 +431,7 @@ impl Tiles {
                         if set.count.is_some_and(|count| id - set.first >= count) {
                             return Err(format!("layer '{name}': tile {g} is outside its tileset"));
                         }
-                        id | (raw & (FLIP_H | FLIP_V | FLIP_D))
+                        id | (raw & flags)
                     }
                 })
             };
@@ -577,7 +482,9 @@ impl Tiles {
         if sources.is_empty() && object_layers.is_empty() {
             return Err("the map has no tile set".into());
         }
+        let mut first = (0, 0);
         if let Some((x, y, end_x, end_y)) = bounds {
+            first = (x, y);
             columns = usize::try_from(end_x.saturating_sub(x)).map_err(|_| "map width too large")?;
             rows = usize::try_from(end_y.saturating_sub(y)).map_err(|_| "map height too large")?;
         }
@@ -585,7 +492,7 @@ impl Tiles {
             Self {
                 columns,
                 rows,
-                tile,
+                grid,
                 set_columns: 0,
                 layers,
                 object_layers,
@@ -595,6 +502,8 @@ impl Tiles {
                 sparse,
                 render_order,
                 parallax_origin,
+                first,
+                animations,
             },
             images,
         ))
@@ -628,8 +537,20 @@ impl UserData for LuaTilemap {
     fn add_fields<F: UserDataFields<Self>>(f: &mut F) {
         f.add_field_method_get("columns", |_, t| Ok(t.tiles.columns));
         f.add_field_method_get("rows", |_, t| Ok(t.tiles.rows));
-        f.add_field_method_get("width", |_, t| Ok(t.tiles.columns as f32 * t.tiles.tile.x));
-        f.add_field_method_get("height", |_, t| Ok(t.tiles.rows as f32 * t.tiles.tile.y));
+        f.add_field_method_get("width", |_, t| Ok(t.tiles.size().x));
+        f.add_field_method_get("height", |_, t| Ok(t.tiles.size().y));
+        f.add_field_method_get("tile_width", |_, t| Ok(t.tiles.grid.tile().x));
+        f.add_field_method_get("tile_height", |_, t| Ok(t.tiles.grid.tile().y));
+        f.add_field_method_get("orientation", |_, t| Ok(t.tiles.grid.layout().name()));
+        f.add_field_method_get("stagger_axis", |_, t| {
+            let grid = &t.tiles.grid;
+            Ok(grid.layout().staggers().then_some(if grid.columns_move() { "x" } else { "y" }))
+        });
+        f.add_field_method_get("stagger_index", |_, t| {
+            let grid = &t.tiles.grid;
+            Ok(grid.layout().staggers().then_some(if grid.even_moves() { "even" } else { "odd" }))
+        });
+        f.add_field_method_get("side_length", |_, t| Ok(t.tiles.grid.side()));
         f.add_field_method_get("layers", |_, t| Ok(t.tiles.layers.iter().map(|l| l.0.clone()).collect::<Vec<_>>()));
         f.add_field_method_get("object_layers", |_, t| Ok(t.tiles.object_layers.iter().map(|l| l.name.clone()).collect::<Vec<_>>()));
     }
@@ -672,15 +593,36 @@ impl UserData for LuaTilemap {
             t.tiles.layers[l].1[i] = tile;
             Ok(())
         });
-        m.add_method("cell", |_, t, (Num(x), Num(y)): (Num, Num)| {
-            let p = (Vec2::new(x, y) / t.tiles.tile).floor();
-            Ok(((p.x as i64).saturating_add(1), (p.y as i64).saturating_add(1)))
-        });
+        cells::add_methods(m);
         m.add_method("solid", |_, t, (c, r): (i64, i64)| {
             Ok(match (c.checked_sub(1), r.checked_sub(1)) {
                 (Some(c), Some(r)) => t.tiles.is_solid(c, r),
                 _ => false,
             })
+        });
+        m.add_method_mut("animate", |_, t, (tile, frames, seconds): (u32, Option<Table>, Value)| {
+            let what = "tilemap:animate";
+            if tile == 0 || !t.tiles.valid_id(tile) {
+                return Err(rt(format!("{what}: expected a nonzero tile id in the tilesets, got {tile}")));
+            }
+            let Some(frames) = frames else {
+                t.tiles.animations.remove(&tile);
+                return Ok(());
+            };
+            let frames = frames.sequence_values::<u32>().collect::<LuaResult<Vec<_>>>()?;
+            if frames.is_empty() || frames.iter().any(|&id| id == 0 || !t.tiles.valid_id(id)) {
+                return Err(rt(format!("{what}: frames must be a list of nonzero tile ids in the tilesets")));
+            }
+            let time = |v: &Value| Ok::<_, mlua::Error>(f64::from(positive(to_num(v, &format!("{what}: seconds"))?, what)?));
+            let times = match &seconds {
+                Value::Table(list) => list.clone().sequence_values::<Value>().map(|v| time(&v?)).collect::<LuaResult<Vec<_>>>()?,
+                v => vec![time(v)?; frames.len()],
+            };
+            if times.len() != frames.len() {
+                return Err(rt(format!("{what}: {} frames need as many times, got {}", frames.len(), times.len())));
+            }
+            t.tiles.animations.insert(tile, Animation::new(frames.into_iter().zip(times)));
+            Ok(())
         });
         m.add_method_mut("set_solid", |_, t, (tile, on): (u32, bool)| {
             if tile == 0 || !t.tiles.valid_id(tile) {
@@ -721,54 +663,6 @@ impl UserData for LuaTilemap {
                 crate::physics2d::place_body(w, obj, (count != 0).then_some(body), what)?;
                 Ok(count)
             })
-        });
-        // `variants[mask]` maps an eight-neighbour mask to an atlas tile. The
-        // changed cell and its neighbours are recomputed from one snapshot.
-        m.add_method_mut("autotile", |_, t, (c, r, connected, variants, layer): (i64, i64, Table, Table, Option<String>)| {
-            let l = layer_index(&t.tiles, layer, "tilemap:autotile")?;
-            let x = c.checked_sub(1).ok_or_else(|| rt("tilemap:autotile: column is too small"))?;
-            let y = r.checked_sub(1).ok_or_else(|| rt("tilemap:autotile: row is too small"))?;
-            let mut family: HashSet<u32> = connected.sequence_values::<u32>().collect::<LuaResult<_>>()?;
-            if family.iter().any(|&id| id == 0 || !t.tiles.valid_id(id)) {
-                return Err(rt("tilemap:autotile: connected tile ids must be nonzero and in the tilesets"));
-            }
-            let mut rules = HashMap::new();
-            for entry in variants.pairs::<u32, u32>() {
-                let (mask, id) = entry?;
-                if mask > 255 || id == 0 || !t.tiles.valid_id(id) {
-                    return Err(rt("tilemap:autotile: masks must be 0..255 and tile ids must be nonzero and in the tilesets"));
-                }
-                family.insert(id);
-                rules.insert(mask, id);
-            }
-            let offsets = [(0i64, -1i64), (1, 0), (0, 1), (-1, 0), (1, -1), (1, 1), (-1, 1), (-1, -1)];
-            let mut edits = Vec::new();
-            for dy in -1i64..=1 {
-                for dx in -1i64..=1 {
-                    let (Some(cx), Some(cy)) = (x.checked_add(dx), y.checked_add(dy)) else { continue };
-                    if !family.contains(&t.tiles.get(l, cx, cy)) {
-                        continue;
-                    }
-                    let mut mask = 0u32;
-                    for (bit, (ox, oy)) in offsets.iter().enumerate() {
-                        if let (Some(nx), Some(ny)) = (cx.checked_add(*ox), cy.checked_add(*oy))
-                            && family.contains(&t.tiles.get(l, nx, ny))
-                        {
-                            mask |= 1 << bit;
-                        }
-                    }
-                    let tile = *rules.get(&mask).ok_or_else(|| rt(format!("tilemap:autotile: no variant for mask {mask}")))?;
-                    edits.push((cx, cy, tile));
-                }
-            }
-            for &(cx, cy, tile) in &edits {
-                if let Some(Some(sparse)) = t.tiles.sparse.get_mut(l) {
-                    sparse.insert((cx, cy), tile);
-                } else {
-                    t.tiles.layers[l].1[cy as usize * t.tiles.columns + cx as usize] = tile;
-                }
-            }
-            Ok(edits.len())
         });
         m.add_method("move", |lua, t, (Num(x), Num(y), Num(w), Num(h), Num(dx), Num(dy)): (Num, Num, Num, Num, Num, Num)| {
             let size = Vec2::new(positive(w, "tilemap:move: width")?, positive(h, "tilemap:move: height")?);
@@ -818,20 +712,37 @@ fn layer_list(l: &Table) -> LuaResult<Vec<(String, Table)>> {
 }
 
 fn new(lua: &Lua, opts: Table) -> LuaResult<LuaTilemap> {
-    let mut t = Tiles { tile: Vec2::splat(16.0), ..Default::default() };
+    let mut t = Tiles::default();
     let (mut texture, mut data, mut layers) = (None, None, Vec::new());
+    let (mut tile, mut art, mut side) = (Vec2::splat(16.0), None, 0.0);
+    let (mut orientation, mut axis, mut index) = (None, None, None);
+    let size = |v: &Value, at: &str| -> LuaResult<Vec2> {
+        let size = if matches!(v, Value::Number(_) | Value::Integer(_)) { Vec2::splat(to_num(v, at)?) } else { to_vec2(v, at)? };
+        positive(size.min_element(), at)?;
+        Ok(size)
+    };
     for pair in opts.pairs::<String, Value>() {
         let (k, v) = pair?;
         let at = format!("Tilemap.new: {k}");
         match (k.as_str(), v) {
             ("texture", v) => texture = Some(with(lua, |w| crate::draw::texture_of(w, &v, &at))?),
-            ("tile", v) => t.tile = Vec2::splat(positive(to_num(&v, &at)?, &at)?),
+            ("tile", v) => tile = size(&v, &at)?,
+            ("art", v) => art = Some(size(&v, &at)?),
+            ("orientation", v) => orientation = Some(to_str(&v, &at)?),
+            ("stagger_axis", v) => axis = Some(to_str(&v, &at)?),
+            ("stagger_index", v) => index = Some(to_str(&v, &at)?),
+            ("side_length", v) => side = to_num(&v, &at)?,
             ("columns", v) => t.columns = positive(to_num(&v, &at)?, &at)? as usize,
             ("set_columns", v) => t.set_columns = positive(to_num(&v, &at)?, &at)? as usize,
             ("solid", Value::Table(s)) => t.solid = s.sequence_values::<u32>().collect::<LuaResult<_>>()?,
             ("data", Value::Table(d)) => data = Some(d),
             ("layers", Value::Table(l)) => layers = layer_list(&l)?,
-            (k, _) => return Err(rt(format!("Tilemap.new: bad option '{k}' (texture, tile, columns, set_columns, solid, data, layers)"))),
+            (k, _) => {
+                return Err(rt(format!(
+                    "Tilemap.new: bad option '{k}' (texture, tile, art, columns, set_columns, solid, data, layers, orientation, \
+                     stagger_axis, stagger_index, side_length)"
+                )));
+            }
         }
     }
     let texture = texture.ok_or_else(|| rt("Tilemap.new: needs a texture"))?;
@@ -853,6 +764,11 @@ fn new(lua: &Lua, opts: Table) -> LuaResult<LuaTilemap> {
         }
         t.rows = rows;
         t.layers.push((name, tiles));
+    }
+    t.grid = TileGrid::from_tiled(orientation.as_deref(), tile, t.rows, axis.as_deref(), index.as_deref(), side)
+        .map_err(|e| rt(format!("Tilemap.new: {e}")))?;
+    if let Some(art) = art {
+        t.sets.push(TileSet { first: 1, columns: t.set_columns, tile: art, margin: 0, spacing: 0, count: None, offset: Vec2::ZERO });
     }
     Ok(LuaTilemap { tiles: t, textures: vec![texture] })
 }
@@ -941,60 +857,84 @@ fn draw(lua: &Lua, (map, x, y, opts): (mlua::UserDataRef<LuaTilemap>, Value, Val
         let view_max = corners.into_iter().fold(Vec2::splat(f32::NEG_INFINITY), Vec2::max);
         let anchor = Vec2::new(x, y);
         let parallax_origin = anchor + t.parallax_origin * scale;
+        let tile = t.grid.tile();
         let (art_min, art_max) = t
             .sets
             .iter()
-            .flat_map(|set| [set.artwork(t.tile, false), set.artwork(t.tile, true)])
-            .fold((Vec2::ZERO, t.tile), |(lo, hi), (pos, size)| (lo.min(pos), hi.max(pos + size)));
+            .map(|set| t.grid.reach_of(set.tile, set.offset))
+            .fold((Vec2::ZERO, tile), |(lo, hi), (min, max)| (lo.min(min), hi.max(max)));
+        // Every map of a frame shows the same moment, and a pause stops the water too.
+        let time = w.time.elapsed;
         let sizes: Vec<_> =
             map.textures.iter().map(|&tex| w.assets.texture(tex).map(|img| Vec2::new(img.width as f32, img.height as f32))).collect();
         let nearest = nearest.unwrap_or(w.canvas.nearest);
+        // How far inside its picture a tile samples: filtering at the edge would mix in the next picture of the image, and a
+        // map that is drawn smaller uses mip levels, whose texels are larger.
+        let shown = w.canvas.transform().matrix2.determinant().abs().sqrt() * scale * w.canvas.layer_pixel_scale().min_element();
+        let mip = if shown > 0.0 { shown.recip().log2().ceil().clamp(0.0, 8.0).exp2() } else { 1.0 };
+        let inset = if nearest && mip <= 1.0 { 0.02 } else { 0.5 * mip };
         for l in t.runtime_layers(layer) {
             let meta = t.layer_meta.get(l).copied().unwrap_or_default();
             if !meta.visible || meta.opacity <= 0.0 {
                 continue;
             }
             let origin = anchor + meta.offset * scale + (camera - parallax_origin) * (Vec2::ONE - meta.parallax);
-            let mut lo = (((view_min - origin) / scale - art_max) / t.tile).floor() + 1.0;
-            let mut hi = (((view_max - origin) / scale - art_min) / t.tile).ceil();
-            if !origin.is_finite() || !lo.is_finite() || !hi.is_finite() {
+            // The boxes of the cells whose pictures may be on the screen.
+            let lo = (view_min - origin) / scale - art_max + tile;
+            let hi = (view_max - origin) / scale - art_min;
+            // Beyond this a float no longer tells one cell from the next.
+            if !origin.is_finite() || !lo.is_finite() || !hi.is_finite() || lo.abs().max(hi.abs()).max_element() > 1e15 {
                 return Err(rt("draw.tilemap: view exceeds the coordinate range"));
             }
-            if !matches!(t.sparse.get(l), Some(Some(_))) {
-                lo = lo.max(Vec2::ZERO);
-                hi = hi.min(Vec2::new(t.columns as f32, t.rows as f32));
+            let mut cells: Vec<TileCell>;
+            let sparse = t.sparse.get(l).and_then(Option::as_ref);
+            let across = ((hi - lo) / tile + 2.0).element_product();
+            if let Some(sparse) = sparse.filter(|s| across > s.len() as f32) {
+                cells = sparse
+                    .keys()
+                    .copied()
+                    .filter(|&c| {
+                        let at = t.grid.origin(c);
+                        at.cmplt(hi).all() && (at + tile).cmpgt(lo).all()
+                    })
+                    .collect();
+                cells.sort_unstable_by_key(|&cell| t.draw_key(cell));
+            } else {
+                let mut runs = t.grid.visible(lo, hi, t.extent(l));
+                let order = t.render_order;
+                let square = t.grid.layout() == TileLayout::Orthogonal;
+                if square && order.up {
+                    runs.reverse();
+                }
+                cells = Vec::with_capacity(runs.iter().map(|r| r.count as usize).sum());
+                for run in runs {
+                    if square && order.left { cells.extend(run.cells().rev()) } else { cells.extend(run.cells()) }
+                }
             }
-            let (left, top, right, bottom) = (lo.x as i64, lo.y as i64, hi.x as i64, hi.y as i64);
-            let area = (right.saturating_sub(left).max(0) as u64).saturating_mul(bottom.saturating_sub(top).max(0) as u64);
-            if area == 0 {
+            if cells.is_empty() {
                 continue;
             }
-            // Shadow lights: the solid cells of this layer block them. Cells are merged into long rectangles first,
-            // the same way `collide2d` merges them, so a wall is a few edges instead of four per cell.
-            if w.canvas.has_shadow_lights() {
-                let mut cells = Vec::new();
-                for r in top..bottom {
-                    for c in left..right {
-                        if t.solid.contains(&t.get(l, c, r)) {
-                            cells.push((r, c));
+            // Shadow lights: the solid cells of this layer block them. Cells are merged into long walls first, the same way
+            // `collide2d` merges them, so a wall is a few edges instead of four per cell.
+            if w.canvas.has_shadow_lights() && !t.solid.is_empty() {
+                let mut walls: Vec<TileCell> = cells.iter().copied().filter(|&(c, r)| t.solid.contains(&t.get(l, c, r))).collect();
+                let edges = if t.grid.layout() == TileLayout::Orthogonal {
+                    walls.sort_unstable_by_key(|&(c, r)| (r, c));
+                    let rows: Vec<_> = walls.iter().map(|&(c, r)| (r, c)).collect();
+                    let mut edges = Vec::new();
+                    for ((x0, x1), (y0, y1)) in collide::merge_cells(&rows).map_err(rt)? {
+                        let (a, b) = (Vec2::new(x0 as f32, y0 as f32) * tile, Vec2::new(x1 as f32, y1 as f32) * tile);
+                        let corners = [a, Vec2::new(b.x, a.y), b, Vec2::new(a.x, b.y)];
+                        edges.extend((0..4).map(|i| [corners[i], corners[(i + 1) % 4]]));
+                        if edges.len() >= spark_core::canvas::MAX_OCCLUDERS_2D {
+                            break;
                         }
                     }
-                }
-                let rects = merge_cells(&cells).map_err(rt)?;
-                let mut edges = Vec::with_capacity(rects.len() * 4);
-                for ((x0, x1), (y0, y1)) in rects {
-                    let min = origin + Vec2::new(x0 as f32, y0 as f32) * t.tile * scale;
-                    let max = origin + Vec2::new(x1 as f32, y1 as f32) * t.tile * scale;
-                    edges.extend([
-                        [min, Vec2::new(max.x, min.y)],
-                        [Vec2::new(max.x, min.y), max],
-                        [max, Vec2::new(min.x, max.y)],
-                        [Vec2::new(min.x, max.y), min],
-                    ]);
-                    if edges.len() >= spark_core::canvas::MAX_OCCLUDERS_2D {
-                        break;
-                    }
-                }
+                    edges
+                } else {
+                    t.grid.borders(&walls)
+                };
+                let edges: Vec<_> = edges.into_iter().map(|e| e.map(|p| origin + p * scale)).collect();
                 if !edges.is_empty() {
                     w.canvas.add_occluders(&edges);
                 }
@@ -1004,6 +944,7 @@ fn draw(lua: &Lua, (map, x, y, opts): (mlua::UserDataRef<LuaTilemap>, Value, Val
             let mut emit = |c: i64, r: i64| {
                 let raw = t.raw(l, c, r);
                 let id = raw & TILE_ID_MASK;
+                let id = if t.animations.is_empty() { id } else { t.animations.get(&id).and_then(|a| a.at(time)).unwrap_or(id) };
                 if id == 0 {
                     return;
                 }
@@ -1017,7 +958,7 @@ fn draw(lua: &Lua, (map, x, y, opts): (mlua::UserDataRef<LuaTilemap>, Value, Val
                 let set = t.sets.get(set_index);
                 let Some(size) = sizes[set_index] else { return };
                 let i = (id - set.map_or(1, |set| set.first)) as usize;
-                let tile_size = set.map_or(t.tile, |set| set.tile);
+                let tile_size = set.map_or(tile, |set| set.tile);
                 let margin = set.map_or(0, |set| set.margin) as f32;
                 let spacing = set.map_or(0, |set| set.spacing) as f32;
                 let columns = set.map_or(t.set_columns, |set| set.columns);
@@ -1026,43 +967,18 @@ fn draw(lua: &Lua, (map, x, y, opts): (mlua::UserDataRef<LuaTilemap>, Value, Val
                     margin + (i % columns) as f32 * (tile_size.x + spacing),
                     margin + (i / columns) as f32 * (tile_size.y + spacing),
                 );
-                let (offset, art_size) = set.map_or((Vec2::ZERO, t.tile), |s| s.artwork(t.tile, raw & FLIP_D != 0));
-                let at = Vec2::new(c as f32, r as f32) * t.tile + offset;
-                let pos = origin + at * scale;
-                let corners = [Vec2::ZERO, Vec2::X, Vec2::ONE, Vec2::Y];
-                let positions = corners.map(|corner| pos + corner * art_size * scale);
+                let picture = t.grid.picture(tile_size, set.map_or(Vec2::ZERO, |set| set.offset), raw);
+                let pos = origin + t.grid.origin((c, r)) * scale;
+                let positions = picture.corners.map(|p| pos + p * scale);
                 if !positions[0].is_finite() || !positions[2].is_finite() {
                     return;
                 }
-                let uvs = corners.map(|mut corner| {
-                    // Inverse mapping: Tiled applies diagonal first, then H and V.
-                    if raw & FLIP_H != 0 {
-                        corner.x = 1.0 - corner.x;
-                    }
-                    if raw & FLIP_V != 0 {
-                        corner.y = 1.0 - corner.y;
-                    }
-                    if raw & FLIP_D != 0 {
-                        corner = Vec2::new(corner.y, corner.x);
-                    }
-                    (region + corner * tile_size) / size
-                });
+                let inset = Vec2::splat(inset).min(tile_size * 0.25);
+                let uvs = picture.parts.map(|part| (region + (part * tile_size).clamp(inset, tile_size - inset)) / size);
                 w.canvas.quad_linear(positions, uvs, tint, CanvasTexture::Texture(map.textures[set_index]), nearest);
             };
-            if let Some(Some(sparse)) = t.sparse.get(l).filter(|s| s.as_ref().is_some_and(|s| area > s.len() as u64)) {
-                let mut visible: Vec<_> =
-                    sparse.keys().filter(|&&(c, r)| c >= left && c < right && r >= top && r < bottom).copied().collect();
-                visible.sort_unstable_by_key(|&cell| t.render_order.key(cell));
-                for (c, r) in visible {
-                    emit(c, r);
-                }
-            } else {
-                let axis = |lo: i64, hi: i64, reverse: bool| (lo..hi).map(move |i| if reverse { hi - 1 - (i - lo) } else { i });
-                for r in axis(top, bottom, t.render_order.up) {
-                    for c in axis(left, right, t.render_order.left) {
-                        emit(c, r);
-                    }
-                }
+            for (c, r) in cells {
+                emit(c, r);
             }
         }
         Ok(())

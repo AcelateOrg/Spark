@@ -574,6 +574,14 @@ impl GiProbes {
         (self.records[0].min_strength, self.records[0].counts_spacing)
     }
 
+    /// The light the probes gathered moves with the world.
+    pub(crate) fn shift(&mut self, by: Vec3) {
+        for resident in self.residents.iter_mut().flatten() {
+            resident.volume.grid.min += by;
+            resident.volume.voxels.min += by;
+        }
+    }
+
     pub(crate) fn level_changed(&mut self) {
         self.off();
         self.last_frame = None;

@@ -50,7 +50,7 @@ pub struct PackageInfo {
     pub name: String,
     pub version: String,
     pub spark: Option<String>,
-    pub description: Option<String>,
+    pub about: crate::about::About,
 }
 
 /// One package in `spark.lock`.
@@ -138,8 +138,9 @@ pub fn read_package(dir: &Path) -> Result<PackageInfo, String> {
     let t: toml::Table = text.parse().map_err(|e: toml::de::Error| format!("{}: {}", file.display(), e.message()))?;
     let s = |k: &str| t.get(k).and_then(|v| v.as_str()).map(str::to_string);
     for key in t.keys() {
-        if !matches!(key.as_str(), "name" | "version" | "spark" | "description") {
-            return Err(format!("{}: unknown key '{key}' (allowed: name, version, spark, description)", file.display()));
+        if !matches!(key.as_str(), "name" | "version" | "spark") && !crate::about::KEYS.contains(&key.as_str()) {
+            let allowed = crate::about::KEYS.join(", ");
+            return Err(format!("{}: unknown key '{key}' (allowed: name, version, spark, {allowed})", file.display()));
         }
     }
     let name = s("name").ok_or_else(|| format!("{}: needs name = \"...\"", file.display()))?;
@@ -150,14 +151,21 @@ pub fn read_package(dir: &Path) -> Result<PackageInfo, String> {
     if crate::manifest::parse_version(&version).is_none() {
         return Err(format!("{}: version must look like \"1.2.0\", got \"{version}\"", file.display()));
     }
-    if !dir.join("init.luau").is_file() {
-        return Err(format!("{}: a package needs an init.luau (what require(\"@pkg/{name}\") returns)", dir.display()));
+    // Models, textures and sounds alone are a package too.
+    if !dir.join("init.luau").is_file() && package_files(dir)?.iter().all(|(file, _)| file == PACKAGE_FILE) {
+        return Err(format!("{}: the package is empty; add an init.luau (what require(\"@pkg/{name}\") returns) or assets", dir.display()));
+    }
+    let about = crate::about::About::read(&t).map_err(|e| format!("{}: {e}", file.display()))?;
+    if let Some(preview) = &about.preview
+        && !dir.join(preview).is_file()
+    {
+        return Err(format!("{}: preview '{preview}' is not there", file.display()));
     }
     let spark = s("spark");
     if t.contains_key("spark") && spark.as_deref().and_then(crate::manifest::parse_version).is_none() {
         return Err(format!("{}: spark must be an engine version such as \"0.1\"", file.display()));
     }
-    Ok(PackageInfo { name, version, spark, description: s("description") })
+    Ok(PackageInfo { name, version, spark, about })
 }
 
 /// Files of a package that are vendored and hashed: everything but dot-files and dot-folders (`.git`).
@@ -251,6 +259,12 @@ pub(crate) fn git(args: &[&str], cwd: Option<&Path>) -> Result<String, String> {
     if let Some(d) = cwd {
         cmd.current_dir(d);
     }
+    if !io::IsTerminal::is_terminal(&io::stdin()) {
+        // Nobody can answer (the editor, a build server): fail with a reason instead of waiting for a password.
+        cmd.env("GIT_TERMINAL_PROMPT", "0");
+        #[cfg(windows)]
+        std::os::windows::process::CommandExt::creation_flags(&mut cmd, 0x0800_0000); // CREATE_NO_WINDOW
+    }
     let out = cmd.output().map_err(|e| format!("cannot run git ({e}); install git to use git packages"))?;
     if !out.status.success() {
         return Err(format!("git {}: {}", args.join(" "), String::from_utf8_lossy(&out.stderr).trim()));
@@ -312,7 +326,12 @@ pub(crate) fn fetch_git(url: &str, rev: Option<&str>, commit: Option<&str>) -> R
         return Err(format!("git rev '{target}' is not a revision"));
     }
     let checkout = (|| {
-        git(&["-c", "core.autocrlf=false", "-c", "core.eol=lf", "clone", "--quiet", "--no-checkout", "--", url, &tmp_s], None)?;
+        let mut clone = vec!["-c", "core.autocrlf=false", "-c", "core.eol=lf", "clone", "--quiet", "--no-checkout"];
+        if target == "HEAD" {
+            clone.extend(["--depth", "1"]);
+        }
+        clone.extend(["--", url, &tmp_s]);
+        git(&clone, None)?;
         git(&["config", "core.autocrlf", "false"], Some(&tmp))?;
         git(&["checkout", "--quiet", "--detach", target], Some(&tmp))?;
         git(&["rev-parse", "HEAD"], Some(&tmp))
@@ -856,6 +875,35 @@ fn dependency_document(game: &Path, name: &str, source: Option<&Source>, version
 /// `spark add`: declares, vendors and locks one package.
 pub fn add(game: &Path, name: &str, source: Source) -> Result<Locked, String> {
     add_package(game, name, source, None, None)
+}
+
+/// [`add`] for a source whose package name is not known yet.
+pub fn add_from(game: &Path, source: Source) -> Result<Locked, String> {
+    let name = match &source {
+        Source::Path(path) => read_package(&game.join(path))?.name,
+        Source::Git { url, rev } => {
+            let (dir, _) = fetch_git(url, rev.as_deref(), None)?;
+            let info = read_package(&dir);
+            let _ = std::fs::remove_dir_all(&dir);
+            info?.name
+        }
+    };
+    add(game, &name, source)
+}
+
+/// Writes `registry = "..."` into `game.toml`; empty = the default again.
+pub fn set_registry(game: &Path, source: &str) -> Result<(), String> {
+    let path = game.join(crate::manifest::FILE);
+    let text = match std::fs::read_to_string(&path) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(format!("{}: {e}", path.display())),
+        text => text.unwrap_or_default(),
+    };
+    let mut doc: toml_edit::DocumentMut = text.parse().map_err(|e: toml_edit::TomlError| format!("{}: {e}", path.display()))?;
+    match source.trim() {
+        "" => drop(doc.remove("registry")),
+        source => doc["registry"] = toml_edit::value(source),
+    }
+    replace_synced(&path, doc.to_string().as_bytes())
 }
 
 /// `spark add NAME[@version]` from the registry: resolves the newest compatible version and vendors it.

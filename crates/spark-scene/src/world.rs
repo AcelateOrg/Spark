@@ -164,6 +164,16 @@ pub fn spawn_prefab(world: &mut World, path: &str, source: &mut dyn PrefabSource
     Ok((root, done.warnings))
 }
 
+/// Reads a prefab for a piece of a `blocks` palette: `world.blocks.prefabs = Some(spark_scene::piece_prefab)`.
+pub fn piece_prefab(world: &mut World, path: &str) -> Result<ObjectId, String> {
+    let mut files = crate::FsLoader::new(world.assets.root.clone(), true);
+    let (root, warnings) = spawn_prefab(world, path, &mut files).map_err(|e| e.to_string())?;
+    for w in warnings {
+        log::warn!("{path}: {w}");
+    }
+    Ok(root)
+}
+
 /// A world as scene text.
 #[derive(Clone, Debug, PartialEq)]
 pub struct SavedScene {

@@ -8,11 +8,11 @@
 
 use glam::{Mat4, Quat, Vec3};
 
+use crate::material::ALL_LAYERS;
 use crate::{Color, TextureId};
 
-/// The most decals in a world at once. One uniform buffer holds them (128 records of 96 bytes stay under the 16 KiB a
-/// uniform binding is guaranteed on every GPU), and every opaque pixel tests each one.
-pub const MAX_DECALS: usize = 128;
+/// The most decals in a world at once. A pixel only tests the ones near it, up to 64 in one spot.
+pub const MAX_DECALS: usize = 4096;
 /// The thinnest decal box (m): a flat box would miss a surface that is a millimetre off.
 pub const MIN_DECAL_DEPTH: f32 = 0.01;
 /// Default box depth relative to its width: deep enough for a bumpy surface, shallow enough not to reach the other
@@ -37,6 +37,8 @@ pub struct Decal {
     pub size: Vec3,
     /// Multiplied with the image; alpha scales the coverage.
     pub color: Color,
+    /// Render layers the decal marks, one bit each.
+    pub layers: u32,
 }
 
 impl Decal {
@@ -65,6 +67,7 @@ pub struct Decals {
     next: u64,
     /// Changes on every edit, so the renderer uploads only when something changed.
     version: u64,
+    authored: Authored,
 }
 
 impl Decals {
@@ -90,13 +93,18 @@ impl Decals {
         removed
     }
 
+    /// Ids only grow, so the list is sorted by them.
+    fn index(&self, id: u64) -> Option<usize> {
+        self.list.binary_search_by_key(&id, |(i, _)| *i).ok()
+    }
+
     pub fn get(&self, id: u64) -> Option<&Decal> {
-        self.list.iter().find(|(i, _)| *i == id).map(|(_, d)| d)
+        self.index(id).map(|i| &self.list[i].1)
     }
 
     pub fn get_mut(&mut self, id: u64) -> Option<&mut Decal> {
         self.version += 1;
-        self.list.iter_mut().find(|(i, _)| *i == id).map(|(_, d)| d)
+        self.index(id).map(|i| &mut self.list[i].1)
     }
 
     pub fn clear(&mut self) {
@@ -122,6 +130,66 @@ impl Decals {
     pub fn version(&self) -> u64 {
         self.version
     }
+
+    pub(crate) fn shift(&mut self, by: Vec3) {
+        self.list.iter_mut().for_each(|(_, d)| d.position += by);
+        self.version += 1;
+    }
+}
+
+/// Decals that belong to objects with a `decal` component, with what they were made from.
+pub(crate) type Authored = std::collections::HashMap<crate::ObjectId, (u64, DecalComponent, glam::Mat4)>;
+
+/// Keeps one decal in the world for every visible object with a `decal` component.
+pub fn sync_components(world: &mut crate::World) {
+    let wanted: Vec<(crate::ObjectId, DecalComponent, glam::Mat4)> = world
+        .scene
+        .iter()
+        .filter_map(|(id, o)| o.decal.as_ref().map(|d| (id, d)))
+        .filter(|(id, _)| world.scene.is_visible(*id))
+        .map(|(id, d)| (id, d.clone(), world.scene.world_matrix(id)))
+        .collect();
+    let mut old = std::mem::take(&mut world.decals.authored);
+    if wanted.is_empty() && old.is_empty() {
+        return;
+    }
+    let mut now = Authored::with_capacity(wanted.len());
+    for (id, spec, place) in wanted {
+        if let Some(entry) = old.remove(&id) {
+            if entry.1 == spec && entry.2 == place && world.decals.get(entry.0).is_some() {
+                now.insert(id, entry);
+                continue;
+            }
+            world.decals.remove(entry.0);
+        }
+        let texture = if spec.texture.is_empty() {
+            None
+        } else {
+            match world.assets.load_texture(&spec.texture) {
+                Ok(t) => Some(t),
+                Err(e) => {
+                    log::error!("decal '{}': {e}", spec.texture);
+                    None
+                }
+            }
+        };
+        let scale = Vec3::new(place.x_axis.truncate().length(), place.y_axis.truncate().length(), place.z_axis.truncate().length());
+        let decal = Decal {
+            position: place.w_axis.truncate(),
+            normal: place.transform_vector3(spec.normal).normalize_or(Vec3::Y),
+            rotation: spec.rotation,
+            size: spec.size * scale.max_element(),
+            color: spec.color,
+            texture,
+            layers: spec.layers,
+        };
+        let key = world.decals.add(decal);
+        now.insert(id, (key, spec, place));
+    }
+    for (key, _, _) in old.into_values() {
+        world.decals.remove(key);
+    }
+    world.decals.authored = now;
 }
 
 /// Authored decal component attached to a scene object (persisted in `.scene`/`.prefab` and Inspector).
@@ -139,10 +207,19 @@ pub struct DecalComponent {
     pub size: Vec3,
     /// Tint color (alpha scales coverage).
     pub color: Color,
+    /// Render layers the decal marks, one bit each.
+    pub layers: u32,
 }
 
 impl Default for DecalComponent {
     fn default() -> Self {
-        Self { texture: String::new(), normal: Vec3::Y, rotation: 0.0, size: Vec3::new(1.0, 1.0, DEFAULT_DEPTH_RATIO), color: Color::WHITE }
+        Self {
+            texture: String::new(),
+            normal: Vec3::Y,
+            rotation: 0.0,
+            size: Vec3::new(1.0, 1.0, DEFAULT_DEPTH_RATIO),
+            color: Color::WHITE,
+            layers: ALL_LAYERS,
+        }
     }
 }

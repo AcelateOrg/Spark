@@ -37,6 +37,7 @@ const UNITS: &[(&str, &str)] = &[
     ("rad", "Radians"),
     ("deg", "Degrees"),
     ("m/s", "MetersPerSecond"),
+    ("m/s2", "MetersPerSecondSquared"),
     ("rad/s", "RadiansPerSecond"),
     ("Hz", "Hertz"),
     ("%", "Percent"),

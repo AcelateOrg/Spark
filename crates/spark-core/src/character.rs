@@ -74,7 +74,43 @@ pub struct CharacterOptions {
     pub push_force: f32,
     /// Up axis of the character (usually world up).
     pub up: Vec3,
+    /// Speed on ladders, m/s.
+    pub climb_speed: f32,
+    /// Speed in water, m/s.
+    pub swim_speed: f32,
+    /// Share of the capsule under water at which it swims instead of walking.
+    pub swim_depth: f32,
 }
+
+/// How a [`Character`] moves.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Moving {
+    /// On the ground or through the air.
+    #[default]
+    Walking,
+    /// On something with `climbable` on its body.
+    Climbing,
+    Swimming,
+}
+
+impl Moving {
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Walking => "walking",
+            Self::Climbing => "climbing",
+            Self::Swimming => "swimming",
+        }
+    }
+}
+
+/// How quickly water brings a swimmer to the wished speed, 1/s.
+const SWIM_RESPONSE: f32 = 4.0;
+/// How quickly water lifts a swimmer who does nothing, m/s.
+const FLOAT_SPEED: f32 = 0.6;
+/// Seconds after letting go of a ladder before it can be caught again.
+const LADDER_PAUSE: f32 = 0.35;
+/// Below this share of the wish the character does not climb: it walks past the ladder.
+const CLIMB_WISH: f32 = 0.35;
 
 /// Crouching height as a fraction of the standing height.
 pub const CROUCH_HEIGHT_RATIO: f32 = 0.55;
@@ -102,6 +138,9 @@ impl Default for CharacterOptions {
             max_push_mass: 80.0,
             push_force: 120.0,
             up: Vec3::Y,
+            climb_speed: 3.0,
+            swim_speed: 3.5,
+            swim_depth: 0.7,
         }
     }
 }
@@ -125,6 +164,9 @@ impl CharacterOptions {
             ("jump_buffer", self.jump_buffer),
             ("max_push_mass", self.max_push_mass),
             ("push_force", self.push_force),
+            ("climb_speed", self.climb_speed),
+            ("swim_speed", self.swim_speed),
+            ("swim_depth", self.swim_depth),
         ];
         for (name, value) in dims {
             if !value.is_finite() || value < 0.0 {
@@ -191,6 +233,18 @@ pub struct Character {
     jump_buffer: f32,
     /// The platform pose the character rode at the end of the last step (kinematic rotation carry).
     platform_pose: Option<(ObjectId, Vec3, Quat)>,
+    moving: Moving,
+    /// The ladder it is on and the way from it to the character.
+    ladder: Option<(ObjectId, Vec3)>,
+    ladder_pause: f32,
+    /// What it stands on, whatever that is.
+    ground: Option<ObjectId>,
+    /// Share of the capsule under water.
+    in_water: f32,
+    /// Seconds left of falling through platforms that are open from below.
+    dropping: f32,
+    /// Way walked since the last step was heard.
+    stride: f32,
 }
 
 impl Character {
@@ -235,6 +289,7 @@ impl Character {
             radius: Some(radius),
             height: Some(height),
             platform_carry: false,
+            drop: false,
         };
         let mut character = Self {
             object,
@@ -253,6 +308,13 @@ impl Character {
             coyote: 0.0,
             jump_buffer: 0.0,
             platform_pose: None,
+            moving: Moving::Walking,
+            ladder: None,
+            ladder_pause: 0.0,
+            ground: None,
+            in_water: 0.0,
+            dropping: 0.0,
+            stride: 0.0,
         };
         // Keep the physics collider the size the controller uses.
         character.write_shape(world)?;
@@ -277,6 +339,72 @@ impl Character {
     /// The body the character rides (kinematic or dynamic ground), if any.
     pub fn on_platform(&self) -> Option<ObjectId> {
         self.on_platform
+    }
+
+    pub fn up(&self) -> Vec3 {
+        self.config.up
+    }
+
+    pub fn moving(&self) -> Moving {
+        self.moving
+    }
+
+    /// Share of the capsule under water.
+    pub fn in_water(&self) -> f32 {
+        self.in_water
+    }
+
+    /// What it stands on, if anything.
+    pub fn ground(&self) -> Option<ObjectId> {
+        self.ground
+    }
+
+    /// The ladder it is on.
+    pub fn ladder(&self) -> Option<ObjectId> {
+        self.ladder.map(|l| l.0)
+    }
+
+    /// Way walked on the ground since [`Character::take_stride`], in metres.
+    pub fn stride(&self) -> f32 {
+        self.stride
+    }
+
+    /// True once for every `length` metres walked on the ground: the moment of a footstep.
+    pub fn take_stride(&mut self, length: f32) -> bool {
+        let done = length > 0.0 && self.stride >= length;
+        if done {
+            self.stride = (self.stride - length).min(length);
+        }
+        done
+    }
+
+    /// Falls through the platform it stands on, if that one is open from below.
+    pub fn drop_down(&mut self) {
+        self.dropping = 0.25;
+        self.grounded = false;
+    }
+
+    /// Lets go of a ladder.
+    pub fn let_go(&mut self) {
+        if self.moving == Moving::Climbing {
+            self.moving = Moving::Walking;
+            self.ladder = None;
+            self.ladder_pause = LADDER_PAUSE;
+        }
+    }
+
+    /// Turns the up of the character, and the character with it: the ground of a planet, a wall.
+    pub fn set_up(&mut self, world: &mut World, up: Vec3) -> Result<(), String> {
+        let up = up.try_normalize().ok_or("character: up must be a nonzero finite vector")?;
+        let turn = Quat::from_rotation_arc(self.config.up, up);
+        self.config.up = up;
+        self.options.up = up;
+        let parent = world.scene.get(self.object).ok_or("character: the object is gone")?.parent();
+        let parent = parent.map_or(Quat::IDENTITY, |p| world.scene.rigid_rotation(p));
+        if let Some(o) = world.scene.get_mut(self.object) {
+            o.transform.rotation = (parent.inverse() * turn * parent * o.transform.rotation).normalize();
+        }
+        Ok(())
     }
 
     /// World velocity of the character, m/s.
@@ -337,6 +465,14 @@ impl Character {
         let up = self.config.up;
         let position = world.scene.world_position(self.object);
         let (carry, platform_shift, turn) = self.platform_motion(world, position, dt);
+        self.dropping = (self.dropping - dt).max(0.0);
+        self.ladder_pause = (self.ladder_pause - dt).max(0.0);
+        self.config.drop = self.dropping > 0.0;
+        let flow = self.look_for_water(world, position);
+        self.look_for_ladder(world, position, direction);
+        if self.moving != Moving::Walking {
+            return self.climb_or_swim(world, direction, flow, dt);
+        }
 
         let wish = direction - up * direction.dot(up);
         let wish = wish.normalize_or_zero() * wish.length().min(1.0);
@@ -354,11 +490,14 @@ impl Character {
         // fall: its downward wish would be inside the controller's skin gap, where the shape cast no longer stops it,
         // so gravity here would only sink it into the floor a little every step. Snapping and the ground probe keep it
         // on the floor instead; a steep slope still slides through the downhill term below.
+        let pull = physics::pull_at(world, position);
+        let gravity = pull.gravity.map_or(world.physics().gravity, |g| g.1);
         if !self.grounded {
-            self.velocity += world.physics().gravity * (self.options.gravity_scale * dt);
+            self.velocity += gravity * (self.options.gravity_scale * dt);
         }
+        self.velocity += pull.push(self.velocity, dt) * dt;
         if self.grounded && self.slope_angle() > self.options.slide_slope {
-            let gravity = world.physics().gravity * self.options.gravity_scale;
+            let gravity = gravity * self.options.gravity_scale;
             let downhill = gravity - self.ground_normal * gravity.dot(self.ground_normal);
             self.velocity += downhill.normalize_or_zero() * (SLIDE_ACCELERATION * dt);
         }
@@ -395,12 +534,171 @@ impl Character {
         let after = world.scene.world_position(self.object);
         self.update_ground(world, after);
         self.update_velocity(moved.translation, platform_shift, dt, up, jumped);
+        if self.grounded {
+            let walked = moved.translation - platform_shift;
+            self.stride += (walked - up * walked.dot(up)).length();
+        }
         if !turn.is_near_identity() {
             self.turn(world, turn);
         }
         self.push_bodies(world, direction);
         self.platform_pose = self.on_platform.map(|id| (id, world.scene.world_position(id), world.scene.rigid_rotation(id)));
         Ok(CharacterStep { translation: moved.translation, grounded: self.grounded })
+    }
+
+    /// How deep it is, and the speed of the water there.
+    fn look_for_water(&mut self, world: &World, position: Vec3) -> Vec3 {
+        let physics = world.physics();
+        let time = physics.water_time();
+        let bottom = position.y - self.height * 0.5;
+        let mut best = (0.0f32, Vec3::ZERO);
+        for (_, w) in physics.waters() {
+            if w.contains_xz(position.x, position.z) && position.y + self.height * 0.5 >= w.min.y {
+                let depth = ((w.height(position.x, position.z, time) - bottom) / self.height).clamp(0.0, 1.0);
+                if depth > best.0 {
+                    best = (depth, w.flow);
+                }
+            }
+        }
+        self.in_water = best.0;
+        let swims = self.options.swim_depth;
+        match self.moving {
+            Moving::Walking if best.0 > swims && swims <= 1.0 => self.moving = Moving::Swimming,
+            // It wades before it walks, or it would do both by turns at one depth.
+            Moving::Swimming if best.0 < swims - 0.1 || (self.grounded && best.0 < swims) => self.moving = Moving::Walking,
+            _ => {}
+        }
+        best.1
+    }
+
+    /// Catches a ladder the character walks into, and keeps to it.
+    fn look_for_ladder(&mut self, world: &World, position: Vec3, direction: Vec3) {
+        if self.options.climb_speed <= 0.0 {
+            return;
+        }
+        let physics = world.physics();
+        let climbable = |id: ObjectId| world.scene.get(id).and_then(|o| o.body.as_ref()).is_some_and(|b| b.climbable);
+        let rotation = world.scene.rigid_rotation(self.object);
+        let options = crate::QueryOptions { ignore: Some(self.object), sensors: true, ..Default::default() };
+        let touched = physics.overlap(self.reach_shape(), position, rotation, &options).into_iter().find(|&id| climbable(id));
+        let Some(id) = touched.filter(|_| self.ladder_pause == 0.0) else {
+            if self.moving == Moving::Climbing {
+                // Over the top: on, onto the ledge.
+                if let Some((_, away)) = self.ladder.take()
+                    && self.velocity.dot(self.config.up) > 0.0
+                {
+                    self.velocity = -away * self.options.climb_speed + self.config.up * self.options.climb_speed;
+                }
+                self.moving = Moving::Walking;
+            }
+            return;
+        };
+        let up = self.config.up;
+        // The wide side of the ladder the character is at: along the thinnest axis of its box.
+        let away = {
+            let (scale, turn, middle) = world.scene.world_parts(id);
+            let size = world.scene[id].body.as_ref().map_or(Vec3::ONE, |b| match b.shape {
+                Shape::Box { size } => size * scale.abs(),
+                Shape::Auto => world.scene[id].local_bounds().size() * scale.abs(),
+                _ => Vec3::ONE,
+            });
+            let to = position - middle;
+            let to = to - up * to.dot(up);
+            let flat = |axis: Vec3| (axis - up * axis.dot(up)).normalize_or_zero();
+            let (x, z) = (flat(turn * Vec3::X), flat(turn * Vec3::Z));
+            let axis = if size.x < size.z * 0.8 {
+                x
+            } else if size.z < size.x * 0.8 {
+                z
+            } else {
+                to.normalize_or_zero()
+            };
+            if axis.dot(to) < 0.0 { -axis } else { axis }
+        };
+        if away == Vec3::ZERO {
+            return;
+        }
+        if self.moving != Moving::Climbing {
+            let into = -direction.dot(away);
+            // From above it is caught only on the way down.
+            if into < CLIMB_WISH && direction.dot(up).abs() < CLIMB_WISH {
+                return;
+            }
+            self.moving = Moving::Climbing;
+            self.velocity = Vec3::ZERO;
+            self.jump_buffer = 0.0;
+        }
+        self.ladder = Some((id, away));
+    }
+
+    /// A step without gravity: along a ladder or through water.
+    fn climb_or_swim(&mut self, world: &mut World, direction: Vec3, flow: Vec3, dt: f32) -> Result<CharacterStep, String> {
+        let up = self.config.up;
+        let wish = direction.clamp_length_max(1.0);
+        let jump = self.jump_buffer > 0.0;
+        self.jump_buffer = (self.jump_buffer - dt).max(0.0);
+        let mut carry = Vec3::ZERO;
+        match (self.moving, self.ladder) {
+            (Moving::Climbing, Some((id, away))) => {
+                if jump {
+                    self.let_go();
+                    self.jump_buffer = 0.0;
+                    self.velocity = away * self.options.speed * 0.6 + up * self.options.jump_speed * 0.6;
+                } else {
+                    // Towards the ladder is up, away from it is down; a wish along `up` counts as it is.
+                    let rise = (wish.dot(up) - wish.dot(away)).clamp(-1.0, 1.0);
+                    let side = wish - up * wish.dot(up) - away * wish.dot(away);
+                    if rise < -CLIMB_WISH && self.grounded {
+                        self.let_go();
+                        self.velocity = away * self.options.speed * 0.5;
+                    } else {
+                        let pace = self.options.climb_speed;
+                        self.velocity = up * (rise * pace) + side * (pace * 0.5);
+                        // A ladder on a lift takes its climber along, and the climber keeps to the ladder.
+                        carry = self.ladder_shift(world, id) - away * (0.5 * dt);
+                    }
+                }
+            }
+            _ => {
+                let mut target = wish * self.options.swim_speed + flow;
+                if wish.dot(up).abs() < 0.1 {
+                    // It floats with the head above the water.
+                    let level = (self.in_water - (self.options.swim_depth + 0.08)) * self.height;
+                    target += up * (level * 2.0).clamp(-FLOAT_SPEED, FLOAT_SPEED);
+                }
+                self.velocity += (target - self.velocity) * (1.0 - (-SWIM_RESPONSE * dt).exp());
+                if jump && self.in_water < 0.95 {
+                    // Out of the water, onto a shore.
+                    self.velocity += up * (self.options.jump_speed - self.velocity.dot(up)).max(0.0);
+                    self.jump_buffer = 0.0;
+                    self.moving = Moving::Walking;
+                } else if self.in_water < 0.98 {
+                    // No swimming into the air.
+                    let rise = self.velocity.dot(up);
+                    let room = ((self.in_water - self.options.swim_depth) * self.height / dt).max(0.0);
+                    self.velocity -= up * (rise - room).max(0.0);
+                }
+            }
+        }
+        let desired = self.velocity * dt + carry;
+        let (_, rotation, at) = world.scene.world_parts(self.object);
+        let snapping = std::mem::replace(&mut self.config.snap, 0.0);
+        let moved = world.physics().move_character_configured(self.object, at, rotation, desired, dt, &self.config);
+        self.config.snap = snapping;
+        let moved = moved.ok_or("character: the physics backend could not move the character")?;
+        world.scene.translate_world(self.object, moved.translation);
+        let after = world.scene.world_position(self.object);
+        self.update_ground(world, after);
+        self.velocity = (moved.translation - carry) / dt;
+        self.coyote = 0.0;
+        let ridden = self.ladder.map(|l| l.0).or(self.on_platform);
+        self.platform_pose = ridden.map(|id| (id, world.scene.world_position(id), world.scene.rigid_rotation(id)));
+        Ok(CharacterStep { translation: moved.translation, grounded: self.grounded })
+    }
+
+    /// How far a ladder went since the last step.
+    fn ladder_shift(&self, world: &World, id: ObjectId) -> Vec3 {
+        self.platform_pose.filter(|p| p.0 == id).map_or(Vec3::ZERO, |p| world.scene.world_position(id) - p.1)
     }
 
     /// The capsule shape the controller sweeps.
@@ -464,6 +762,12 @@ impl Character {
         let Some(id) = self.on_platform else { return (Vec3::ZERO, Vec3::ZERO, Quat::IDENTITY) };
         let Some(object) = world.scene.get(id) else { return (Vec3::ZERO, Vec3::ZERO, Quat::IDENTITY) };
         let Some(body) = object.body.as_ref() else { return (Vec3::ZERO, Vec3::ZERO, Quat::IDENTITY) };
+        let belt = world.scene.rigid_rotation(id) * body.conveyor * dt;
+        let (shift, carried, turn) = self.ridden_motion(world, id, body, position, dt);
+        (shift + belt, carried + belt, turn)
+    }
+
+    fn ridden_motion(&self, world: &World, id: ObjectId, body: &physics::Body, position: Vec3, dt: f32) -> (Vec3, Vec3, Quat) {
         match body.kind {
             // A kinematic body is moved by the scene: carry the character by the pose it gained since the last step.
             BodyKind::Kinematic => {
@@ -530,16 +834,23 @@ impl Character {
         let up = self.config.up;
         let rotation = world.scene.rigid_rotation(self.object);
         let opts = crate::QueryOptions { ignore: Some(self.object), ..Default::default() };
-        let hit = world.physics().sweep(self.shape(), at, rotation, -up, GROUND_PROBE, &opts);
+        let probe = |opts: &crate::QueryOptions| world.physics().sweep(self.shape(), at, rotation, -up, GROUND_PROBE, opts);
+        let mut hit = probe(&opts);
+        let one_way = |id: ObjectId| world.scene.get(id).and_then(|o| o.body.as_ref()).is_some_and(|b| b.one_way);
+        if let Some(h) = hit
+            && one_way(h.object)
+            && (self.config.drop || self.velocity.dot(up) > 0.1 || h.distance <= 0.0 || h.normal.dot(up) < 0.5)
+        {
+            hit = probe(&crate::QueryOptions { skip_one_way: true, ..opts });
+        }
+        self.ground = hit.map(|h| h.object);
         match hit {
             Some(hit) => {
                 self.grounded = true;
                 self.ground_normal = hit.normal;
-                let kind = world.scene.get(hit.object).and_then(|o| o.body.as_ref()).map(|b| b.kind);
-                self.on_platform = match kind {
-                    Some(BodyKind::Kinematic | BodyKind::Dynamic) => Some(hit.object),
-                    _ => None,
-                };
+                let body = world.scene.get(hit.object).and_then(|o| o.body.as_ref());
+                let carries = body.is_some_and(|b| b.kind != BodyKind::Static || b.conveyor != Vec3::ZERO);
+                self.on_platform = carries.then_some(hit.object);
             }
             None => {
                 self.grounded = false;

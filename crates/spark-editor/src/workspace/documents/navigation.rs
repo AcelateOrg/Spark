@@ -269,7 +269,7 @@ enum Edit {
 /// keyboard focus. Dispatch on the document's own frame, exactly like a key.
 pub(in crate::workspace) fn edit_menu(ui: &mut egui::Ui, path: &Path, docs: &mut Documents) {
     let back = docs.can_return(path);
-    let Some(doc) = docs.get_mut(path).filter(|d| !d.is_tilemap()) else { return };
+    let Some(doc) = docs.get_mut(path).filter(|d| !d.is_visual()) else { return };
     let mut entry = |ui: &mut egui::Ui, label: &str, shortcut: &str, command| {
         if ui.add(egui::Button::new(label).shortcut_text(shortcut)).clicked() {
             doc.navigation.pending = Some(command);
@@ -354,7 +354,7 @@ pub(in crate::workspace) fn toolbar(
     inspector: bool,
 ) {
     let back = docs.can_return(path);
-    let Some(doc) = docs.get_mut(path).filter(|d| !d.is_tilemap()) else { return };
+    let Some(doc) = docs.get_mut(path).filter(|d| !d.is_visual()) else { return };
     let id = egui::Id::new(("code-editor", path));
     let input_id = id.with("search");
     let editing = ui.memory(|m| m.has_focus(id));

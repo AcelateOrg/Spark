@@ -16,7 +16,7 @@ pub const FILE: &str = "game.toml";
 /// Largest window width / height (a bigger one is a typo, and no GPU makes such a window).
 pub const MAX_SIZE: u32 = 16384;
 const KEYS: &str = "title, name, width, height, fullscreen, vsync, icon, show_fps, splash, save_name, build_name, exclude, \
-                    spark, registry, http_hosts, asset_memory_limit_kib, [dependencies]";
+                    spark, registry, http_hosts, asset_memory_limit_kib, mods, [middleware], [dependencies]";
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Manifest {
@@ -43,6 +43,10 @@ pub struct Manifest {
     pub registry: Option<String>,
     /// Exact public HTTPS hostnames allowed by jobs.fetch.
     pub http_hosts: Vec<String>,
+    /// Players may add mods (see `spark_core::mods`).
+    pub mods: bool,
+    /// FMOD or Wwise beside Spark's own sound (`[middleware]`).
+    pub middleware: Option<spark_core::audio::middleware::Settings>,
     /// Maximum decoded CPU bytes for any imported texture, model or cubemap, in KiB.
     pub asset_memory_limit_kib: Option<u64>,
 }
@@ -64,6 +68,8 @@ impl Default for Manifest {
             spark: None,
             registry: None,
             http_hosts: Vec::new(),
+            mods: false,
+            middleware: None,
             asset_memory_limit_kib: None,
         }
     }
@@ -77,7 +83,7 @@ impl Manifest {
             return Ok(Self::default());
         }
         let text = spark_core::vfs::read_string(&path)?;
-        Self::parse(&text).map_err(|e| format!("{}: {e}", path.display()))
+        Self::parse(&text).map_err(|e| format!("{}: {e}", spark_core::vfs::shown(&path)))
     }
 
     /// The decoded per-asset budget used by every game runner. An omitted limit stays unlimited.
@@ -124,6 +130,7 @@ impl Manifest {
                 "vsync" => m.vsync = boolean(val)?,
                 "icon" => m.icon = Some(string(val)?),
                 "show_fps" => m.show_fps = Some(boolean(val)?),
+                "mods" => m.mods = boolean(val)?,
                 "splash" => m.splash = boolean(val)?,
                 "save_name" => m.save_name = Some(string(val)?),
                 "build_name" => m.build_name = Some(string(val)?),
@@ -147,10 +154,16 @@ impl Manifest {
                     m.exclude = list.iter().map(|v| v.as_str().map(str::to_string).ok_or_else(bad)).collect::<Result<_, _>>()?;
                 }
                 "http_hosts" => {
-                    let bad = || "http_hosts must be a list of exact DNS names like [\"api.example.com\"]".to_string();
+                    let bad =
+                        || "http_hosts must be a list of exact DNS names like [\"api.example.com\"], or localhost with a port".to_string();
                     let hosts = val.as_array().ok_or_else(bad)?;
                     for host in hosts {
                         let host = host.as_str().ok_or_else(bad)?;
+                        // A server on this computer, while the game is made.
+                        if host.strip_prefix("localhost:").is_some_and(|port| port.parse::<u16>().is_ok_and(|p| p != 0)) {
+                            m.http_hosts.push(host.to_string());
+                            continue;
+                        }
                         if host.len() > 253
                             || !host.contains('.')
                             || host.split('.').any(|label| {
@@ -176,13 +189,14 @@ impl Manifest {
                         .ok_or("asset_memory_limit_kib must be an integer from 1 to 1048576")?;
                     m.asset_memory_limit_kib = Some(limit as u64);
                 }
+                "middleware" => m.middleware = spark_core::audio::middleware::Settings::of(&table)?,
                 // Checked here so a typo is found by every command that reads game.toml; used by `packages`.
                 "dependencies" => {
                     crate::packages::dependencies_of(&table)?;
                 }
                 _ if val.is_table() => {
                     return Err(format!(
-                        "[{key}]: game.toml has no sections other than [dependencies]; write the keys at the top (allowed: {KEYS})"
+                        "[{key}]: game.toml has no sections other than [middleware] and [dependencies]; write the keys at the top (allowed: {KEYS})"
                     ));
                 }
                 _ => return Err(format!("unknown key '{key}' (allowed: {KEYS})")),
@@ -301,9 +315,12 @@ pub fn with_window_settings(source: &str, next: &Manifest) -> Result<String, Str
             set(&mut doc, key, Value::from(i64::from(new)));
         }
     }
-    for (key, old, new) in
-        [("fullscreen", before.fullscreen, next.fullscreen), ("vsync", before.vsync, next.vsync), ("splash", before.splash, next.splash)]
-    {
+    for (key, old, new) in [
+        ("fullscreen", before.fullscreen, next.fullscreen),
+        ("vsync", before.vsync, next.vsync),
+        ("splash", before.splash, next.splash),
+        ("mods", before.mods, next.mods),
+    ] {
         if old != new {
             set(&mut doc, key, Value::from(new));
         }

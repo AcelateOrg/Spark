@@ -13,11 +13,11 @@ import the runner under the name `engine`. The experimental web host wires up it
 ```
 spark-cli, spark-editor ──→ spark ─────────┐
 spark-web ────────────────────────────────┴─→ spark-render, spark-window, spark-audio, spark-physics
-                                          └─→ spark-script → spark-scene, spark-net, spark-discord (optional)
+                                          └─→ spark-script → spark-scene, spark-net, spark-native, spark-discord (optional)
 
 device backends, spark-script, spark-scene, spark-devtools, spark-project, spark-api → spark-core
 spark-core → spark-types, spark-ui, spark-nav, spark-anim, spark-import, spark-video, spark-codecs, spark-reflect
-spark-anim → spark-import → spark-codecs, spark-types
+spark-anim → spark-import → spark-codecs, spark-clusters → spark-types
 spark-ui, spark-nav → spark-types → spark-reflect → spark-reflect-derive
 ```
 
@@ -25,19 +25,25 @@ spark-ui, spark-nav → spark-types → spark-reflect → spark-reflect-derive
 |---|---|
 | `spark-types` | Shared foundational types: handles (`ObjectId`, `MeshId`, `TextureId`, `ShaderId`, `ModelId`), `Color`, `MeshData`, `Material`, `Input`/`Actions`, `VFS` |
 | `spark-codecs` | BC7 compression and SHA-256 without external dependencies |
-| `spark-web` | Experimental browser host, not a desktop release target |
+| `spark-web` | the engine in a browser page: wasm32 and WebGPU |
 | `spark-nav` | Navigation grids, polygon navmeshes, A*/funnel pathfinding, carving, area painting, and local avoidance |
 | `spark-ui` | 2D canvas batching, HarfRust text shaping, fontdue glyph rasterization and immediate-mode UI layout/widgets |
-| `spark-import` | 3D model importers (glTF/GLB/FBX), prepared model staging/caching, and texture import/mip caching |
+| `spark-clusters` | Builds the cluster hierarchies of virtual geometry and their coarse stand-ins (meshoptimizer) |
+| `spark-import` | 3D model importers (glTF/GLB/FBX, `.blend` through an installed Blender), prepared model staging/caching, and texture import/mip caching |
 | `spark-anim` | Skeletal animation state machines, blend trees, 2-bone/look-at IK, motion matching, and 2D skeletons |
 | `spark-core` | `World`, scene graph, assets store, time, events, scheduler, commands/history, documents, snapshots, and `World`-level orchestration over `spark-types`/`spark-nav`/`spark-ui`/`spark-import`/`spark-anim` |
 | `spark` | application runner and the single windowed/headless frame path |
 | `spark-script` | Luau VM, bindings, scheduler, modules, object scripts and scenario-test runtime |
+| `spark-luau-debug` | the only access to the debugger hooks of the Luau VM: a small safe API over `mlua::ffi`, used by `spark-script/src/debugger.rs` |
+| `spark-rayquery` | one function: the unsafe promise wgpu wants for experimental ray queries, so `spark-render` can keep forbidding unsafe code |
+| `spark-native` | the only place that loads native libraries of a game: the C interface of `sdk/spark_native.h` behind a safe API, used by `spark-script/src/native.rs` |
+| `spark-middleware` | the bridge to FMOD Studio and Wwise: loads their libraries, which the user brings, while the game runs ([ADR 0017](adr/0017-sound-middleware.md)) |
 | `spark-render`, `spark-window`, `spark-audio`, `spark-physics` | device and platform backends |
 | `spark-video` | `.spv` container, pure-Rust decoder/encoder and the playback clock used by `spark-core` |
 | `spark-editor` | egui scene/code/project editor and live link |
 | `spark-cli` | user-facing `spark` commands and MCP server |
-| `spark-scene`, `spark-project`, `spark-api`, `spark-devtools`, `spark-net` | file formats, projects/packages, API metadata, live protocol and networking |
+| `spark-scene`, `spark-project`, `spark-api`, `spark-devtools` | file formats, projects/packages, API metadata and live protocol |
+| `spark-net` | networking for games, and the ways to a host behind a router: port opening, the meeting server, relaying ([ADR 0020](adr/0020-reaching-a-host.md)) |
 | `spark-reflect`, `spark-reflect-derive` | reflective components and generated metadata |
 | `spark-discord` | optional rich presence, with no dependency from the core |
 
@@ -45,7 +51,7 @@ Source line counts are deliberately not recorded here because they become stale 
 
 Rules: `spark-core` knows no GPU, window or sound device; those plug in through `PhysicsBackend` and `AudioBackend` or read the world (renderer).
 The core and backend crates do not depend on Luau; spark-script is the scripting integration. Everything a game reads goes through `spark_core::vfs` (path jail, packed games).
-1.0 targets desktop GPUs only. A device that cannot grant the 3D pass its storage buffers is refused at init instead of falling back ([ADR 0011](adr/0011-desktop-only-render-target.md)). An experimental browser target exists for testing (`spark build --web`, `crates/spark-web`): wasm32 + WebGPU, async device creation, the game fetched over HTTP into the VFS; it is not a release channel and the desktop gate stays desktop-only ([ADR 0016](adr/0016-experimental-web-target.md)).
+Spark runs on desktop GPUs and in browsers with WebGPU; there is no WebGL 2 path. A device that cannot grant the 3D pass its storage buffers is refused at init instead of falling back ([ADR 0011](adr/0011-desktop-only-render-target.md)). A web build (`spark build --web`, `crates/spark-web`) is wasm32 + WebGPU with async device creation, the game fetched over HTTP into the VFS; what differs in a browser sits behind small interfaces ([ADR 0016](adr/0016-experimental-web-target.md)).
 
 ## Runtime guide
 
@@ -55,6 +61,10 @@ supplies their scenarios and reference images. Small codec samples stay beside t
 
 ### Scenes, games and tools
 
+- The script debugger pauses a game by not returning from a hook of the VM (`crates/spark-script/src/debugger.rs`). Its clients,
+  the editor and `spark debug`, speak `spark_devtools::debug`. The host keeps the window alive meanwhile
+  (`crates/spark/src/debug_host.rs`). A game inside the editor moves to a thread of its own for each frame while a debugger is
+  attached (`crates/spark-editor/src/workspace/viewport/script_debug.rs`).
 - The [editor](../../crates/spark-editor/README.md) keeps stable document IDs and applies edits through
   undoable commands. Saving a scene changes the document, not a Play session. Terrain chunks, camera
   previews and generated collision geometry are runtime products, not new authored nodes.
@@ -88,9 +98,13 @@ supplies their scenarios and reference images. Small codec samples stay beside t
   peak VRAM: `spark report` does not infer a peak from an allocator snapshot. The editor's GPU timer
   covers completed render-graph pairs, excluding editor UI and probe captures.
 - Opt-in meshlet LOD supports terrain and eligible opaque, static, single-instance glTF draws with
-  imported levels on Windows and Linux. A worker prepares patches of at most 128 triangles from
+  imported levels outside the browser. A worker prepares patches of at most 128 triangles from
   one bounded mesh snapshot (16 MiB). A candidate must preserve its oriented boundary edges.
   This compute path needs six storage bindings, not the baseline device minimum.
+- Virtual geometry (`spark-render/src/virtual_geometry`, [ADR 0019](adr/0019-virtual-geometry.md)) draws meshes that have a
+  cluster hierarchy. All of it is off until the first such mesh is loaded. It runs compute passes before the shadow maps and
+  once more in the middle of the 3D picture, which is then drawn in two halves. Ten storage buffers per stage are needed;
+  otherwise the coarse stand-in of the mesh is drawn like any other.
 - Particle streams (`graphics/particle-bursts` in the kit) default to CPU. `burst_gpu` handles
   a single world-space additive shower; overlapping bursts or edits continue on CPU. Persistent
   `set_compute(true)` streams integrate motion and generate vertices on the GPU. Births, lifetime,
@@ -103,7 +117,7 @@ Each fails explicitly or is counted, never silently.
 
 | Limit | Value |
 |---|---:|
-| Lights per frame | 256 (8 shadow casters); extra lights counted in `lights_dropped`, cluster cuts in `cluster_overflow` |
+| Lights per frame | 256, every one may cast shadows (`graphics.light_shadows`); extra lights counted in `lights_dropped`, cluster cuts in `cluster_overflow` |
 | Collision layers | 32 |
 | Particles per emitter | 20,000 |
 | Navigation cells | 1,000,000 |
@@ -112,7 +126,7 @@ Each fails explicitly or is counted, never silently.
 | Hierarchy depth | 256 |
 | Snapshot size | 8 MiB |
 
-The lit desktop surface requires at least three storage buffers and 19 sampled textures per shader
+The lit desktop surface requires at least six storage buffers and 26 sampled textures per shader
 stage. [Device initialization](../../crates/spark-render/src/init.rs) also checks binding size.
 The pinned OpenGL backend exposes only 16 textures and is refused with `SPK-1501`. Use Vulkan on
 Linux, or DirectX 12 or Vulkan on Windows. See [ADR 0012](adr/0012-clustered-lighting.md) for the
@@ -152,6 +166,20 @@ scene forgets it. Decals are a fixed uniform buffer plus a texture array (`decal
 the frame bind group. Image-based lighting is prefiltered on the CPU (`ibl.rs`) whenever the sky changes; a sky that
 keeps changing gets a smaller cube until it is still. Engine noise uses the PCG hash in `common.wgsl`, never
 `fract(sin(x) * k)`, which bands at pixel coordinates and frame numbers in the thousands.
+
+### Ray tracing
+
+`crates/spark-render/src/raytrace` works only on devices with wgpu's experimental ray queries; there `Renderer::tracer` is
+`Some`. `limits.rs` asks for the features only when the adapter has all of them, and `spark-rayquery` holds the one unsafe call. Passes
+before the color pass: `ray_surfaces` (normal and roughness of the solid scene), `ray_scene` (`scene.rs` and `store.rs`: copies of the
+meshes in one storage buffer, a bottom level structure per mesh or skinned model, one top level per frame; `coats.rs` turns
+posed hair into ribbons in the same buffer, `fine.rs` reads a cut of virtual geometry for it), `ray_shadows`,
+`ray_reflections`, `ray_light` (full-screen passes in `raytrace.wgsl`) and `ray_smoothing` (`smooth.rs`: reprojected average, then blurs
+that stop at edges). Solid surfaces are then drawn with pipelines of `VARIANT_TRACED`, whose frame group has two more bindings
+(`surface_raytrace.wgsl`); where depth, normal or roughness of the traced image do not fit a pixel it falls back to the screen-space path.
+Nothing of this exists while `graphics.rt_*` is off. To run it on a PC without such a card, use the software device of Windows:
+`WGPU_BACKEND=dx12 WGPU_DX12_COMPILER=dxc WGPU_ADAPTER_NAME="Basic Render"` with `dxcompiler.dll` in `PATH`. In the version seen
+(10.0.28000) it breaks on texture size queries in shader model 6.6 and newer, so it also needs `force_shader_model` 6.5 in the instance options.
 
 ### Cross-system contracts (current behavior and requirements)
 

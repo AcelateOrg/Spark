@@ -179,7 +179,7 @@ fn test_files(dir: &Path) -> Vec<PathBuf> {
     crate::util::walk_files(
         &dir.join("tests"),
         &|name| !name.starts_with('.') && !name.starts_with('_') && name != SNAP_DIR,
-        &|_, name| !name.starts_with('.') && !name.starts_with('_') && name.ends_with(".luau") && !name.ends_with(".d.luau"),
+        &|_, name| !name.starts_with('.') && !name.starts_with('_') && spark_project::is_game_script(name),
         &mut out,
     );
     out
@@ -307,8 +307,8 @@ pub fn run_test(dir: &Path, file: &Path, opts: &Options) -> TestResult {
         Ok(access) => access,
         Err(e) => return fail("SPK-1300", e),
     };
-    let asset_memory_limit = match Manifest::load(dir) {
-        Ok(m) => m.asset_memory_limit_bytes(),
+    let (asset_memory_limit, http_hosts) = match Manifest::load(dir) {
+        Ok(m) => (m.asset_memory_limit_bytes(), m.http_hosts),
         Err(e) => return failed(manifest_problem(&e)),
     };
     let count = match players(file) {
@@ -330,6 +330,7 @@ pub fn run_test(dir: &Path, file: &Path, opts: &Options) -> TestResult {
             let mut game = ScriptGame::new(dir.join("main.luau"))
                 .hot_reload(false)
                 .asset_memory_limit(asset_memory_limit)
+                .offline_services(http_hosts.clone())
                 .seed(Some(opts.seed.unwrap_or(0)))
                 .net_lab(lab.clone())
                 .test(file, name.clone())
@@ -367,6 +368,9 @@ pub fn run_test(dir: &Path, file: &Path, opts: &Options) -> TestResult {
         // One virtual step per frame, after every player stepped: this is what makes the frame counts of a laggy
         // handshake (or any latency) reproducible, run after run.
         lab.advance(Duration::from_secs_f64(f64::from(DT)));
+        if runs.iter().any(|(g, _)| g.waits_outside()) {
+            std::thread::sleep(Duration::from_secs_f64(f64::from(DT)));
+        }
     }
     if !had_error_log {
         let _ = std::fs::remove_file(&error_log);

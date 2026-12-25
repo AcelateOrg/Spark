@@ -95,6 +95,8 @@ pub(crate) struct Probes {
     next_slot: usize,
     draw: u64,
     refresh: ProbeRefresh,
+    /// Captures a level change threw away since the last frame began.
+    dropped: u32,
     #[cfg(not(target_arch = "wasm32"))]
     filter: Option<mpsc::SyncSender<FilterRequest>>,
 }
@@ -254,6 +256,7 @@ impl Probes {
             next_slot: 0,
             draw: 0,
             refresh: ProbeRefresh::default(),
+            dropped: 0,
             #[cfg(not(target_arch = "wasm32"))]
             filter: None,
         }
@@ -270,7 +273,7 @@ impl Probes {
         let mut words = [0u32; CAPTURE_CLUSTER_WORDS];
         let base = CAPTURE_INDEX_BASE as u32;
         words[..HEADER_WORDS].copy_from_slice(&[1, 1, 1, RANGE_WORDS as u32, HEADER_WORDS as u32, base, count as u32, 0]);
-        words[HEADER_WORDS..CAPTURE_INDEX_BASE].copy_from_slice(&[base, count as u32]);
+        words[HEADER_WORDS..CAPTURE_INDEX_BASE].copy_from_slice(&[base, count as u32, 0, 0]);
         for (i, index) in words[CAPTURE_INDEX_BASE..].iter_mut().take(count).enumerate() {
             *index = i as u32;
         }
@@ -286,7 +289,8 @@ impl Probes {
 
     pub(crate) fn begin_frame(&mut self) {
         self.draw = self.draw.wrapping_add(1);
-        self.refresh = ProbeRefresh::default();
+        // Work dropped by a level change before the frame began is reported with this frame.
+        self.refresh = ProbeRefresh { stale: std::mem::take(&mut self.dropped), ..Default::default() };
     }
 
     pub(crate) fn refresh(&self) -> ProbeRefresh {
@@ -295,7 +299,7 @@ impl Probes {
 
     pub(crate) fn level_changed(&mut self) {
         if self.pending.take().is_some() {
-            self.refresh.stale += 1;
+            self.dropped += 1;
         }
         self.next_slot = 0;
         self.captured.fill(None);
@@ -362,6 +366,17 @@ impl Probes {
             .enumerate()
             .filter_map(|(slot, entry)| entry.map(|p| (slot, ProbeOwner::Scene(p.object), p.revision, p.probe)));
         script.chain(scene).map(move |(slot, id, revision, probe)| (ProbeKey { slot, id, revision, level, origin: probe.position }, probe))
+    }
+
+    /// The pictures were taken at places that moved with the world.
+    pub(crate) fn shift(&mut self, by: Vec3) {
+        for key in self.captured.iter_mut().flatten().chain(self.pending.as_mut().map(|job| &mut job.key)) {
+            key.origin += by;
+        }
+        for entry in self.authored.iter_mut().flatten() {
+            entry.probe.position += by;
+        }
+        self.uploaded = None;
     }
 
     /// Uploads the probe records when the world's collection changed. `self.count` is what the shader loops over.

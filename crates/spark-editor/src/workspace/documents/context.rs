@@ -22,7 +22,7 @@ pub(in crate::workspace) fn inspector_ui(
     problems: &Problems,
     actions: &mut Vec<Action>,
 ) {
-    if let Some(doc) = docs.get_mut(path).filter(|d| !d.is_tilemap()) {
+    if let Some(doc) = docs.get_mut(path).filter(|d| !d.is_visual()) {
         ui.push_id(("code-context", path), |ui| panel(ui, doc, root, problems, actions, false));
     }
 }
@@ -191,7 +191,7 @@ fn reference(
     root: &Path,
     actions: &mut Vec<Action>,
 ) -> bool {
-    let catalog = api::catalog();
+    let catalog = &index.api().catalog;
     let q = query.replace("self.object:", "object:").replace("self.object.", "object.");
     let mut hits = index.calls.keys().copied().filter(|name| name.to_lowercase().contains(&q)).collect::<Vec<_>>();
     if !query.is_empty() {

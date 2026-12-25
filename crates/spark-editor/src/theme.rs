@@ -75,6 +75,11 @@ pub mod icon {
     pub const PAUSE: &str = p::PAUSE;
     pub const STEP: &str = p::SKIP_FORWARD;
     pub const FIRST_FRAME: &str = p::FILM_STRIP;
+    pub const BREAKPOINT: &str = p::RECORD;
+    pub const STEP_OVER: &str = p::ARROW_ARC_RIGHT;
+    pub const STEP_INTO: &str = p::ARROW_LINE_DOWN;
+    pub const STEP_OUT: &str = p::ARROW_LINE_UP;
+    pub const GIT: &str = p::GIT_BRANCH;
     pub const RELOAD: &str = p::ARROWS_CLOCKWISE;
     pub const RESTART: &str = p::ARROW_COUNTER_CLOCKWISE;
     pub const CHECK: &str = p::CHECK_CIRCLE;
@@ -116,6 +121,7 @@ pub mod icon {
     pub const CLOSE: &str = p::X;
     pub const CARET_RIGHT: &str = p::CARET_RIGHT;
     pub const CARET_DOWN: &str = p::CARET_DOWN;
+    pub const CARET_UP: &str = p::CARET_UP;
     pub const EYE: &str = p::EYE;
     pub const EYE_SLASH: &str = p::EYE_SLASH;
     pub const FILE_PLUS: &str = p::FILE_PLUS;
@@ -123,6 +129,8 @@ pub mod icon {
     pub const EXTERNAL: &str = p::ARROW_SQUARE_OUT;
     pub const KEYBOARD: &str = p::KEYBOARD;
     pub const LAYOUT: &str = p::LAYOUT;
+    pub const ARROW_UP: &str = p::ARROW_UP;
+    pub const ARROW_DOWN: &str = p::ARROW_DOWN;
     pub const ARROW_LEFT: &str = p::ARROW_LEFT;
     pub const ARROW_RIGHT: &str = p::ARROW_RIGHT;
     pub const LOCK: &str = p::LOCK;
@@ -140,6 +148,7 @@ pub mod icon {
     pub const SELECT: &str = p::CURSOR;
     pub const MOVE: &str = p::ARROWS_OUT_CARDINAL;
     pub const ROTATE: &str = p::ARROW_CLOCKWISE;
+    pub const MIRROR: &str = p::FLIP_HORIZONTAL;
     pub const SCALE: &str = p::ARROWS_OUT;
     pub const WORLD: &str = p::GLOBE;
     pub const LOCAL: &str = p::CUBE_FOCUS;
@@ -149,6 +158,7 @@ pub mod icon {
     pub const PICK: &str = p::EYEDROPPER;
     pub const ERASER: &str = p::ERASER;
     pub const GRID: &str = p::GRID_FOUR;
+    pub const TABLE: &str = p::TABLE;
     pub const MARKER: &str = p::MAP_PIN;
     pub const FRAME: &str = p::CORNERS_OUT;
     pub const CAMERA_RESET: &str = p::CAMERA_ROTATE;
@@ -183,6 +193,9 @@ pub mod icon {
     pub const DECAL: &str = p::STICKER;
     pub const PROBE: &str = p::SPHERE;
     pub const TERRAIN: &str = p::MOUNTAINS;
+    pub const WATER: &str = p::WAVES;
+    pub const FOLIAGE: &str = p::PLANT;
+    pub const HAIR: &str = p::FEATHER;
     pub const DESTRUCTIBLE: &str = p::WALL;
     pub const TRAIL: &str = p::WIND;
     pub const SPLINE: &str = p::BEZIER_CURVE;
@@ -203,6 +216,7 @@ pub fn component_icon(name: &str) -> &'static str {
         "body2d" => icon::BODY_2D,
         "vehicle" => icon::VEHICLE,
         "cloth" => icon::CLOTH,
+        "soft_body" => icon::BODY,
         "light" => icon::POINT_LIGHT,
         "camera" => icon::CAMERA,
         "particles" => icon::PARTICLES,
@@ -211,10 +225,16 @@ pub fn component_icon(name: &str) -> &'static str {
         "camera_rig" => icon::CAMERA_RIG,
         "decal" => icon::DECAL,
         "reflection_probe" => icon::PROBE,
+        "water" => icon::WATER,
+        "foliage" => icon::FOLIAGE,
+        "hair" => icon::HAIR,
         "terrain" => icon::TERRAIN,
         "destructible" => icon::DESTRUCTIBLE,
         "trail" => icon::TRAIL,
         "spline" => icon::SPLINE,
+        "sequence" => icon::FIRST_FRAME,
+        "sound" => icon::VOLUME,
+        "blocks" | "solid" => icon::CUBE,
         "nav_agent" => icon::NAV_AGENT,
         "nav_obstacle" => icon::NAV_OBSTACLE,
         _ => icon::COMPONENT,
@@ -225,12 +245,14 @@ pub fn component_icon(name: &str) -> &'static str {
 pub fn component_color(name: &str) -> Color32 {
     match name {
         "transform" => Color32::from_rgb(0xe0, 0x8a, 0x4a),
-        "mesh" | "material" | "particles" | "cloth" | "decal" | "reflection_probe" | "terrain" => Color32::from_rgb(0xd8, 0x7a, 0xd0),
-        "body" | "body2d" | "vehicle" | "destructible" | "nav_agent" | "nav_obstacle" => INFO,
+        "mesh" | "material" | "particles" | "cloth" | "decal" | "reflection_probe" | "water" | "foliage" | "hair" | "terrain" => {
+            Color32::from_rgb(0xd8, 0x7a, 0xd0)
+        }
+        "body" | "body2d" | "soft_body" | "vehicle" | "destructible" | "nav_agent" | "nav_obstacle" => INFO,
         "light" => WARN,
         "camera" | "camera_rig" => Color32::from_rgb(0x4a, 0xc8, 0xc8),
         "animator" | "script" => OK,
-        "trail" | "spline" => Color32::from_rgb(0x9b, 0x92, 0xf6),
+        "trail" | "spline" | "sequence" | "sound" => Color32::from_rgb(0x9b, 0x92, 0xf6),
         _ => TEXT_DIM,
     }
 }

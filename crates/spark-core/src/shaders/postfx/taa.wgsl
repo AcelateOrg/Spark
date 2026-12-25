@@ -10,16 +10,17 @@
 // the resolve sees the previous scene depth in the binding the velocity pass uses for current depth.
 //
 // When the pass renders at a higher resolution than its input (`graphics.render_scale` below 1), the
-// low-resolution scene is reconstructed with a Catmull-Rom kernel instead of a bilinear tap, and the
-// history is read with the same kernel. `sharpen_fs` then puts back the edge contrast the
-// reconstruction flattens. The scene resolution is the input size, so the same module serves both
-// paths; the final copy to the screen follows.
+// history is where the detail comes from (`taa_upscale`): every frame the jitter puts the few samples
+// of the small image on other pixels of the big one, and each of them counts by how close it fell.
+// `sharpen_fs` then puts back the edge contrast the reconstruction flattens. The scene resolution is
+// the input size, so the same module serves both paths; the final copy to the screen follows.
 //
 // The sub-pixel jitter the scene pass applies is part of both matrices used by `velocity_fs`, so it
 // cancels: a still camera produces zero motion and the image converges instead of drifting.
 
 struct Params {
     blend: f32,  // share of the new frame (1 = no history)
+    sharpness: f32,  // of `sharpen_fs`, 0..1
 }
 
 // Alpha and additive draws do not write depth or velocity. During their resolve the opaque scene
@@ -29,9 +30,8 @@ struct Params {
 
 // Half-width of the variance box, in standard deviations of the 3x3 neighbourhood.
 const TAA_GAMMA: f32 = 1.25;
-// Unsharp-mask strength of the upscale: low enough to keep noise under control, high enough to give
-// back the edge a 0.67x reconstruction softens. The 2D scene layer is drawn after it and stays crisp.
-const TAA_SHARPEN: f32 = 0.35;
+// The same for a still pixel of the upscale: its history knows more than the small image does.
+const TAA_GAMMA_STILL: f32 = 3.0;
 
 fn taa_luma(c: vec3<f32>) -> f32 {
     return dot(c, vec3<f32>(0.2126, 0.7152, 0.0722));
@@ -57,27 +57,28 @@ fn cubic_weight(t: f32) -> vec4<f32> {
     );
 }
 
-// Catmull-Rom reconstruction of `tex` at `uv`: 4x4 texel taps weighted by the cubic kernel, then
-// clamped to the local 2x2 box so the negative lobes cannot ring on a hard edge.
+// Catmull-Rom reconstruction of `tex` at `uv` with five filtered taps: the corners of the 4x4 kernel
+// weigh next to nothing. The caller keeps the result between the neighbours, against ringing.
 fn catmull_rom(tex: texture_2d<f32>, size: vec2<f32>, uv: vec2<f32>) -> vec4<f32> {
     let p = uv * size - vec2<f32>(0.5);
-    let base = vec2<i32>(floor(p));
-    let f = p - floor(p);
-    let wx = cubic_weight(f.x);
-    let wy = cubic_weight(f.y);
-    let max_i = vec2<i32>(max(size, vec2<f32>(1.0))) - vec2<i32>(1);
-    var sum = vec4<f32>(0.0);
-    for (var j = 0; j < 4; j = j + 1) {
-        for (var i = 0; i < 4; i = i + 1) {
-            let at = clamp(base + vec2<i32>(i - 1, j - 1), vec2<i32>(0), max_i);
-            sum = sum + textureLoad(tex, at, 0) * wx[i] * wy[j];
-        }
-    }
-    let c0 = textureLoad(tex, clamp(base, vec2<i32>(0), max_i), 0);
-    let c1 = textureLoad(tex, clamp(base + vec2<i32>(1, 0), vec2<i32>(0), max_i), 0);
-    let c2 = textureLoad(tex, clamp(base + vec2<i32>(0, 1), vec2<i32>(0), max_i), 0);
-    let c3 = textureLoad(tex, clamp(base + vec2<i32>(1, 1), vec2<i32>(0), max_i), 0);
-    return clamp(sum, min(min(c0, c1), min(c2, c3)), max(max(c0, c1), max(c2, c3)));
+    let base = floor(p);
+    let wx = cubic_weight(p.x - base.x);
+    let wy = cubic_weight(p.y - base.y);
+    let middle = vec2<f32>(wx.y + wx.z, wy.y + wy.z);
+    let near = (base - 0.5) / size;
+    let at = (base + 0.5 + vec2<f32>(wx.z, wy.z) / middle) / size;
+    let far = (base + 2.5) / size;
+    let up = middle.x * wy.x;
+    let left = wx.x * middle.y;
+    let mid = middle.x * middle.y;
+    let right = wx.w * middle.y;
+    let down = middle.x * wy.w;
+    let sum = textureSampleLevel(tex, linear_sampler, vec2<f32>(at.x, near.y), 0.0) * up
+        + textureSampleLevel(tex, linear_sampler, vec2<f32>(near.x, at.y), 0.0) * left
+        + textureSampleLevel(tex, linear_sampler, at, 0.0) * mid
+        + textureSampleLevel(tex, linear_sampler, vec2<f32>(far.x, at.y), 0.0) * right
+        + textureSampleLevel(tex, linear_sampler, vec2<f32>(at.x, far.y), 0.0) * down;
+    return max(sum / (up + left + mid + right + down), vec4<f32>(0.0));
 }
 
 // The portable shader profile does not require half packing instructions. Projected depth is already
@@ -243,14 +244,87 @@ fn taa_crosses_edge(uv: vec2<f32>, predicted: f32) -> bool {
         || (all(across) && taa_depth_mismatch(raw_depth(uv + adjacent), predicted));
 }
 
+// Temporal upscaling: the resolve target is bigger than its input.
+fn taa_upscales() -> bool {
+    return output_size().x > input_size().x + 0.5;
+}
+
+// Where the point drawn at `uv` of the finished image lies in this frame's jittered one.
+fn taa_jittered(uv: vec2<f32>) -> vec2<f32> {
+    return uv + select(vec2<f32>(0.0), frame.history_shift.zw * vec2<f32>(0.5, -0.5), taa_upscales());
+}
+
+fn taa_upscale(p: PostInput, current_mask: f32) -> vec4<f32> {
+    let size = input_size();
+    let texel = 1.0 / size;
+    let at = taa_jittered(p.uv);
+    let input = catmull_rom(input_texture, size, at);
+    // Next to a silhouette the image moves with the nearer surface.
+    var motion = decode_motion(textureSampleLevel(texture2, nearest_sampler, at, 0.0));
+    for (var i = 0; i < 9; i = i + 1) {
+        let step = vec2<f32>(f32(i % 3 - 1), f32(i / 3 - 1)) * texel;
+        let other = decode_motion(textureSampleLevel(texture2, nearest_sampler, at + step, 0.0));
+        if (other.w > 0.5 && other.z > motion.z * 1.02) {
+            motion = other;
+        }
+    }
+    let uv = p.uv - motion.xy;
+    if (params.blend > 0.999 || motion.w < 0.5 || any(uv < vec2<f32>(0.0)) || any(uv > vec2<f32>(1.0))) {
+        return input;
+    }
+    let nearest = (floor(at * size) + 0.5) * texel;
+    let before = at - motion.xy + frame.history_shift.xy * vec2<f32>(0.5, -0.5);
+    var lo = vec3<f32>(1000000.0);
+    var hi = vec3<f32>(0.0);
+    var sum = vec3<f32>(0.0);
+    var sum2 = vec3<f32>(0.0);
+    var seen = false;
+    for (var y = -1; y <= 1; y = y + 1) {
+        for (var x = -1; x <= 1; x = x + 1) {
+            let step = vec2<f32>(f32(x), f32(y)) * texel;
+            let c = taa_weigh(textureSampleLevel(input_texture, nearest_sampler, clamp(nearest + step, vec2<f32>(0.0), vec2<f32>(1.0)), 0.0).rgb);
+            lo = min(lo, c);
+            hi = max(hi, c);
+            sum = sum + c;
+            sum2 = sum2 + c * c;
+            // A silhouette moves from sample to sample with the jitter. Only a surface that no sample
+            // around this place saw a frame ago has just come out from behind another one.
+            let old_depth = raw_depth(before + step);
+            seen = seen || ((old_depth == 0.0) == (motion.z == 0.0) && !taa_depth_mismatch(old_depth, motion.z));
+        }
+    }
+    let center = clamp(taa_weigh(input.rgb), lo, hi);
+    if (!seen) {
+        return vec4<f32>(taa_unweigh(center), input.a);
+    }
+    let mean = sum / 9.0;
+    let sigma = sqrt(max(sum2 / 9.0 - mean * mean, vec3<f32>(0.0)));
+    let still = 1.0 - smoothstep(0.0, 0.5, length(motion.xy * output_size()));
+    let gamma = mix(TAA_GAMMA, TAA_GAMMA_STILL, still);
+    let low = max(lo, mean - sigma * gamma);
+    let high = min(hi, mean + sigma * gamma);
+    let history = taa_weigh(catmull_rom(texture1, output_size(), uv).rgb);
+    let clipped = clamp(history, low, high);
+    var coverage = current_mask;
+    if (pass_info.output_size.z > 0.5) {
+        coverage = max(coverage, textureSampleLevel(taa_previous_mask, linear_sampler, uv, 0.0).r);
+    }
+    let reactive = coverage * smoothstep(0.015, 0.14, length(history - center));
+    // How near the closest sample fell to the middle of this pixel, in pixels of the output.
+    let miss = (nearest - at) * output_size();
+    let far = dot(miss, miss);
+    // A still pixel waits for good samples. A moving one loses detail every time its history is
+    // resampled, so it lives more on new ones.
+    let share = params.blend * mix(0.3 + 5.0 * exp(-far), 0.05 + 3.0 * exp(-3.0 * far), still);
+    return vec4<f32>(taa_unweigh(mix(clipped, center, mix(share, 1.0, reactive))), input.a);
+}
+
 fn taa_resolve(p: PostInput, current: vec4<f32>, current_mask: f32) -> vec4<f32> {
     let texel = 1.0 / input_size();
-    // Temporal upscaling: the resolve target is bigger than its input.
-    let upscale = output_size().x > input_size().x + 0.5;
-    var input = current;
-    if (upscale) {
-        input = catmull_rom(input_texture, input_size(), p.uv);
+    if (taa_upscales()) {
+        return taa_upscale(p, current_mask);
     }
+    let input = current;
     let center = taa_weigh(input.rgb);
     if (params.blend > 0.999) {
         return input;
@@ -270,10 +344,10 @@ fn taa_resolve(p: PostInput, current: vec4<f32>, current_mask: f32) -> vec4<f32>
         return input;
     }
     // At native resolution with one sample per pixel the velocity and both depth grids correspond.
-    if (mismatch && (upscale || pass_info.input_size.w > 0.5 || !taa_coverage_swap(p.uv, motion, shift, old_depth))) {
+    if (mismatch && (pass_info.input_size.w > 0.5 || !taa_coverage_swap(p.uv, motion, shift, old_depth))) {
         return input;
     }
-    if (!upscale && motion.z > 0.0 && !stationary_taa_sample(motion) && taa_crosses_edge(uv, motion.z)) {
+    if (motion.z > 0.0 && !stationary_taa_sample(motion) && taa_crosses_edge(uv, motion.z)) {
         return input;
     }
 
@@ -298,10 +372,7 @@ fn taa_resolve(p: PostInput, current: vec4<f32>, current_mask: f32) -> vec4<f32>
     let low = max(lo, mean - sigma * TAA_GAMMA);
     let high = min(hi, mean + sigma * TAA_GAMMA);
 
-    var old = textureSampleLevel(texture1, linear_sampler, uv, 0.0);
-    if (upscale) {
-        old = catmull_rom(texture1, vec2<f32>(textureDimensions(texture1)), uv);
-    }
+    let old = textureSampleLevel(texture1, linear_sampler, uv, 0.0);
     // Keep variance rejection for lighting, but a moving translucent edge can leave a perfectly
     // plausible colour in the local box. Check both masks: after a particle moves or disappears
     // only the previous one covers its trail. Stable glass can still accumulate samples.
@@ -329,23 +400,40 @@ struct TaaResolved {
 // taps at mip zero so the reconstruction kernel itself never generates a mask.
 @fragment
 fn reactive_fs(p: PostInput) -> TaaResolved {
-    let opaque = textureSampleLevel(taa_opaque, nearest_sampler, p.uv, 0.0).rgb;
-    let current = textureSampleLevel(input_texture, nearest_sampler, p.uv, 0.0);
+    let at = taa_jittered(p.uv);
+    let opaque = textureSampleLevel(taa_opaque, nearest_sampler, at, 0.0).rgb;
+    let current = textureSampleLevel(input_texture, nearest_sampler, at, 0.0);
     let mask = smoothstep(0.01, 0.12, length(taa_weigh(current.rgb) - taa_weigh(opaque)));
     return TaaResolved(taa_resolve(p, current, mask), mask);
 }
 
-// Unsharp mask after the temporal resolve: a 4-neighbour blur subtracted from the image, which gives
-// back the edge contrast the reconstruction of a smaller frame flattens. HDR values are kept (no
-// clamp to 1: the scene is still linear and tonemapping follows).
+fn sharpen_squeeze(c: vec3<f32>) -> vec3<f32> {
+    return c / (1.0 + max(c.r, max(c.g, c.b)));
+}
+
+fn sharpen_open(c: vec3<f32>) -> vec3<f32> {
+    return c / max(1.0 - max(c.r, max(c.g, c.b)), 0.0001);
+}
+
+// Sharpening after the temporal upscale, as strong as the neighbours allow without a halo (the
+// sharpening pass of FSR). It works on colours squeezed into 0..1: the scene is still linear and
+// brighter than white, tonemapping follows.
 @fragment
 fn sharpen_fs(p: PostInput) -> @location(0) vec4<f32> {
     let texel = 1.0 / output_size();
-    let c = textureSampleLevel(input_texture, nearest_sampler, p.uv, 0.0);
-    let l = textureSampleLevel(input_texture, nearest_sampler, p.uv - vec2<f32>(texel.x, 0.0), 0.0);
-    let r = textureSampleLevel(input_texture, nearest_sampler, p.uv + vec2<f32>(texel.x, 0.0), 0.0);
-    let u = textureSampleLevel(input_texture, nearest_sampler, p.uv - vec2<f32>(0.0, texel.y), 0.0);
-    let d = textureSampleLevel(input_texture, nearest_sampler, p.uv + vec2<f32>(0.0, texel.y), 0.0);
-    let blur = (l.rgb + r.rgb + u.rgb + d.rgb) * 0.25;
-    return vec4<f32>(max(c.rgb + (c.rgb - blur) * TAA_SHARPEN, vec3<f32>(0.0)), c.a);
+    let current = textureSampleLevel(input_texture, nearest_sampler, p.uv, 0.0);
+    let c = sharpen_squeeze(current.rgb);
+    let l = sharpen_squeeze(textureSampleLevel(input_texture, nearest_sampler, p.uv - vec2<f32>(texel.x, 0.0), 0.0).rgb);
+    let r = sharpen_squeeze(textureSampleLevel(input_texture, nearest_sampler, p.uv + vec2<f32>(texel.x, 0.0), 0.0).rgb);
+    let u = sharpen_squeeze(textureSampleLevel(input_texture, nearest_sampler, p.uv - vec2<f32>(0.0, texel.y), 0.0).rgb);
+    let d = sharpen_squeeze(textureSampleLevel(input_texture, nearest_sampler, p.uv + vec2<f32>(0.0, texel.y), 0.0).rgb);
+    let low = min(min(l, r), min(u, d));
+    let high = max(max(l, r), max(u, d));
+    let to_black = low / max(4.0 * high, vec3<f32>(0.00001));
+    let to_white = (vec3<f32>(1.0) - high) / min(4.0 * low - 4.0, vec3<f32>(-0.00001));
+    let lobes = max(-to_black, to_white);
+    let strength = exp2(-2.0 * (1.0 - params.sharpness)) * step(0.001, params.sharpness);
+    let lobe = clamp(max(lobes.r, max(lobes.g, lobes.b)), -0.1875, 0.0) * strength;
+    let sharp = clamp((lobe * (l + r + u + d) + c) / (4.0 * lobe + 1.0), vec3<f32>(0.0), vec3<f32>(0.99995));
+    return vec4<f32>(sharpen_open(sharp), current.a);
 }

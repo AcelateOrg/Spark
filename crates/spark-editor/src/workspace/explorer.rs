@@ -1,6 +1,6 @@
 //! The project file tree. Scanned once and re-scanned when the file watcher reports changes.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver, TryRecvError};
 
@@ -197,6 +197,8 @@ fn project_path(root: &Path, path: &Path) -> String {
 }
 
 pub struct Explorer {
+    /// Files Git sees as new or changed, with the color of the mark.
+    pub(super) marks: HashMap<PathBuf, Color32>,
     root: PathBuf,
     title: String,
     nodes: Vec<Node>,
@@ -238,6 +240,7 @@ impl Explorer {
         let mut expanded = HashSet::new();
         expanded.insert(root.join("src"));
         Self {
+            marks: HashMap::new(),
             root: root.to_path_buf(),
             title: title.to_string(),
             nodes: Vec::new(),
@@ -458,6 +461,18 @@ fn create_menu(ui: &mut egui::Ui, dir: &Path, actions: &mut Vec<Action>) {
     if theme::menu_action(ui, icon::SCRIPT, t("explorer.new_script"), "", true).clicked() {
         actions.push(Action::NewScript(dir.to_path_buf()));
     }
+    if theme::menu_action(ui, icon::LAYOUT, t("interface.new_file"), "", true).clicked() {
+        actions.push(Action::NewInterface(dir.to_path_buf()));
+    }
+    if theme::menu_action(ui, icon::TABLE, t("data.new_file"), "", true).clicked() {
+        actions.push(Action::NewData(dir.to_path_buf()));
+    }
+    if theme::menu_action(ui, icon::SHADER, t("graph.new_file"), "", true).clicked() {
+        actions.push(Action::NewGraph(dir.to_path_buf()));
+    }
+    if theme::menu_action(ui, icon::GRID, t("tile_shapes.new_file"), "", true).clicked() {
+        actions.push(Action::NewMap(dir.to_path_buf()));
+    }
     if theme::menu_action(ui, icon::FOLDER_PLUS, t("explorer.new_folder"), &Cmd::FilesFolder.keys(), true).clicked() {
         actions.push(Action::NewFolder(dir.to_path_buf()));
     }
@@ -509,7 +524,7 @@ fn file_menu(ui: &mut egui::Ui, root: &Path, path: &Path, actions: &mut Vec<Acti
     if theme::menu_action(ui, icon::FRAME, t("asset_browser.locate"), "", true).clicked() {
         actions.push(Action::Locate(path.to_path_buf()));
     }
-    if (scene || super::tilemap::is_map(path) || (preview && is_text_file(path)))
+    if (scene || super::tilemap::is_map(path) || super::file_view::has_view(path) || (preview && is_text_file(path)))
         && theme::menu_action(ui, icon::CODE, t("asset.open_text"), "", true).clicked()
     {
         shortcuts.remember(path);
@@ -647,6 +662,7 @@ pub fn is_text_file(path: &Path) -> bool {
             | "gitignore"
             | "scene"
             | "prefab"
+            | "blocks"
             | ""
     ) || path.file_name().is_some_and(|n| n == ".luaurc" || n == ".gitignore")
 }
@@ -663,15 +679,30 @@ const FOLDER_COLOR: Color32 = Color32::from_rgb(0xe0, 0xb0, 0x52);
 /// The icon and its color for a file, by extension (also used by the command palette).
 pub fn path_icon(path: &Path) -> (&'static str, Color32) {
     let ext = path.extension().and_then(|e| e.to_str()).map(str::to_ascii_lowercase).unwrap_or_default();
+    if super::interface::is_interface(path) {
+        return (icon::LAYOUT, theme::ACCENT);
+    }
+    if super::data_table::is_data(path) {
+        return (icon::TABLE, theme::ACCENT);
+    }
+    if super::shader_graph::is_graph(path) {
+        return (icon::SHADER, Color32::from_rgb(0xc6, 0x7a, 0xf0));
+    }
+    if crate::extensions::is_extension(path) {
+        return (icon::COMPONENT, theme::ACCENT);
+    }
     match ext.as_str() {
         "luau" | "lua" => (icon::SCRIPT, Color32::from_rgb(0x5a, 0xa6, 0xf5)),
         "scene" => (icon::SCENE, theme::ACCENT),
         "tmj" | "tsj" => (icon::GRID, theme::ACCENT),
+        "blocks" => (icon::CUBE, theme::ACCENT),
         "prefab" => (icon::PREFAB, Color32::from_rgb(0x4a, 0xc8, 0xc8)),
         "wgsl" | "glsl" => (icon::SHADER, Color32::from_rgb(0xc6, 0x7a, 0xf0)),
-        "png" | "jpg" | "jpeg" | "bmp" | "gif" | "hdr" | "ktx2" | "webp" | "tga" => (icon::IMAGE, Color32::from_rgb(0x5f, 0xc8, 0x7a)),
+        "png" | "jpg" | "jpeg" | "bmp" | "gif" | "hdr" | "exr" | "cube" | "ktx2" | "webp" | "tga" => {
+            (icon::IMAGE, Color32::from_rgb(0x5f, 0xc8, 0x7a))
+        }
         "wav" | "ogg" | "mp3" | "flac" => (icon::SOUND, Color32::from_rgb(0xe8, 0x8a, 0x4a)),
-        "gltf" | "glb" | "obj" => (icon::MODEL, Color32::from_rgb(0x4a, 0xc0, 0xc0)),
+        "gltf" | "glb" | "fbx" | "blend" | "obj" => (icon::MODEL, Color32::from_rgb(0x4a, 0xc0, 0xc0)),
         "toml" | "json" => (icon::SETTINGS, theme::TEXT_DIM),
         "md" | "txt" => (icon::FILE_TEXT, theme::TEXT_DIM),
         _ => (icon::FILE, theme::TEXT_DIM),

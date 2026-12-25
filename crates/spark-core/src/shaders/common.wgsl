@@ -4,9 +4,11 @@
 
 struct Light {
     position: vec4<f32>,   // xyz = world position, w = range
-    color: vec4<f32>,      // rgb = linear color * intensity, w = 1 for spot lights
+    color: vec4<f32>,      // rgb = linear color * intensity, w = 0 for points, 1 for spots, 2 for rectangles
     direction: vec4<f32>,  // xyz = direction, w = cos(outer half angle)
-    params: vec4<f32>,     // x = cos(inner half angle), y = shadow slot + 1 (0 = no shadow map, see `light_shadow`)
+    params: vec4<f32>,     // x = cos(inner half angle), y = first shadow face + 1 (0 = no shadow map, see `light_shadow`), z = 1 for a cube
+    right: vec4<f32>,      // xyz = the light's X axis, w = half width of a rectangle (m)
+    extra: vec4<u32>,      // render layers, cookie image + 1, profile image + 1, bits of a rectangle's half height
 };
 
 struct Frame {
@@ -18,7 +20,7 @@ struct Frame {
     camera: vec4<f32>,      // near, far, vertical fov (radians), aspect
     screen: vec4<f32>,      // scene width, scene height, output width, output height (pixels)
     time: vec4<f32>,        // seconds (game time), dt, seconds (real time, ignores time.scale), frame number
-    sun_dir: vec4<f32>,     // xyz = direction the light travels
+    sun_dir: vec4<f32>,     // xyz = direction the light travels, w = the render layers it lights
     sun_color: vec4<f32>,   // rgb = linear color * intensity
     ambient: vec4<f32>,     // rgb, linear
     fog_color: vec4<f32>,   // rgb, linear
@@ -27,12 +29,11 @@ struct Frame {
     shadow_view_proj: mat4x4<f32>, // world -> sun shadow map clip space
     shadow: vec4<f32>,      // enabled (0 / 1), 1 / map size, normal offset (m), shadow distance (m)
     prev_view_proj: mat4x4<f32>, // view_proj of the previous frame (camera motion blur, reprojection)
-    history_shift: vec4<f32>, // xy = clip translation from prev_view_proj to the matrix the history was drawn with; zw unused
+    history_shift: vec4<f32>, // xy = clip translation from prev_view_proj to the matrix the history was drawn with, zw = jitter of this frame (clip space)
     sky_top: vec4<f32>,     // rgb, linear
     sky_bottom: vec4<f32>,  // rgb, linear
     sky: vec4<f32>,         // enabled (0 / 1), cubemap blend (0 = no cubemap), lighting strength, cubemap mip count
-    light_shadow_view_proj: array<mat4x4<f32>, 48>, // world -> clip of each light's shadow cube face (slot * 6 + face)
-    light_shadow: vec4<f32>, // enabled (0 / 1), 1 / face size (pixels), soft (12 taps) / 4 taps
+    light_shadow: vec4<f32>, // lamp shadow maps: enabled (0 / 1), y = size of a texture footprint (below 1 when the image is upscaled), soft (12 taps) / 4 taps
     shadow_cascades: array<mat4x4<f32>, 4>, // world -> clip of each cascade of the sun shadow map (the first = shadow_view_proj)
     shadow_splits: vec4<f32>, // view depth where each cascade ends
     shadow_offsets: vec4<f32>, // normal offset of each cascade (m)
@@ -40,9 +41,15 @@ struct Frame {
     ibl: vec4<f32>,         // x = prefiltered specular mip count (0 = no image-based lighting maps), y = SSR strength, z = SSR march distance (m), w = debug view (DebugView index, 0 = off)
     gi: vec4<f32>,          // x = screen-space GI strength (0 = off), y = GI ray length (m), z = contact shadows, w = their length (m)
     fog_height: vec4<f32>,  // x = height fog falloff per metre (0 = uniform fog), y = height of full fog (m),
-                            // z = automatic-exposure multiplier (2^EV, 1 when off)
+                            // z = automatic-exposure multiplier (2^EV, 1 when off), w = number of local fog zones
     probes: vec4<f32>,      // xyz = min corner of the irradiance probe grid (m), w = its strength (0 = off)
     probes_info: vec4<f32>, // xyz = number of probes per axis, w = distance between probes (m)
+    water_min: vec4<f32>,   // the nearest drawn water volume (see `water.rs`): min corner, w = 1 with the camera in it
+    water_max: vec4<f32>,   // max corner (y = its surface), w = its clock (s)
+    water_color: vec4<f32>, // rgb = color of deep water, w = caustics (0 = off)
+    water_absorb: vec4<f32>, // rgb = light lost per metre, w = 1 while there is such a volume
+    clouds: vec4<f32>,      // shadow of the clouds: xy = middle of its map (x and z, m), z = 1 / its size, w = strength (0 = off)
+    clouds_layer: vec4<f32>, // x = lower side of the clouds (m), y = upper side
 };
 
 @group(0) @binding(0) var<uniform> frame: Frame;

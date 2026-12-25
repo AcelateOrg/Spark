@@ -20,14 +20,15 @@ fn sky_vs(@builtin(vertex_index) i: u32) -> SkyOut {
 
 @fragment
 fn sky_fs(o: SkyOut) -> @location(0) vec4<f32> {
-    // Reversed-Z (see `Camera::render_projection`): the near plane is depth 1, the far plane depth 0.
-    let far = frame.inv_view_proj * vec4<f32>(o.ndc, 0.0, 1.0);
-    let near = frame.inv_view_proj * vec4<f32>(o.ndc, 1.0, 1.0);
-    let dir = far.xyz / far.w - near.xyz / near.w;
+    // From the lens alone: the near plane of a picture in a mirror is tilted.
+    let at = (o.ndc + frame.proj[2].xy) / vec2<f32>(frame.proj[0][0], frame.proj[1][1]);
+    let seen = select(vec3<f32>(at, -1.0), vec3<f32>(0.0, 0.0, -1.0), frame.proj[3][3] > 0.5);
+    let dir = (vec4<f32>(seen, 0.0) * frame.view).xyz;
     var rgb = sky_color(dir, 0.0);
     // Lamps glow in the fog against the sky too: the ray runs to where the fog is full.
     if (frame.fog.w > 0.0) {
         rgb = rgb + fog_lights(normalize(dir) * frame.fog.y) * frame.fog.w;
     }
-    return vec4<f32>(rgb, 1.0);
+    let ray = normalize(dir) * frame.camera.y;
+    return vec4<f32>(spark_under_water(local_fog(rgb, ray), ray), 1.0);
 }

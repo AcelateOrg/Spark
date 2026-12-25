@@ -364,6 +364,224 @@ function ai.tree(root)
     return setmetatable({ _root = built, _nodes = nodes, _agents = per_object() }, BehaviorTree)
 end
 
+-- ---------------------------------------------------------------- state trees
+
+local STATE_KEYS = {
+    name = true, when = true, score = true, enter = true, run = true, exit = true, go = true, pick = true,
+}
+local GO_KEYS = { to = true, on = true, when = true, after = true }
+local RESULTS = { success = true, failure = true, done = true }
+
+local function optional_fn(t, key, what)
+    if t[key] ~= nil and type(t[key]) ~= "function" then error(what .. ": " .. key .. " must be a function", 5) end
+    return t[key]
+end
+
+local function build_state(spec, parent, names, what)
+    if type(spec) ~= "table" then error(what .. ": a state is a table, got " .. typeof(spec), 4) end
+    local name = spec.name
+    if parent == nil then
+        name = name or "root"
+    elseif type(name) ~= "string" or name == "" then
+        error(what .. ": every state needs a name", 4)
+    end
+    what = what .. ": state '" .. tostring(name) .. "'"
+    for key in pairs(spec) do
+        if type(key) ~= "number" and not STATE_KEYS[key] then
+            error(what .. ": unknown key '" .. tostring(key) .. "' (name, when, score, enter, run, exit, go, pick, and states in a list)", 4)
+        end
+    end
+    if names[name] ~= nil then error(what .. ": there are two states with this name", 4) end
+    local pick = spec.pick or "first"
+    if pick ~= "first" and pick ~= "score" then error(what .. ': pick is "first" or "score"', 4) end
+    local state = {
+        name = name, parent = parent, depth = parent and parent.depth + 1 or 0, children = {}, go = {}, pick = pick,
+        path = (parent and parent.parent) and parent.path .. "/" .. name or name,
+        when = optional_fn(spec, "when", what), score = optional_fn(spec, "score", what),
+        enter = optional_fn(spec, "enter", what), run = optional_fn(spec, "run", what), exit = optional_fn(spec, "exit", what),
+    }
+    names[name] = state
+    for i, rule in ipairs(spec.go or {}) do
+        local at = what .. ": go[" .. i .. "]"
+        keys(rule, GO_KEYS, at)
+        if type(rule.to) ~= "string" then error(at .. ": to must be the name of a state", 4) end
+        if rule.on ~= nil and type(rule.on) ~= "string" then error(at .. ": on must be a string", 4) end
+        if rule.after ~= nil then non_negative(rule.after, at .. ": after") end
+        state.go[i] = { to = rule.to, on = rule.on, when = optional_fn(rule, "when", at), after = rule.after, at = at }
+    end
+    for i, child in ipairs(spec) do state.children[i] = build_state(child, state, names, what) end
+    if parent == nil and #state.children == 0 then error(what .. ": needs at least one state", 4) end
+    return state
+end
+
+-- The leaf a state leads to: its first child (or the one with the best score) that may be entered, and so on down.
+-- Nothing when a state with children has none that may be entered.
+local function lead(state, agent, board, checked)
+    if not checked and state.when ~= nil and not state.when(agent, board) then return nil end
+    if #state.children == 0 then return state end
+    if state.pick == "first" then
+        for _, child in ipairs(state.children) do
+            local leaf = lead(child, agent, board)
+            if leaf ~= nil then return leaf end
+        end
+        return nil
+    end
+    local best, best_score = nil, -math.huge
+    for _, child in ipairs(state.children) do
+        local score = child.score and finite(child.score(agent, board), "ai states: score of '" .. child.name .. "'") or 0
+        if score > best_score then
+            local leaf = lead(child, agent, board)
+            if leaf ~= nil then best, best_score = leaf, score end
+        end
+    end
+    return best
+end
+
+local StateTree = {}
+StateTree.__index = StateTree
+
+local function mind(self, agent, what)
+    if agent == nil then error(what .. ": expected an agent object", 3) end
+    local m = self._agents:get(agent)
+    if m == nil then
+        m = { board = {}, active = {}, since = {}, events = {} }
+        self._agents:set(agent, m)
+    end
+    return m
+end
+
+-- Leaves states up to the common one with `leaf` and enters the rest. `top` and all below it start anew even when
+-- they are active now.
+local function change(m, agent, leaf, top)
+    local path, state = {}, leaf
+    while state ~= nil do
+        path[state.depth + 1] = state
+        state = state.parent
+    end
+    local keep = 0
+    while keep < #m.active and m.active[keep + 1] == path[keep + 1] and path[keep + 1] ~= top do keep += 1 end
+    for i = #m.active, keep + 1, -1 do
+        local old = m.active[i]
+        m.active[i] = nil
+        m.since[i] = nil
+        if old.exit then old.exit(agent, m.board, path[i] and path[i].name) end
+    end
+    for i = keep + 1, #path do
+        m.active[i] = path[i]
+        m.since[i] = 0
+        if path[i].enter then path[i].enter(agent, m.board) end
+    end
+end
+
+function StateTree:tick(agent, dt)
+    local m = mind(self, agent, "states:tick")
+    dt = dt or time.dt
+    non_negative(dt, "states:tick: dt")
+    local board = m.board
+    if #m.active == 0 then
+        local leaf = lead(self._root, agent, board)
+        if leaf == nil then return nil end
+        change(m, agent, leaf)
+    end
+    -- What each active state ended with this time.
+    local ended = {}
+    for i = 1, #m.active do
+        local state = m.active[i]
+        if state == nil then break end -- `go` was called from a state
+        m.since[i] += dt
+        if state.run then
+            local result = state.run(agent, board, dt)
+            if result ~= nil and result ~= "running" then
+                ended[i] = status_of(result, "ai states: run of '" .. state.name .. "'")
+            end
+        end
+    end
+    local events = m.events
+    m.events = {}
+    -- The deepest state decides first. A finished state answers for the states below it.
+    for i = #m.active, 1, -1 do
+        local state = m.active[i]
+        for _, rule in ipairs(state.go) do
+            local data
+            local fits = rule.after == nil or m.since[i] >= rule.after
+            if fits and rule.on ~= nil then
+                if RESULTS[rule.on] then
+                    local result = ended[i]
+                    fits = result ~= nil and (rule.on == "done" or rule.on == result)
+                else
+                    fits = events[rule.on] ~= nil
+                    if fits then data = events[rule.on].data end
+                end
+            end
+            if fits and (rule.when == nil or rule.when(agent, board, data)) then
+                local target = self._names[rule.to]
+                local leaf = lead(target, agent, board)
+                if leaf ~= nil then
+                    change(m, agent, leaf, target)
+                    return leaf.path
+                end
+            end
+        end
+    end
+    -- A state that ended and led nowhere: the tree chooses again from the top.
+    if next(ended) ~= nil then
+        local leaf = lead(self._root, agent, board)
+        if leaf ~= nil then change(m, agent, leaf, leaf) end
+    end
+    return m.active[#m.active].path
+end
+
+function StateTree:send(agent, event, data)
+    if type(event) ~= "string" or event == "" then error("states:send: expected the name of an event", 2) end
+    if RESULTS[event] then error("states:send: '" .. event .. "' is what a state ends with, use another name", 2) end
+    mind(self, agent, "states:send").events[event] = { data = data }
+end
+
+function StateTree:go(agent, name)
+    local target = self._names[name]
+    if target == nil then error("states:go: there is no state '" .. tostring(name) .. "'", 2) end
+    local m = mind(self, agent, "states:go")
+    local leaf = lead(target, agent, m.board, true)
+    if leaf == nil then return false end
+    change(m, agent, leaf, target)
+    return true
+end
+
+function StateTree:state(agent)
+    local m = mind(self, agent, "states:state")
+    local leaf = m.active[#m.active]
+    return leaf and leaf.path
+end
+
+function StateTree:is_in(agent, name)
+    local state = self._names[name]
+    if state == nil then error("states:is_in: there is no state '" .. tostring(name) .. "'", 2) end
+    return mind(self, agent, "states:is_in").active[state.depth + 1] == state
+end
+
+function StateTree:blackboard(agent)
+    return mind(self, agent, "states:blackboard").board
+end
+
+function StateTree:reset(agent)
+    if agent == nil then
+        self._agents = per_object()
+    else
+        self._agents:set(agent, nil)
+    end
+end
+
+function ai.states(spec)
+    local names = {}
+    local root = build_state(spec, nil, names, "ai.states")
+    for _, state in pairs(names) do
+        for _, rule in ipairs(state.go) do
+            if names[rule.to] == nil then error(rule.at .. ": there is no state '" .. rule.to .. "'", 2) end
+        end
+    end
+    return setmetatable({ _root = root, _names = names, _agents = per_object() }, StateTree)
+end
+
 -- ---------------------------------------------------------------- perception
 
 local Perception = {}
@@ -375,8 +593,15 @@ local function memory_of(section)
     return section.memory or PERCEPTION_MEMORY
 end
 
+local origin_now = world.origin
+
+-- A remembered point after the origin of the world has moved.
+local function place_of(record)
+    return record.position + (record.origin - origin_now())
+end
+
 local function remember(self, target, position)
-    self.memory:set(target, { position = position, at = time.elapsed })
+    self.memory:set(target, { position = position, origin = origin_now(), at = time.elapsed })
 end
 
 function Perception:sees(target)
@@ -425,7 +650,7 @@ function Perception:last_known(target)
         self.memory:set(target, nil)
         return nil
     end
-    return record.position
+    return place_of(record)
 end
 
 function Perception:heard()
@@ -437,7 +662,7 @@ function Perception:heard()
         if time.elapsed - noise.at > memory then
             table.remove(self.noises, i)
         else
-            out[#out + 1] = { position = noise.position, loudness = noise.loudness }
+            out[#out + 1] = { position = place_of(noise), loudness = noise.loudness }
             i = i + 1
         end
     end
@@ -506,7 +731,7 @@ function ai.noise(position, loudness)
         if alive(perception.obj) then
             local hearing = perception.hearing
             if hearing ~= nil and distance(perception.obj:world_position(), position) <= hearing.range * loudness then
-                perception.noises[#perception.noises + 1] = { position = position, loudness = loudness, at = time.elapsed }
+                perception.noises[#perception.noises + 1] = { position = position, origin = origin_now(), loudness = loudness, at = time.elapsed }
                 heard = heard + 1
             end
         else

@@ -11,10 +11,10 @@
 
 use rapier3d::prelude as rp;
 use rapier3d::prelude::{QueryFilter, Ray, RigidBodyHandle};
-use spark_core::vehicle::{Drivetrain, Tire, Vehicle, WheelState};
-use spark_core::{Quat, Vec3};
+use spark_core::vehicle::{Control, Drivetrain, Medium, Tire, Tracks, Vehicle, WheelState};
+use spark_core::{Quat, Vec3, Water};
 
-use crate::{EPS, rv, sq, sv};
+use crate::{EPS, rv, sq, sv, water_at};
 
 /// Forces below this many newtons are float noise at rest and would only wake the body.
 const MIN_FORCE: f32 = 1e-3;
@@ -52,6 +52,11 @@ const MAX_MU: f32 = 4.0;
 const ENGINE_BRAKE_SHARE: f32 = 0.3;
 /// Engine braking fades out below this speed (m/s), like a clutch that opens at a crawl.
 const ENGINE_BRAKE_MIN_SPEED: f32 = 2.0;
+
+/// Kilograms per cubic metre.
+const AIR_DENSITY: f32 = 1.225;
+/// A machine that leans further than this without a wheel on the ground lies on its side: nobody holds it up.
+const FALLEN: f32 = 1.2;
 
 /// One wheel's suspension/contact data for the drivetrain model, gathered before any force is applied.
 struct Contact {
@@ -102,7 +107,14 @@ impl Chassis {
 }
 
 /// Advances one vehicle by `dt` seconds: casts every wheel ray, applies its forces and writes the wheel state back.
-pub(crate) fn drive(world: &mut rp::PhysicsWorld, body: RigidBodyHandle, vehicle: &mut Vehicle, dt: f32) {
+pub(crate) fn drive(
+    world: &mut rp::PhysicsWorld,
+    body: RigidBodyHandle,
+    vehicle: &mut Vehicle,
+    waters: &[(u64, Water)],
+    time: f32,
+    dt: f32,
+) {
     if !(dt.is_finite() && dt > 0.0) {
         return;
     }
@@ -122,22 +134,277 @@ pub(crate) fn drive(world: &mut rp::PhysicsWorld, body: RigidBodyHandle, vehicle
         gravity: sv(world.gravity) * rigid.gravity_scale(),
     };
 
-    if let Some(drivetrain) = vehicle.drivetrain.take() {
+    if let Some(tracks) = vehicle.tracks {
+        drive_tracks(world, body, vehicle, tracks, dt, &chassis);
+    } else if let Some(drivetrain) = vehicle.drivetrain.take() {
         drive_drivetrain(world, body, vehicle, &drivetrain, dt, &chassis);
         vehicle.drivetrain = Some(drivetrain);
     } else {
         drive_simple(world, body, vehicle, dt, &chassis);
     }
+    balance(world, body, vehicle, dt, &chassis);
+    if !vehicle.thrusters.is_empty() || !vehicle.wings.is_empty() {
+        fly(world, body, vehicle, waters, time, dt, &chassis);
+    }
+}
+
+/// How far the steered wheels turn. A two-wheeler at speed turns them less: it could not lean enough for more.
+fn steer_angle(vehicle: &Vehicle, chassis: &Chassis) -> f32 {
+    let mut most = vehicle.tuning.max_steer.max(0.0);
+    if let Some(balance) = vehicle.balance {
+        let speed = chassis.linear.dot(chassis.rotation * Vec3::NEG_Z);
+        // Nor may the tyres have to hold more than they can.
+        let pull = chassis.gravity.length() * balance.max_lean.clamp(0.0, 1.4).tan().min(vehicle.tuning.grip.max(0.0) * 0.85);
+        most = most.min((pull * wheelbase(vehicle)).atan2(speed * speed));
+    }
+    vehicle.input.steer.clamp(-1.0, 1.0) * most
+}
+
+fn wheelbase(vehicle: &Vehicle) -> f32 {
+    let ends = vehicle.wheels.iter().fold((f32::MAX, f32::MIN), |e, w| (e.0.min(w.position.z), e.1.max(w.position.z)));
+    (ends.1 - ends.0).max(0.1)
+}
+
+/// Leans a two-wheeler to where the turn it makes balances it; a machine without wheels tilts as `pitch` and `roll` ask.
+/// It decides the turn after the wheels have pushed, so what they do to the lean is already answered.
+fn balance(world: &mut rp::PhysicsWorld, body: RigidBodyHandle, vehicle: &Vehicle, dt: f32, chassis: &Chassis) {
+    let Some(balance) = vehicle.balance else { return };
+    let Some(up) = (-chassis.gravity).try_normalize() else { return };
+    let forward = chassis.rotation * Vec3::NEG_Z;
+    let Some(side) = forward.cross(up).try_normalize() else { return };
+    let own = chassis.rotation * Vec3::Y;
+    // The end of the step is what the spring and the damper look at, so any strength is stable.
+    let (k, d) = (balance.strength.max(0.0), balance.damping.max(0.0));
+    let next = |error: Vec3, rate: Vec3| (rate + error * (k * dt)) / (1.0 + d * dt + k * dt * dt);
+    let most = balance.max_lean.clamp(0.0, 1.4);
+    let Some(rigid) = world.bodies.get_mut(body) else { return };
+    let turning = sv(rigid.angvel());
+    let turned = if vehicle.wheels.is_empty() {
+        let (pitch, roll) = (vehicle.input.of(Control::Pitch), vehicle.input.of(Control::Roll));
+        let level = up.cross(side);
+        let wanted = (up + side * (roll * most).tan() - level * (pitch * most).tan()).normalize_or(up);
+        let (axis, angle) = Quat::from_rotation_arc(own, wanted).to_axis_angle();
+        let around = own * turning.dot(own);
+        around + next(axis * angle, chassis.angular - own * chassis.angular.dot(own))
+    } else {
+        let lean = own.dot(side).atan2(own.dot(up));
+        if lean.abs() > FALLEN && !vehicle.state.iter().any(|s| s.contact) {
+            return;
+        }
+        let speed = chassis.linear.dot(forward);
+        let pull = speed * speed * steer_angle(vehicle, chassis).tan() / wheelbase(vehicle);
+        let wanted = (pull / chassis.gravity.length()).atan().clamp(-most, most);
+        turning + next(forward * (wanted - lean), forward * chassis.angular.dot(forward)) - forward * turning.dot(forward)
+    };
+    rigid.set_angvel(rv(turned), true);
+}
+
+/// Two tracks: every wheel of a side wants the speed of its track, and the engine or the brakes give what they can.
+fn drive_tracks(world: &mut rp::PhysicsWorld, body: RigidBodyHandle, vehicle: &mut Vehicle, tracks: Tracks, dt: f32, chassis: &Chassis) {
+    let input = vehicle.input;
+    let brake = if input.handbrake { 1.0 } else { input.brake.clamp(0.0, 1.0) };
+    let go = 1.0 - brake;
+    let (throttle, steer) = (input.throttle.clamp(-1.0, 1.0) * go, input.steer.clamp(-1.0, 1.0) * go);
+    let count = vehicle.wheels.len();
+    vehicle.state.resize(count, WheelState::default());
+    vehicle.wheel_velocity.resize(count, 0.0);
+    (vehicle.rpm, vehicle.gear) = (0.0, 0);
+    let contacts = suspension(world, body, vehicle, 0.0, chassis);
+    let grounded = contacts.iter().filter(|c| c.load > MIN_FORCE).count().max(1) as f32;
+    let power = (vehicle.tuning.engine_force + vehicle.tuning.brake_force * brake) / grounded;
+    for (index, (wheel, contact)) in vehicle.wheels.iter().zip(&contacts).enumerate() {
+        let wanted = throttle * tracks.speed - wheel.position.x * steer * tracks.turn;
+        let mut rolls = wanted;
+        if contact.hit {
+            let mut force = contact.normal * if contact.load > MIN_FORCE { contact.load } else { 0.0 };
+            let along = contact.velocity.dot(contact.forward);
+            // Grip holds the hull as a whole: a turn on the spot scrapes the ends of the tracks sideways.
+            let grip = vehicle.tuning.grip.max(0.0) * contact.load;
+            let push = -chassis.stopping_force(contact.point, contact.forward, along - wanted, grounded, dt);
+            let given = limit(push, power.min(grip));
+            force += contact.forward * given;
+            if given == push {
+                rolls = along;
+            }
+            let lateral = contact.forward.cross(contact.normal).normalize_or_zero();
+            if lateral != Vec3::ZERO {
+                let stop = chassis.stopping_force(contact.point, lateral, chassis.linear.dot(lateral), grounded, dt);
+                force -= lateral * limit(stop, grip);
+            }
+            if let Some(rigid) = world.bodies.get_mut(body) {
+                rigid.apply_impulse_at_point(rv(force * dt), rv(contact.point), true);
+            }
+        }
+        let state = &mut vehicle.state[index];
+        state.angular_velocity = rolls / wheel.radius.max(EPS);
+        state.spin += state.angular_velocity * dt;
+        vehicle.wheel_velocity[index] = state.angular_velocity;
+    }
+}
+
+/// Which way a push along `along` at `point` answers a control: 1, -1, or 0 when it cannot turn the body that way.
+fn answer(chassis: &Chassis, control: Control, point: Vec3, along: Vec3) -> f32 {
+    let axis = match control {
+        Control::None => return 1.0,
+        Control::Pitch => Vec3::X,
+        Control::Roll => Vec3::NEG_Z,
+        Control::Yaw => Vec3::NEG_Y,
+    };
+    let turn = (point - chassis.centre).cross(along).dot(chassis.rotation * axis);
+    if turn.abs() < 1e-3 { 0.0 } else { turn.signum() }
+}
+
+/// Thrusters and wings, in the air and in the water.
+fn fly(
+    world: &mut rp::PhysicsWorld,
+    body: RigidBodyHandle,
+    vehicle: &mut Vehicle,
+    waters: &[(u64, Water)],
+    time: f32,
+    dt: f32,
+    chassis: &Chassis,
+) {
+    let input = vehicle.input;
+    let rotation = chassis.rotation;
+    let water = |point: Vec3| water_at(waters, point, 0.0, time).map(|(i, _)| &waters[i].1);
+    let mut push = |force: Vec3, point: Vec3| {
+        if force.is_finite()
+            && force.length_squared() > MIN_FORCE * MIN_FORCE
+            && let Some(rigid) = world.bodies.get_mut(body)
+        {
+            rigid.apply_impulse_at_point(rv(force * dt), rv(point), true);
+        }
+    };
+    for t in &vehicle.thrusters {
+        let point = chassis.mount(t.position);
+        let works = match t.medium {
+            Medium::Any => true,
+            Medium::Water => water(point).is_some(),
+            Medium::Air => water(point).is_none(),
+        };
+        let Some(own) = t.direction.try_normalize() else { continue };
+        if !works {
+            continue;
+        }
+        // The swing turns the push to the side that turns the body as asked: about the up axis with `steer`, and a
+        // rotor that lifts tilts forward and to the sides.
+        let mut local = own;
+        if t.swing > 0.0 && t.control == Control::None {
+            for (control, axis) in [(Control::Yaw, Vec3::Y), (Control::Pitch, Vec3::X), (Control::Roll, Vec3::Z)] {
+                let across = axis.cross(own);
+                if across.length_squared() < 0.25 {
+                    continue;
+                }
+                let side = answer(chassis, control, point, rotation * across);
+                local = Quat::from_axis_angle(axis, side * input.of(control) * t.swing) * local;
+            }
+        }
+        let along = rotation * local;
+        let ask = input.of(t.control) * answer(chassis, t.control, point, along);
+        let speed = chassis.velocity_at(point).dot(along) * ask.signum();
+        let fade = if t.top_speed > 0.0 { (1.0 - speed / t.top_speed).clamp(0.0, 1.0) } else { 1.0 };
+        push(along * (ask * t.force * fade), point);
+    }
+    vehicle.stalled = false;
+    let mut lifts: Vec<Lift> = Vec::with_capacity(vehicle.wings.len());
+    for w in &vehicle.wings {
+        let point = chassis.mount(w.position);
+        let (density, flow) = water(point).map_or((AIR_DENSITY, Vec3::ZERO), |w| (w.density, w.flow));
+        let Some(up) = w.up.try_normalize() else { continue };
+        let up = rotation * up;
+        // Only the flow across the span lifts.
+        let Some(forward) = (rotation * Vec3::NEG_Z).reject_from(up).try_normalize() else { continue };
+        let span = forward.cross(up);
+        let through = (chassis.velocity_at(point) - flow).reject_from(span);
+        let speed = through.length();
+        if speed < 0.05 {
+            continue;
+        }
+        let turned = if w.control == Control::None { 0.0 } else { input.of(w.control) * answer(chassis, w.control, point, up) * w.swing };
+        let angle = (-through.dot(up)).atan2(through.dot(forward)) + w.angle + turned;
+        let (lift, drag, slope, stalled) = foil(angle, w.aspect.max(0.1), w.stall.clamp(0.01, 1.5));
+        vehicle.stalled |= stalled && speed > 2.0;
+        let pressure = 0.5 * density * speed * speed * w.area.max(0.0);
+        let dir = through / speed;
+        let across = span.cross(dir);
+        // Drag stops the body at most.
+        let drag = pressure * drag;
+        push(-dir * (drag / (1.0 + drag / speed * chassis.mobility(point, dir) * dt)), point);
+        let give = 0.5 * density * speed * w.area.max(0.0) * slope * dt;
+        lifts.push(Lift { point, across, force: pressure * lift, give });
+    }
+    for (lift, force) in lifts.iter().zip(settle(&lifts, chassis)) {
+        push(lift.across * force, lift.point);
+    }
+}
+
+/// The lift of one wing at the start of a step, and how much of it a speed of 1 m/s along it takes away times the step.
+struct Lift {
+    point: Vec3,
+    across: Vec3,
+    force: f32,
+    give: f32,
+}
+
+/// The lifts of all wings for the speeds the body ends the step with. A fin in water is so stiff that the forces of the
+/// start would throw it past the flow and back every step.
+fn settle(lifts: &[Lift], chassis: &Chassis) -> Vec<f32> {
+    let n = lifts.len();
+    let arms: Vec<Vec3> = lifts.iter().map(|l| (l.point - chassis.centre).cross(l.across)).collect();
+    let turns: Vec<Vec3> = arms.iter().map(|&arm| sv(chassis.inverse_inertia * rv(arm))).collect();
+    // f + give * (what all the lifts do to the speed of this wing) = force
+    let mut rows: Vec<Vec<f32>> = Vec::with_capacity(n);
+    for (i, lift) in lifts.iter().enumerate() {
+        let own = lift.across * chassis.inverse_mass;
+        let mut row: Vec<f32> = (0..n).map(|j| lift.give * (own.dot(lifts[j].across) + arms[i].dot(turns[j]))).collect();
+        row[i] += 1.0;
+        row.push(lift.force);
+        rows.push(row);
+    }
+    for i in 0..n {
+        let best = (i..n).max_by(|&a, &b| rows[a][i].abs().total_cmp(&rows[b][i].abs())).unwrap_or(i);
+        rows.swap(i, best);
+        let pivot = rows[i].clone();
+        if pivot[i].abs() < 1e-9 {
+            return vec![0.0; n];
+        }
+        for row in rows.iter_mut().skip(i + 1) {
+            let share = row[i] / pivot[i];
+            for (value, p) in row.iter_mut().zip(&pivot).skip(i) {
+                *value -= share * p;
+            }
+        }
+    }
+    let mut out = vec![0.0; n];
+    for i in (0..n).rev() {
+        let rest: f32 = (i + 1..n).map(|j| rows[i][j] * out[j]).sum();
+        out[i] = (rows[i][n] - rest) / rows[i][i];
+    }
+    out
+}
+
+/// Lift and drag coefficients of a wing at an angle to the flow, the slope of the lift, and whether it has stalled.
+fn foil(angle: f32, aspect: f32, stall: f32) -> (f32, f32, f32, bool) {
+    let slope = std::f32::consts::TAU * aspect / (aspect + 2.0);
+    // Backwards a wing works too, badly.
+    let angle = (angle + std::f32::consts::PI).rem_euclid(std::f32::consts::TAU) - std::f32::consts::PI;
+    let attached = |a: f32| {
+        let lift = slope * a;
+        (lift, 0.012 + lift * lift / (std::f32::consts::PI * aspect * 0.85))
+    };
+    let plate = |a: f32| ((2.0 * a).sin(), 0.012 + 1.8 * a.sin() * a.sin());
+    let over = ((angle.abs() - stall) / (stall * 0.35 + 0.03)).clamp(0.0, 1.0);
+    let (a, b) = (attached(angle.clamp(-stall * 1.5, stall * 1.5)), plate(angle));
+    (a.0 + (b.0 - a.0) * over, a.1 + (b.1 - a.1) * over, slope, over > 0.0)
 }
 
 /// The original force model: engine force along the wheel, braking and one-step lateral friction. No drivetrain table
 /// means exactly this, so old cars keep their handling.
 fn drive_simple(world: &mut rp::PhysicsWorld, body: RigidBodyHandle, vehicle: &mut Vehicle, dt: f32, chassis: &Chassis) {
     let throttle = vehicle.input.throttle.clamp(-1.0, 1.0);
-    let steer_input = vehicle.input.steer.clamp(-1.0, 1.0);
     let handbrake = vehicle.input.handbrake;
     let brake_input = if handbrake { 1.0 } else { vehicle.input.brake.clamp(0.0, 1.0) };
-    let steer_angle = steer_input * vehicle.tuning.max_steer.max(0.0);
+    let steer_angle = steer_angle(vehicle, chassis);
     let drive_count = vehicle.wheels.iter().filter(|w| w.drive).count().max(1) as f32;
     let brake_count =
         if handbrake { vehicle.wheels.len().max(1) as f32 } else { vehicle.wheels.iter().filter(|w| w.brake).count().max(1) as f32 };
@@ -256,9 +523,8 @@ fn drive_drivetrain(
     let handbrake = vehicle.input.handbrake;
     // A handbrake is a full brake and ignores the throttle, so holding it can never drive through the rear lock.
     let throttle = if handbrake { 0.0 } else { vehicle.input.throttle.clamp(-1.0, 1.0) };
-    let steer_input = vehicle.input.steer.clamp(-1.0, 1.0);
     let brake_input = if handbrake { 1.0 } else { vehicle.input.brake.clamp(0.0, 1.0) };
-    let steer_angle = steer_input * vehicle.tuning.max_steer.max(0.0);
+    let steer_angle = steer_angle(vehicle, chassis);
     let base_forward = rotation * Vec3::NEG_Z;
     let forward_speed = chassis.linear.dot(base_forward);
     let wheel_count = vehicle.wheels.len();

@@ -20,6 +20,29 @@ pub fn reveal(path: &Path) {
     }
 }
 
+fn git() -> Command {
+    let mut cmd = Command::new("git");
+    cmd.stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null());
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+    }
+    cmd
+}
+
+/// Is Git installed? Asked once.
+pub fn has_git() -> bool {
+    static FOUND: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *FOUND.get_or_init(|| git().arg("--version").status().is_ok_and(|s| s.success()))
+}
+
+/// Makes `dir` a Git repository.
+pub fn git_init(dir: &Path) -> std::io::Result<()> {
+    let status = git().args(["init", "--quiet"]).current_dir(dir).status()?;
+    if status.success() { Ok(()) } else { Err(std::io::Error::other(format!("git init: {status}"))) }
+}
+
 /// Opens a file / folder / URL with the program the OS associates with it.
 pub fn open(target: &str) {
     #[cfg(windows)]

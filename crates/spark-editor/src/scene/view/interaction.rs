@@ -32,6 +32,7 @@ impl SceneView {
             self.candidate = None;
             self.marquee = None;
             self.cancel_drag(doc);
+            self.undo_drag(doc);
             return;
         }
         let engaged = response.is_pointer_button_down_on() && ui.input(|i| i.pointer.any_pressed());
@@ -45,9 +46,17 @@ impl SceneView {
             && !ui.ctx().text_edit_focused()
             && ui.input_mut(|i| i.consume_key(egui::Modifiers::SHIFT, egui::Key::F10));
         let click = self.fly(ui, response, doc);
-        self.keys(ui, response, doc);
+        self.keys(ui, response, doc, events);
         if !self.looking && self.secondary.is_none() && !popup {
-            self.mouse(ui, response, response.rect, doc, events);
+            if self.shaping() {
+                self.shape_mouse(ui, response, doc, events);
+            } else if self.building() {
+                self.build_mouse(ui, response, response.rect, doc);
+            } else if self.painting() {
+                self.paint_mouse(ui, response, response.rect, doc);
+            } else {
+                self.mouse(ui, response, response.rect, doc, events);
+            }
         }
         let id = response.id.with("scene-point-menu");
         if click.is_some() || keyboard {
@@ -105,7 +114,8 @@ impl SceneView {
                 i.pointer.secondary_released(),
                 i.pointer.interact_pos(),
                 i.pointer.delta(),
-                i.smooth_scroll_delta.y,
+                // Alt and the wheel change the floor of a level that is being built.
+                if self.building() && i.modifiers.alt { 0.0 } else { i.smooth_scroll_delta.y },
                 keys,
                 i.modifiers.shift,
                 i.stable_dt.min(0.1),

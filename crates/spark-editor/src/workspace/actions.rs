@@ -2,6 +2,7 @@
 
 use std::path::{Path, PathBuf};
 
+use spark_devtools::debug::DebugCommand;
 use spark_project::import_profile;
 
 use crate::app::AppAction;
@@ -38,6 +39,13 @@ impl Workspace {
             )
         {
             toasts.info(t("hierarchy.edit_scene"));
+            return None;
+        }
+        let looks_only = matches!(
+            &action,
+            Action::SceneUndo | Action::SceneRedo | Action::Cmd(_) | Action::Toast(..) | Action::Bookmark(..) | Action::ShowTab(_)
+        );
+        if !looks_only && !self.finish_paint(toasts) {
             return None;
         }
         let action_kind = if matches!(action, Action::SceneUndo) { ActionKind::Undo } else { ActionKind::Other };
@@ -198,6 +206,20 @@ impl Workspace {
                     self.save(&path, settings, toasts);
                 }
             }
+            Action::Package(task) => self.package_task(task, toasts),
+            Action::PackageFolder => self.package_folder(toasts),
+            Action::OpenPackage(name) => {
+                let folder = self.project.root.join("packages").join(name);
+                // A file in it opens the folder itself.
+                self.explorer.reveal(&folder.join("package.toml"));
+                self.show_tab(Tab::Explorer);
+            }
+            Action::Git(task) => self.git_task(task, toasts),
+            Action::GitOpen(path) => {
+                if let Some(file) = self.git.file(&self.project.root, &path) {
+                    return self.handle(Action::OpenFile(file), settings, toasts);
+                }
+            }
             Action::SaveAll => {
                 let script = self.docs.iter().any(|d| d.is_dirty() && matches!(d.lang, crate::syntax::Lang::Luau));
                 if self.save_all(toasts) && script && settings.check_on_save && !self.game.is_running() {
@@ -210,13 +232,13 @@ impl Workspace {
                 Some(Tab::MaterialPreview) if self.material_preview.pending() => {
                     toasts.warning(t("surface_study.review"));
                 }
-                Some(tab @ (Tab::MaterialPreview | Tab::AnimationPreview | Tab::ParticlePreview)) => {
+                Some(tab @ (Tab::MaterialPreview | Tab::AnimationPreview | Tab::StateGraph | Tab::ParticlePreview)) => {
                     if let Some(at) = self.dock.find_tab(&tab) {
                         self.dock.remove_tab(at);
                     }
                     self.scene_focus = matches!(
                         self.focused_work(),
-                        Some(Tab::SceneView | Tab::MaterialPreview | Tab::AnimationPreview | Tab::ParticlePreview)
+                        Some(Tab::SceneView | Tab::MaterialPreview | Tab::AnimationPreview | Tab::StateGraph | Tab::ParticlePreview)
                     );
                 }
                 _ => {
@@ -242,6 +264,10 @@ impl Workspace {
                 }
             }
             Action::NewFile(dir) => self.open_dialog(Dialog::NewFile { dir, name: "new.luau".into(), error: None }),
+            Action::NewData(dir) => self.open_dialog(Dialog::NewFile { dir, name: "items.data.toml".into(), error: None }),
+            Action::NewGraph(dir) => self.open_dialog(Dialog::NewFile { dir, name: "material.graph.toml".into(), error: None }),
+            Action::NewMap(dir) => self.open_dialog(Dialog::NewMap(Box::new(super::tilemap::create::Form::new(dir)))),
+            Action::NewInterface(dir) => self.open_dialog(Dialog::NewFile { dir, name: "menu.ui.toml".into(), error: None }),
             Action::NewFolder(dir) => self.open_dialog(Dialog::NewFolder { dir, name: String::new(), error: None }),
             Action::PreviewExport => {
                 if self.dialog.is_none() {
@@ -324,6 +350,8 @@ impl Workspace {
                     self.return_from_play();
                 }
             }
+            // A script that is held by the debugger has to go on before anything else can happen.
+            Action::TogglePause if self.debugger.paused() => self.debugger.go(DebugCommand::Continue),
             Action::TogglePause => {
                 if !self.viewport.play_active() {
                     self.game.toggle_pause();
@@ -332,6 +360,7 @@ impl Workspace {
                 }
             }
             Action::Step => {
+                self.debugger.go(DebugCommand::Continue);
                 if !self.viewport.play_active() {
                     self.game.step();
                 } else {
@@ -339,6 +368,7 @@ impl Workspace {
                 }
             }
             Action::Reload => {
+                self.debugger.go(DebugCommand::Continue);
                 if !self.prepare_play(save_before_run, toasts) {
                     return None;
                 }
@@ -363,7 +393,7 @@ impl Workspace {
                 }
                 self.check(settings, toasts, None);
             }
-            Action::Build => {
+            Action::Build(platform) => {
                 // A palette command or another action in this frame can bypass
                 // the disabled toolbar. Refuse before Build's implicit Save All.
                 if let Some(reason) = self.game.write_blocker() {
@@ -375,7 +405,7 @@ impl Workspace {
                         return None;
                     }
                     self.console.focus_run(None);
-                    match self.game.build(&spark, &self.clock) {
+                    match self.game.build(&spark, platform, &self.clock) {
                         Ok(mut line) => {
                             self.problems.begin(&mut line);
                             self.console.push(line);
@@ -476,6 +506,9 @@ impl Workspace {
             }
             Action::SceneUndo | Action::SceneRedo => {
                 if let Some(doc) = &mut self.scene {
+                    if self.scene_view.paint_history(doc, !matches!(action_kind, ActionKind::Undo)) {
+                        return None;
+                    }
                     let result = if matches!(action_kind, ActionKind::Undo) { doc.undo() } else { doc.redo() };
                     if let Err(e) = result {
                         toasts.error(e);
@@ -597,6 +630,12 @@ impl Workspace {
                 }
             }
             Action::ConfirmLayout => return self.confirm_layout(settings, toasts),
+            Action::ExtensionCommand(key) => {
+                self.extensions.run(&key, self.scene.as_mut());
+            }
+            Action::TrustExtensions(yes) => self.trust_extensions(yes),
+            Action::ReloadExtensions => self.reload_extensions(toasts),
+            Action::NewExtension => self.new_extension(),
             Action::ResetLayout => {
                 self.layout_fit = None;
                 let focused = if tab_visible(&self.dock, &Tab::Viewport) { Some(Tab::Viewport) } else { self.editing_tab() };
@@ -907,7 +946,9 @@ impl Workspace {
         }
         // Explorer and assistant reveals bypass Action::ShowTab.
         match &tab {
-            Tab::SceneView | Tab::MaterialPreview | Tab::AnimationPreview | Tab::ParticlePreview => self.scene_focus = true,
+            Tab::SceneView | Tab::MaterialPreview | Tab::AnimationPreview | Tab::StateGraph | Tab::ParticlePreview => {
+                self.scene_focus = true
+            }
             Tab::Viewport | Tab::Doc(_) | Tab::Asset(_) | Tab::Start => self.scene_focus = false,
             _ => {}
         }
@@ -916,6 +957,7 @@ impl Workspace {
             Tab::SceneView
                 | Tab::MaterialPreview
                 | Tab::AnimationPreview
+                | Tab::StateGraph
                 | Tab::ParticlePreview
                 | Tab::Viewport
                 | Tab::Doc(_)
@@ -936,6 +978,7 @@ impl Workspace {
                     Tab::SceneView
                         | Tab::MaterialPreview
                         | Tab::AnimationPreview
+                        | Tab::StateGraph
                         | Tab::ParticlePreview
                         | Tab::Viewport
                         | Tab::Doc(_)
@@ -946,10 +989,30 @@ impl Workspace {
                 }
             }
             None => match &tab {
-                Tab::Explorer | Tab::History | Tab::Console | Tab::Problems | Tab::Debug | Tab::Profiler | Tab::Scene => {
-                    let near = [Tab::Explorer, Tab::Console, Tab::Problems, Tab::Debug, Tab::Profiler, Tab::Scene]
-                        .iter()
-                        .find_map(|t| self.dock.find_tab(t));
+                Tab::Explorer
+                | Tab::History
+                | Tab::Console
+                | Tab::Problems
+                | Tab::Debug
+                | Tab::Debugger
+                | Tab::Git
+                | Tab::Packages
+                | Tab::Profiler
+                | Tab::Timeline
+                | Tab::Scene => {
+                    let near = [
+                        Tab::Explorer,
+                        Tab::Console,
+                        Tab::Problems,
+                        Tab::Git,
+                        Tab::Debug,
+                        Tab::Debugger,
+                        Tab::Profiler,
+                        Tab::Timeline,
+                        Tab::Scene,
+                    ]
+                    .iter()
+                    .find_map(|t| self.dock.find_tab(t));
                     self.push_near(near, tab);
                 }
                 Tab::Inspector => {
@@ -960,18 +1023,19 @@ impl Workspace {
                         tree.split_right(egui_dock::NodeIndex::root(), 0.76, vec![tab]);
                     }
                 }
-                Tab::Assistant | Tab::ParticlePreview => {
+                Tab::Assistant | Tab::StateGraph | Tab::ParticlePreview => {
                     let mounting_chat = tab == Tab::Assistant;
                     // Preserve the source while discussing code, and preserve
                     // the inspector while working on an object.
-                    let beside_code = mounting_chat && matches!(self.work_tab(),Some(Tab::Doc(path)) if !super::tilemap::is_map(path));
+                    let beside_code = mounting_chat
+                        && matches!(self.work_tab(),Some(Tab::Doc(path)) if !super::tilemap::is_map(path) && !super::file_view::has_view(path));
                     let near = self.dock.find_tab(if beside_code { &Tab::Inspector } else { &Tab::SceneView });
                     self.push_near(near, tab);
                     if mounting_chat {
                         self.assistant_mounted(beside_code);
                     }
                 }
-                Tab::Hierarchy => {
+                Tab::Hierarchy | Tab::Extension(_) => {
                     let near = self.dock.find_tab(&Tab::Inspector);
                     self.push_near(near, tab);
                 }
@@ -1013,6 +1077,7 @@ impl Workspace {
                     let parsed = spark_project::Manifest::parse(&doc.text);
                     self.manifest_saved(parsed, toasts);
                 }
+                self.extensions.saved(path, self.scene.as_mut());
                 if script && settings.check_on_save && !self.game.is_running() {
                     self.check(settings, toasts, None);
                 }

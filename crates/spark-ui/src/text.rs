@@ -39,6 +39,8 @@ pub struct Glyph {
     pub uv_max: Vec2,
     /// How far the pen moves after this glyph.
     pub advance: f32,
+    /// The glyph has its own colors (an emoji): it is not tinted.
+    pub colored: bool,
 }
 
 /// Vertical metrics of a font at a pixel size (raster pixels).
@@ -48,7 +50,7 @@ pub struct LineMetrics {
     pub line_height: f32,
 }
 
-/// All fonts + one shared glyph atlas (RGBA: white with coverage in alpha).
+/// All fonts + one shared glyph atlas (RGBA: white with coverage in alpha, or the linear colors of an emoji).
 pub struct Fonts {
     fonts: Vec<fontdue::Font>,
     font_data: Vec<ShapingFont>,
@@ -72,6 +74,8 @@ pub struct Fonts {
 struct ShapingFont {
     bytes: std::sync::Arc<[u8]>,
     data: harfrust::ShaperData,
+    /// Some glyphs have their own colors.
+    colored: bool,
 }
 
 impl ShapingFont {
@@ -79,7 +83,8 @@ impl ShapingFont {
         // fontdue defaults to face zero for both standalone fonts and TrueType collections.
         let face = harfrust::FontRef::from_index(&bytes, 0).ok()?;
         let data = harfrust::ShaperData::new(&face);
-        Some(Self { bytes, data })
+        let colored = crate::emoji::has_colors(&bytes);
+        Some(Self { bytes, data, colored })
     }
 }
 
@@ -173,6 +178,35 @@ impl Fonts {
             return Ok(id);
         }
         let bytes = spark_types::vfs::read(path).map_err(|e| format!("cannot read font: {e}"))?;
+        self.add(path, bytes)
+    }
+
+    /// The emoji font of the operating system, if it has one the engine can read. The pictures differ between systems.
+    pub fn load_system_emoji(&mut self) -> Option<FontId> {
+        #[cfg(windows)]
+        // A newer version of the font may be installed for the user only.
+        let files = [("LOCALAPPDATA", "Microsoft/Windows/Fonts/seguiemj.ttf"), ("WINDIR", "Fonts/seguiemj.ttf")]
+            .map(|(folder, file)| std::env::var_os(folder).map(PathBuf::from).unwrap_or_default().join(file));
+        #[cfg(target_vendor = "apple")]
+        let files = [PathBuf::from("/System/Library/Fonts/Apple Color Emoji.ttc")];
+        #[cfg(not(any(windows, target_vendor = "apple")))]
+        let files = [
+            PathBuf::from("/usr/share/fonts/truetype/noto/NotoColorEmoji.ttf"),
+            PathBuf::from("/usr/share/fonts/noto/NotoColorEmoji.ttf"),
+            PathBuf::from("/usr/share/fonts/google-noto-color-emoji-fonts/NotoColorEmoji.ttf"),
+            PathBuf::from("/usr/share/fonts/google-noto-emoji/NotoColorEmoji.ttf"),
+        ];
+        files.iter().find_map(|path| {
+            if let Some(&id) = self.paths.get(path) {
+                return Some(id);
+            }
+            // Not a file of the game: past its mods and its package.
+            let bytes = std::fs::read(path).ok()?;
+            self.add(path, bytes).inspect_err(|e| log::warn!("the emoji font of the system: {e}")).ok()
+        })
+    }
+
+    fn add(&mut self, path: &Path, bytes: Vec<u8>) -> Result<FontId, String> {
         let bytes: std::sync::Arc<[u8]> = bytes.into();
         let font = fontdue::Font::from_bytes(bytes.clone(), fontdue::FontSettings::default())
             .map_err(|e| format!("'{}' is not a valid .ttf/.otf font: {e}", path.display()))?;
@@ -184,7 +218,7 @@ impl Fonts {
         Ok(id)
     }
 
-    /// Fonts for characters that a font does not have (Japanese, emoji outlines, ...).
+    /// Fonts for characters that a font does not have (Japanese, emoji, ...).
     pub fn set_fallbacks(&mut self, fonts: Vec<FontId>) {
         self.fallbacks = fonts;
         self.shaped.clear();
@@ -200,6 +234,26 @@ impl Fonts {
     fn font_with(&self, font: FontId, ch: char) -> FontId {
         let has = |f: &FontId| self.fonts.get(f.0 as usize).is_some_and(|f| f.lookup_glyph_index(ch) != 0);
         std::iter::once(font).chain(self.fallbacks.iter().copied()).chain([FontId::DEFAULT]).find(has).unwrap_or(font)
+    }
+
+    /// The font for a whole cluster. A sign that also exists in black and white says with U+FE0F that it is an emoji.
+    fn font_for(&self, font: FontId, cluster: &str) -> FontId {
+        let ch = cluster.chars().next().unwrap_or(' ');
+        if cluster.contains('\u{fe0f}') {
+            let colored = std::iter::once(font).chain(self.fallbacks.iter().copied()).find(|f| {
+                self.font_data.get(f.0 as usize).is_some_and(|d| d.colored)
+                    && self.fonts.get(f.0 as usize).is_some_and(|f| f.lookup_glyph_index(ch) != 0)
+            });
+            if let Some(found) = colored {
+                return found;
+            }
+        }
+        self.font_with(font, ch)
+    }
+
+    fn painted(&self, font: FontId, index: u16, px: u16) -> Option<crate::emoji::Painted> {
+        let data = self.font_data.get(font.0 as usize).filter(|d| d.colored)?;
+        crate::emoji::paint(&data.bytes, index, px)
     }
 
     pub fn contains(&self, font: FontId) -> bool {
@@ -239,26 +293,88 @@ impl Fonts {
         if let Some(g) = self.cache.get(&key) {
             return *g;
         }
+        if let Some(p) = self.painted(font, index, px) {
+            return self.store_painted(key, &p);
+        }
         let (m, bitmap) = self.font(font).rasterize_indexed(index, px as f32);
-        let mut glyph = Glyph {
+        self.store(key, m, &bitmap)
+    }
+
+    /// The same glyph as a distance field, measured at [`crate::distance::FIELD_PX`] pixels.
+    pub(crate) fn field_glyph(&mut self, font: FontId, index: u16) -> Glyph {
+        use crate::distance::{FIELD_PX, SPREAD, field};
+        // No font is drawn this large: the key cannot meet one of a plain glyph.
+        let key = (font.0, index, u16::MAX);
+        if let Some(g) = self.cache.get(&key) {
+            return *g;
+        }
+        // Colors have no distance field: an outline or a glow leaves them as they are.
+        if let Some(p) = self.painted(font, index, FIELD_PX) {
+            return self.store_painted(key, &p);
+        }
+        let (mut m, bitmap) = self.font(font).rasterize_indexed(index, f32::from(FIELD_PX));
+        if m.width == 0 || m.height == 0 {
+            return self.store(key, m, &bitmap);
+        }
+        let (bitmap, width, height) = field(&bitmap, m.width, m.height);
+        (m.width, m.height) = (width, height);
+        m.xmin -= SPREAD as i32;
+        m.ymin -= SPREAD as i32;
+        self.store(key, m, &bitmap)
+    }
+
+    pub(crate) fn field_shaped(&mut self, glyph: ShapedGlyph) -> Glyph {
+        self.field_glyph(glyph.font, glyph.index)
+    }
+
+    /// The font and glyph number that draw `ch`.
+    pub(crate) fn find_glyph(&self, font: FontId, ch: char) -> (FontId, u16) {
+        let font = if self.contains(font) { font } else { FontId::DEFAULT };
+        let found = self.font_with(font, ch);
+        (found, self.font(found).lookup_glyph_index(ch))
+    }
+
+    fn store(&mut self, key: (u32, u16, u16), m: fontdue::Metrics, bitmap: &[u8]) -> Glyph {
+        let glyph = Glyph {
             offset: Vec2::new(m.xmin as f32, -(m.ymin as f32 + m.height as f32)),
             size: Vec2::new(m.width as f32, m.height as f32),
             advance: m.advance_width,
             ..Default::default()
         };
-        if m.width > 0 && m.height > 0 {
-            match self.pack(m.width as u32, m.height as u32) {
+        self.place(key, glyph, m.width, m.height, |i| [255, 255, 255, bitmap[i]])
+    }
+
+    fn store_painted(&mut self, key: (u32, u16, u16), p: &crate::emoji::Painted) -> Glyph {
+        let glyph = Glyph {
+            offset: Vec2::new(p.left as f32, p.top as f32),
+            size: Vec2::new(p.width as f32, p.height as f32),
+            advance: p.advance,
+            colored: true,
+            ..Default::default()
+        };
+        // The atlas is not an sRGB texture.
+        let linear: [u8; 256] =
+            std::array::from_fn(|v| (spark_types::Color::rgb(v as f32 / 255.0, 0.0, 0.0).to_linear()[0] * 255.0 + 0.5) as u8);
+        self.place(key, glyph, p.width, p.height, |i| {
+            let [r, g, b] = [0, 1, 2].map(|c| linear[usize::from(p.pixels[i * 4 + c])]);
+            [r, g, b, p.pixels[i * 4 + 3]]
+        })
+    }
+
+    fn place(&mut self, key: (u32, u16, u16), mut glyph: Glyph, width: usize, height: usize, pixel: impl Fn(usize) -> [u8; 4]) -> Glyph {
+        if width > 0 && height > 0 {
+            match self.pack(width as u32, height as u32) {
                 Some((x, y)) => {
                     let size = self.size();
-                    for row in 0..m.height {
-                        for col in 0..m.width {
+                    for row in 0..height {
+                        for col in 0..width {
                             let i = (((y + row as u32) * size + x + col as u32) * 4) as usize;
-                            self.atlas.pixels[i..i + 4].copy_from_slice(&[255, 255, 255, bitmap[row * m.width + col]]);
+                            self.atlas.pixels[i..i + 4].copy_from_slice(&pixel(row * width + col));
                         }
                     }
                     let s = size as f32;
                     glyph.uv_min = Vec2::new(x as f32 / s, y as f32 / s);
-                    glyph.uv_max = Vec2::new((x + m.width as u32) as f32 / s, (y + m.height as u32) as f32 / s);
+                    glyph.uv_max = Vec2::new((x + width as u32) as f32 / s, (y + height as u32) as f32 / s);
                     self.version += 1;
                 }
                 // Atlas is full: skip drawing this glyph now; the atlas grows (or is rebuilt) next frame.
@@ -290,8 +406,7 @@ impl Fonts {
                 let content = &text[range];
                 let mut segments: Vec<(usize, usize, FontId, Option<Script>)> = Vec::new();
                 for (offset, cluster) in content.grapheme_indices(true) {
-                    let ch = cluster.chars().next().unwrap_or(' ');
-                    let found = self.font_with(font, ch);
+                    let found = self.font_for(font, cluster);
                     let script = cluster.chars().map(|ch| ch.script()).find(|script| !matches!(script, Script::Common | Script::Inherited));
                     if let Some((_, end, previous, previous_script)) = segments.last_mut()
                         && *previous == found
@@ -387,7 +502,7 @@ impl Fonts {
         self.atlas.pixels.fill(0);
     }
 
-    /// RGBA atlas image (white, coverage in alpha). Not sRGB-encoded.
+    /// RGBA atlas image (white or the colors of an emoji, coverage in alpha). Not sRGB-encoded.
     pub fn atlas(&self) -> &ImageData {
         &self.atlas
     }
@@ -396,6 +511,118 @@ impl Fonts {
     pub fn version(&self) -> u64 {
         self.version
     }
+}
+
+/// A text drawn into a picture of its own (see [`Fonts::image`]).
+#[derive(Clone, Copy, Debug)]
+pub struct TextImage {
+    pub font: FontId,
+    /// Font size in pixels.
+    pub px: u16,
+    /// Wraps lines longer than this many pixels.
+    pub width: Option<f32>,
+    /// 0 = left, 0.5 = centered, 1 = right.
+    pub align: f32,
+    pub line_height: f32,
+    pub color: spark_types::Color,
+    /// Width of the rim around the letters (pixels).
+    pub rim: u32,
+    pub rim_color: spark_types::Color,
+}
+
+/// Largest side of a text picture.
+const MAX_TEXT_IMAGE: usize = 4096;
+
+impl Fonts {
+    /// Draws a text into a new image just large enough for it. The color of the letters fills their surroundings too, so
+    /// the edges stay clean when the image is made smaller.
+    pub fn image(&mut self, text: &str, spec: &TextImage) -> ImageData {
+        let font = if self.contains(spec.font) { spec.font } else { FontId::DEFAULT };
+        let px = spec.px;
+        let metrics = self.line_metrics(font, px);
+        let step = metrics.line_height * spec.line_height;
+        let lines = wrap_lines(text, spec.width, |s| self.shape(s, font, px).width);
+        let shaped: Vec<ShapedLine> = lines.iter().map(|line| self.shape(line, font, px)).collect();
+        let wide = shaped.iter().map(|l| l.width).fold(1.0, f32::max);
+        // Two pixels of air: neighbouring texels of the border must stay empty in the smaller mips.
+        let margin = spec.rim as usize + 2;
+        let width = (wide.ceil() as usize + margin * 2).min(MAX_TEXT_IMAGE);
+        let height = ((step * (shaped.len().max(1) - 1) as f32 + metrics.line_height).ceil() as usize + margin * 2).min(MAX_TEXT_IMAGE);
+        let mut cover = vec![0u8; width * height];
+        let mut painted = Vec::new();
+        for (n, line) in shaped.iter().enumerate() {
+            let left = margin as f32 + (wide - line.width) * spec.align;
+            let base = margin as f32 + step * n as f32 + metrics.ascent;
+            for glyph in &line.glyphs {
+                if let Some(p) = self.painted(glyph.font, glyph.index, px) {
+                    let x = (left + glyph.origin.x).round() as i64 + i64::from(p.left);
+                    let y = (base + glyph.origin.y).round() as i64 + i64::from(p.top);
+                    painted.push((x, y, p));
+                    continue;
+                }
+                let (m, bitmap) = self.font(glyph.font).rasterize_indexed(glyph.index, f32::from(px));
+                let x = (left + glyph.origin.x).round() as i64 + m.xmin as i64;
+                let y = (base + glyph.origin.y).round() as i64 - (m.ymin as i64 + m.height as i64);
+                for (i, &c) in bitmap.iter().enumerate() {
+                    let (px, py) = (x + (i % m.width) as i64, y + (i / m.width) as i64);
+                    if c > 0 && (0..width as i64).contains(&px) && (0..height as i64).contains(&py) {
+                        let at = py as usize * width + px as usize;
+                        cover[at] = cover[at].max(c);
+                    }
+                }
+            }
+        }
+        let rim = if spec.rim > 0 { grow(&cover, width, height, spec.rim as usize) } else { Vec::new() };
+        let (ink, edge) = (spec.color, spec.rim_color);
+        let byte = |v: f32| (v.clamp(0.0, 1.0) * 255.0 + 0.5) as u8;
+        let mut pixels = Vec::with_capacity(width * height * 4);
+        for (i, &c) in cover.iter().enumerate() {
+            let letter = f32::from(c) / 255.0 * ink.a;
+            let around = rim.get(i).map_or(0.0, |&r| f32::from(r) / 255.0 * edge.a);
+            let alpha = letter + around * (1.0 - letter);
+            let share = if alpha > 0.0 { letter / alpha } else { f32::from(u8::from(rim.is_empty())) };
+            let mix = |a: f32, b: f32| byte(b + (a - b) * share);
+            pixels.extend_from_slice(&[mix(ink.r, edge.r), mix(ink.g, edge.g), mix(ink.b, edge.b), byte(alpha)]);
+        }
+        for (left, top, p) in &painted {
+            for (i, &[r, g, b, a]) in p.pixels.as_chunks::<4>().0.iter().enumerate() {
+                let (x, y) = (left + (i % p.width) as i64, top + (i / p.width) as i64);
+                if a > 0 && (0..width as i64).contains(&x) && (0..height as i64).contains(&y) {
+                    let at = (y as usize * width + x as usize) * 4;
+                    let (over, under) = (f32::from(a) / 255.0 * ink.a, f32::from(pixels[at + 3]) / 255.0);
+                    let alpha = over + under * (1.0 - over);
+                    for (c, v) in [r, g, b].into_iter().enumerate() {
+                        let mixed = (f32::from(v) * over + f32::from(pixels[at + c]) * under * (1.0 - over)) / alpha.max(1e-6);
+                        pixels[at + c] = (mixed + 0.5) as u8;
+                    }
+                    pixels[at + 3] = byte(alpha);
+                }
+            }
+        }
+        ImageData::new(width as u32, height as u32, pixels)
+    }
+}
+
+/// Coverage spread `radius` pixels outwards, with a soft border.
+fn grow(cover: &[u8], width: usize, height: usize, radius: usize) -> Vec<u8> {
+    let reach = radius as i64;
+    let disk: Vec<(i64, i64, f32)> = (-reach..=reach)
+        .flat_map(|y| (-reach..=reach).map(move |x| (x, y)))
+        .map(|(x, y)| (x, y, (radius as f32 + 0.5 - ((x * x + y * y) as f32).sqrt()).clamp(0.0, 1.0)))
+        .filter(|d| d.2 > 0.0)
+        .collect();
+    let mut out = vec![0u8; cover.len()];
+    for (i, &c) in cover.iter().enumerate().filter(|(_, c)| **c > 0) {
+        let (x, y) = ((i % width) as i64, (i / width) as i64);
+        for &(dx, dy, w) in &disk {
+            let (px, py) = (x + dx, y + dy);
+            if (0..width as i64).contains(&px) && (0..height as i64).contains(&py) {
+                let at = py as usize * width + px as usize;
+                out[at] = out[at].max((f32::from(c) * w) as u8);
+            }
+        }
+    }
+    out
 }
 
 /// Splits `text` into lines at `\n` and, if `max_width` is set, wraps words so no line is wider.

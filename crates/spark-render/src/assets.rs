@@ -2,7 +2,7 @@
 
 use std::collections::HashMap;
 
-use spark_core::texture_import::{self, TextureMips};
+use spark_core::texture_import;
 use spark_core::{Assets, Color, CubemapId, ImageData, MeshId, TextureId};
 use wgpu::util::DeviceExt;
 
@@ -23,13 +23,14 @@ impl Renderer {
         self.cubemaps.clear();
         self.cubemap_uids.clear();
         self.data_textures.clear();
+        self.stream = Default::default();
         self.normal_mapped_groups.clear();
         self.sheen_groups.clear();
         self.shaders.clear();
         self.skinning = None;
         self.ibl.key = None;
         self.ibl.last_frame = None;
-        self.frame_group_stale = true;
+        self.frame_group_epoch += 1;
     }
 
     /// GPU payload bytes currently owned for game meshes and textures, including mip levels.
@@ -39,7 +40,10 @@ impl Renderer {
             .meshes
             .iter()
             .flatten()
-            .map(|mesh| mesh.vertices.size() + mesh.indices.size() + mesh.sheen_uvs.as_ref().map_or(0, wgpu::Buffer::size))
+            .map(|mesh| {
+                let more = mesh.sheen_uvs.iter().chain(mesh.uv2.iter().map(|(uvs, _)| uvs)).map(wgpu::Buffer::size).sum::<u64>();
+                mesh.vertices.size() + mesh.indices.size() + more
+            })
             .sum();
         let textures = self
             .textures
@@ -71,8 +75,8 @@ impl Renderer {
             old_textures = self.texture_uids.drain(..).zip(self.textures.drain(..)).collect();
             old_cubemaps = self.cubemap_uids.drain(..).zip(self.cubemaps.drain(..)).collect();
             // The shader bindings and the sky refer to the old numbers.
-            self.frame_group_key = (None, None, None, 0, 0, 0);
-            self.frame_group_stale = true;
+            self.frame_group_key = Default::default();
+            self.frame_group_epoch += 1;
             self.normal_mapped_groups.clear();
             self.sheen_groups.clear();
             self.shaders.clear();
@@ -98,7 +102,7 @@ impl Renderer {
                 continue;
             }
             self.uploads += 1;
-            let gpu = upload_mesh(&self.device, data, assets.mesh_version(id), assets.mesh_sheen_uvs(id));
+            let gpu = upload_mesh(&self.device, data, assets.mesh_version(id), assets.mesh_sheen_uvs(id), assets.mesh_uv2(id));
             self.meshes.push(gpu);
         }
         // Meshes edited in place (skinned models, procedural edits): rewrite their buffers, or make new ones when the
@@ -135,11 +139,15 @@ impl Renderer {
                         if !same_mesh || gpu.sheen_uvs.is_some() != uvs.is_some() {
                             gpu.sheen_uvs = upload_sheen_uvs(&self.device, uvs);
                         }
+                        let uv2 = assets.mesh_uv2(id);
+                        if !same_mesh || gpu.uv2.is_some() != uv2.is_some() {
+                            gpu.uv2 = upload_uv2(&self.device, data, uv2);
+                        }
                         gpu.has_alpha = data.vertices.iter().any(|v| v.color[3] < 1.0);
                         self.queue.write_buffer(&gpu.vertices, 0, bytemuck::cast_slice(&data.vertices));
                         self.queue.write_buffer(&gpu.indices, 0, bytemuck::cast_slice(&data.indices));
                     }
-                    _ => *slot = upload_mesh(&self.device, data, version, assets.mesh_sheen_uvs(id)),
+                    _ => *slot = upload_mesh(&self.device, data, version, assets.mesh_sheen_uvs(id), assets.mesh_uv2(id)),
                 }
             }
         }
@@ -154,8 +162,7 @@ impl Renderer {
                 self.textures.push(gpu);
                 continue;
             }
-            let path = assets.texture_path(id);
-            let gpu = self.upload_image(image, assets.texture_mips(id), path.as_deref());
+            let gpu = self.upload_image(assets, id, image, self.first_level(assets, id, None));
             self.textures.push(gpu);
         }
         if assets.texture_edits() != self.texture_edits {
@@ -192,7 +199,7 @@ impl Renderer {
     }
 }
 
-fn texture_payload(texture: &wgpu::Texture) -> u64 {
+pub(crate) fn texture_payload(texture: &wgpu::Texture) -> u64 {
     let format = texture.format();
     let (bw, bh) = format.block_dimensions();
     let bytes = u64::from(format.block_copy_size(None).unwrap_or(0));
@@ -237,7 +244,8 @@ pub(crate) fn packed_upload(format: texture_import::Format, bc_supported: bool) 
 impl Renderer {
     /// The shared colour slot feeds albedo, emissive, sprites and custom textures. Linear maps get
     /// separate views via `ensure_data_texture`, even when the material uses the same id twice.
-    fn upload_image(&mut self, image: &ImageData, imported: Option<&TextureMips>, path: Option<&str>) -> GpuTexture {
+    /// `level`: how many of the finest levels to leave out at first.
+    fn upload_image(&mut self, assets: &Assets, id: TextureId, image: &ImageData, level: u32) -> GpuTexture {
         self.uploads += 1;
         let max = self.device.limits().max_texture_dimension_2d;
         let invalid = image.validate().err();
@@ -247,7 +255,7 @@ impl Renderer {
                 None => log::error!("texture {}x{} is not supported (max {max}x{max}); using magenta", image.width, image.height),
             }
             let magenta = ImageData::solid(Color::hex(0xff00ff));
-            upload_texture(
+            return upload_texture(
                 &self.device,
                 &self.queue,
                 &self.texture_layout,
@@ -256,68 +264,61 @@ impl Renderer {
                 &magenta,
                 COLOR_FORMAT,
                 None,
-            )
-        } else if let Some(mips) = imported {
+            );
+        }
+        if assets.is_storage_texture(id) {
+            let texture = crate::compute::storage_texture(&self.device, image.width, image.height);
+            let mut gpu = bind_texture(&self.device, &self.texture_layout, &self.texture_samplers, &self.flat_normal, texture);
+            gpu.has_alpha = false;
+            return gpu;
+        }
+        if assets.is_render_target(id) {
+            let texture = crate::views::target_texture(&self.device, image.width, image.height);
+            let mut gpu = bind_texture(&self.device, &self.texture_layout, &self.texture_samplers, &self.flat_normal, texture);
+            // A camera with a transparent background leaves holes; the material decides whether they show.
+            gpu.has_alpha = false;
+            return gpu;
+        }
+        let (texture, fallback) = self.color_texture(assets, id, image, level, true);
+        if let Some(reason) = fallback {
+            log::warn!(
+                "texture '{}' is stored as {}, but the {reason}: uploading uncompressed pixels",
+                assets.texture_path(id).as_deref().unwrap_or("<runtime image>"),
+                assets.texture_mips(id).map_or("", |m| m.format.label())
+            );
+        }
+        let mut gpu = bind_texture(&self.device, &self.texture_layout, &self.texture_samplers, &self.flat_normal, texture);
+        gpu.fallback = fallback;
+        if assets.texture_mips(id).is_none_or(|m| m.format.two_channel()) {
+            // One scan at upload, not per draw. Fully opaque RGBA8 stays opaque at every generated mip.
+            gpu.has_alpha = !image.is_hdr() && image.pixels.as_chunks::<4>().0.iter().any(|p| p[3] != 255);
+        }
+        gpu
+    }
+
+    /// The colour copy of a valid image without its `level` finest levels, and why it is not compressed as imported.
+    pub(crate) fn color_texture(
+        &self,
+        assets: &Assets,
+        id: TextureId,
+        image: &ImageData,
+        level: u32,
+        start: bool,
+    ) -> (wgpu::Texture, Option<&'static str>) {
+        let mut fallback = None;
+        if let Some(mips) = assets.texture_mips(id) {
             let packed = mips.format != texture_import::Format::None && !mips.blocks.is_empty();
             let bc = self.device.features().contains(wgpu::Features::TEXTURE_COMPRESSION_BC);
             let plan = packed_upload(if packed { mips.format } else { texture_import::Format::None }, bc);
-            if let Some(reason) = plan.fallback {
-                log::warn!(
-                    "texture '{}' is stored as {}, but the {reason}: uploading uncompressed pixels",
-                    path.unwrap_or("<runtime image>"),
-                    mips.format.label()
-                );
-            }
+            fallback = plan.fallback;
             // Neither the XY blocks nor the normalized vector tail are colour. Keep the original
             // blue and alpha and build sRGB mips as for a source image without an import cache.
-            if mips.format.two_channel() {
-                let mut color = self.upload_color(image);
-                color.fallback = plan.fallback;
-                return color;
+            if !mips.format.two_channel() {
+                return (self.chain_texture("spark imported texture", image, plan.format, mips, level), fallback);
             }
-            let compressed = packed && plan.fallback.is_none();
-            let rgba;
-            let format = plan.format;
-            let bytes = if compressed {
-                mips.blocks.as_slice()
-            } else {
-                rgba = [&image.pixels[..], &mips.rgba_tail[..]].concat();
-                rgba.as_slice()
-            };
-            let texture = self.device.create_texture_with_data(
-                &self.queue,
-                &wgpu::TextureDescriptor {
-                    label: Some("spark imported texture"),
-                    size: extent((image.width, image.height)),
-                    mip_level_count: texture_import::levels(image.width, image.height).count() as u32,
-                    sample_count: 1,
-                    dimension: wgpu::TextureDimension::D2,
-                    format,
-                    usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
-                    view_formats: &[],
-                },
-                wgpu::util::TextureDataOrder::LayerMajor,
-                bytes,
-            );
-            let mut gpu = bind_texture(&self.device, &self.texture_layout, &self.texture_samplers, &self.flat_normal, texture);
-            gpu.fallback = plan.fallback;
-            gpu
-        } else {
-            self.upload_color(image)
         }
-    }
-
-    fn upload_color(&self, image: &ImageData) -> GpuTexture {
-        upload_texture(
-            &self.device,
-            &self.queue,
-            &self.texture_layout,
-            &self.texture_samplers,
-            &self.flat_normal,
-            image,
-            COLOR_FORMAT,
-            Some(&self.mip_gen),
-        )
+        let format = if image.is_hdr() { HDR_FORMAT } else { COLOR_FORMAT };
+        (self.drawn_texture("spark texture", image, format, crate::mips::MipMode::Color, level, start), fallback)
     }
 
     /// Textures that were freed: their GPU copy goes, with everything that holds on to it.
@@ -345,8 +346,8 @@ impl Renderer {
                 continue;
             }
             let Some(image) = assets.texture(id) else { continue };
-            let path = assets.texture_path(id);
-            let gpu = self.upload_image(image, assets.texture_mips(id), path.as_deref());
+            // A picture that changes while the game runs (a video, a drawing) may do so again: it comes whole at once.
+            let gpu = self.upload_image(assets, id, image, 0);
             self.textures[i] = gpu;
             let old = std::mem::replace(&mut self.texture_uids[i], uid);
             self.data_textures.retain(|(u, _), _| *u != old);
@@ -399,8 +400,13 @@ impl Renderer {
         if self.data_textures.contains_key(&key) {
             return;
         }
+        self.make_data_texture(assets, t, role, 0, false);
+    }
+
+    pub(crate) fn make_data_texture(&mut self, assets: &Assets, t: usize, role: MapRole, level: u32, start: bool) {
+        let id = TextureId(t as u32);
         let max = self.device.limits().max_texture_dimension_2d;
-        let Some(image) = assets.texture(TextureId(t as u32)).filter(|i| i.validate().is_ok() && i.width > 0 && i.height > 0) else {
+        let Some(image) = assets.texture(id).filter(|i| i.validate().is_ok() && i.width > 0 && i.height > 0) else {
             return;
         };
         if image.width > max || image.height > max {
@@ -408,44 +414,17 @@ impl Renderer {
         }
         self.uploads += 1;
         let bc = self.device.features().contains(wgpu::Features::TEXTURE_COMPRESSION_BC);
-        let rgba;
-        let (format, bytes) = match data_mip_upload(assets, TextureId(t as u32), role, bc) {
-            DataMipUpload::Bc5(blocks) => (wgpu::TextureFormat::Bc5RgUnorm, blocks),
-            DataMipUpload::RgbaTail(tail) => {
-                rgba = [&image.pixels[..], tail].concat();
-                (DATA_FORMAT, rgba.as_slice())
-            }
-            DataMipUpload::Generate(mode) => {
-                let texture = crate::mips::texture_with_mips(
-                    &self.device,
-                    &self.queue,
-                    &self.mip_gen,
-                    "spark data texture",
-                    (image.width, image.height, 1),
-                    if role == MapRole::SheenColor { COLOR_FORMAT } else { DATA_FORMAT },
-                    mode,
-                    &image.pixels,
-                );
-                self.data_textures.insert(key, texture.create_view(&Default::default()));
-                return;
+        let label = "spark data texture";
+        let texture = match (data_mip_upload(assets, id, role, bc), assets.texture_data_mips(id)) {
+            (DataMipUpload::Bc5(_), Some(mips)) => self.chain_texture(label, image, wgpu::TextureFormat::Bc5RgUnorm, mips, level),
+            (DataMipUpload::RgbaTail(_), Some(mips)) => self.chain_texture(label, image, DATA_FORMAT, mips, level),
+            (upload, _) => {
+                let mode = if let DataMipUpload::Generate(mode) = upload { mode } else { crate::mips::MipMode::Data };
+                let format = if role == MapRole::SheenColor { COLOR_FORMAT } else { DATA_FORMAT };
+                self.drawn_texture(label, image, format, mode, level, start)
             }
         };
-        let texture = self.device.create_texture_with_data(
-            &self.queue,
-            &wgpu::TextureDescriptor {
-                label: Some("spark data texture"),
-                size: extent((image.width, image.height)),
-                mip_level_count: texture_import::levels(image.width, image.height).count() as u32,
-                sample_count: 1,
-                dimension: wgpu::TextureDimension::D2,
-                format,
-                usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
-                view_formats: &[],
-            },
-            wgpu::util::TextureDataOrder::LayerMajor,
-            bytes,
-        );
-        self.data_textures.insert(key, texture.create_view(&Default::default()));
+        self.data_textures.insert((self.texture_uids[t], role), texture.create_view(&Default::default()));
     }
 
     /// Textures that went up as uncompressed pixels because the device cannot sample their imported block chain:
@@ -454,17 +433,25 @@ impl Renderer {
     pub fn uncompressed_fallbacks(&self) -> Vec<(u32, &'static str)> {
         self.textures.iter().enumerate().filter_map(|(index, texture)| texture.fallback.map(|reason| (index as u32, reason))).collect()
     }
+}
 
+/// The normal maps that went up with two channels. Of `Renderer` only what several threads may read.
+pub(crate) struct NormalMaps<'a> {
+    pub(crate) views: &'a HashMap<(u64, MapRole), wgpu::TextureView>,
+    /// The device reads block-compressed textures.
+    pub(crate) bc: bool,
+}
+
+impl NormalMaps<'_> {
     /// Rebuild z only for an actual two-channel normal. On a cold cache the batch is built
     /// before the texture is uploaded, so use the same decision as `ensure_data_texture`.
-    pub(crate) fn normal_map_is_two_channel(&self, assets: &Assets, texture: Option<usize>) -> bool {
+    pub(crate) fn two_channel(&self, assets: &Assets, texture: Option<usize>) -> bool {
         let Some(t) = texture else { return false };
         let id = TextureId(t as u32);
-        if let Some(view) = self.data_textures.get(&(assets.texture_uid(id), MapRole::Normal)) {
+        if let Some(view) = self.views.get(&(assets.texture_uid(id), MapRole::Normal)) {
             return view.texture().format() == wgpu::TextureFormat::Bc5RgUnorm;
         }
-        let bc = self.device.features().contains(wgpu::Features::TEXTURE_COMPRESSION_BC);
-        matches!(data_mip_upload(assets, id, MapRole::Normal, bc), DataMipUpload::Bc5(_))
+        matches!(data_mip_upload(assets, id, MapRole::Normal, self.bc), DataMipUpload::Bc5(_))
     }
 }
 
@@ -478,7 +465,7 @@ pub(crate) fn upload_cube(device: &wgpu::Device, queue: &wgpu::Queue, mip_gen: &
         mip_gen,
         "spark sky cubemap",
         (size, size, 6),
-        COLOR_FORMAT,
+        if faces[0].is_hdr() { HDR_FORMAT } else { COLOR_FORMAT },
         crate::mips::MipMode::Color,
         &data,
     );
@@ -499,6 +486,8 @@ pub(crate) fn upload_texture(
     format: wgpu::TextureFormat,
     mips: Option<&crate::mips::MipGen>,
 ) -> GpuTexture {
+    // Light above white needs floats; the mips are averaged in linear light either way.
+    let format = if image.is_hdr() { HDR_FORMAT } else { format };
     let texture = match mips {
         // A full chain is drawn on the GPU (colors only: `format` is the sRGB color format then).
         Some(mip_gen) => crate::mips::texture_with_mips(
@@ -529,11 +518,11 @@ pub(crate) fn upload_texture(
     };
     let mut gpu = bind_texture(device, layout, samplers, flat, texture);
     // One scan at upload, not per draw. Fully opaque RGBA8 stays opaque at every generated mip.
-    gpu.has_alpha = image.pixels.as_chunks::<4>().0.iter().any(|p| p[3] != 255);
+    gpu.has_alpha = !image.is_hdr() && image.pixels.as_chunks::<4>().0.iter().any(|p| p[3] != 255);
     gpu
 }
 
-fn bind_texture(
+pub(crate) fn bind_texture(
     device: &wgpu::Device,
     layout: &wgpu::BindGroupLayout,
     samplers: &[wgpu::Sampler; 4],
@@ -551,6 +540,10 @@ fn bind_texture(
                 wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::TextureView(&flat.normal) },
                 wgpu::BindGroupEntry { binding: 3, resource: wgpu::BindingResource::TextureView(&flat.orm) },
                 wgpu::BindGroupEntry { binding: 4, resource: wgpu::BindingResource::TextureView(&flat.white) },
+                wgpu::BindGroupEntry { binding: 5, resource: wgpu::BindingResource::TextureView(&flat.white) },
+                wgpu::BindGroupEntry { binding: 6, resource: wgpu::BindingResource::TextureView(&flat.white) },
+                wgpu::BindGroupEntry { binding: 7, resource: wgpu::BindingResource::TextureView(&flat.normal) },
+                wgpu::BindGroupEntry { binding: 8, resource: flat.uv_maps.as_entire_binding() },
             ],
         })
     };
@@ -577,21 +570,48 @@ fn upload_sheen_uvs(device: &wgpu::Device, uvs: Option<&[[f32; 4]]>) -> Option<w
     }))
 }
 
+fn upload_uv2(device: &wgpu::Device, data: &spark_core::mesh::MeshData, uvs: Option<&[[f32; 2]]>) -> Option<(wgpu::Buffer, f32)> {
+    let uvs = uvs?;
+    let buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+        label: Some("spark second UVs"),
+        contents: bytemuck::cast_slice(uvs),
+        usage: wgpu::BufferUsages::VERTEX,
+    });
+    Some((buffer, crate::texture_stream::uv_density(data, |i| uvs[i])))
+}
+
+/// A material's mapping as the surface shader reads it (`SparkUvMaps`).
+pub(crate) fn uv_maps_buffer(device: &wgpu::Device, maps: spark_core::material::MapUvs) -> wgpu::Buffer {
+    device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+        label: Some("spark map coordinates"),
+        contents: bytemuck::cast_slice(&maps.table().rows()),
+        usage: wgpu::BufferUsages::UNIFORM,
+    })
+}
+
 /// GPU buffers of a mesh; `None` for an empty one.
-fn upload_mesh(device: &wgpu::Device, data: &spark_core::mesh::MeshData, version: u64, uvs: Option<&[[f32; 4]]>) -> Option<GpuMesh> {
+fn upload_mesh(
+    device: &wgpu::Device,
+    data: &spark_core::mesh::MeshData,
+    version: u64,
+    uvs: Option<&[[f32; 4]]>,
+    uv2: Option<&[[f32; 2]]>,
+) -> Option<GpuMesh> {
     (!data.vertices.is_empty() && !data.indices.is_empty()).then(|| GpuMesh {
         sheen_uvs: upload_sheen_uvs(device, uvs),
+        uv2: upload_uv2(device, data, uv2),
         vertices: device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
             label: Some("spark vertices"),
             contents: bytemuck::cast_slice(&data.vertices),
-            usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::STORAGE,
+            usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::COPY_SRC | wgpu::BufferUsages::STORAGE,
         }),
         indices: device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
             label: Some("spark indices"),
             contents: bytemuck::cast_slice(&data.indices),
-            usage: wgpu::BufferUsages::INDEX | wgpu::BufferUsages::COPY_DST,
+            usage: wgpu::BufferUsages::INDEX | wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::COPY_SRC,
         }),
         index_count: data.indices.len() as u32,
+        uv_density: crate::texture_stream::uv_density(data, |i| data.vertices[i].uv),
         grid: None,
         vertex_count: data.vertices.len(),
         has_alpha: data.vertices.iter().any(|v| v.color[3] < 1.0),

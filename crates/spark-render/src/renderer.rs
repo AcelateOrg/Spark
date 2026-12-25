@@ -11,10 +11,10 @@ use crate::init::*;
 use crate::limits::GpuProfile;
 use crate::resources::*;
 use crate::stats::*;
-use crate::uniforms::*;
 /// Draws a [`World`] to a window or to an image.
-/// Texture bind group key of materials with maps: (base texture, normal map, orm map, emissive map, nearest).
-pub(crate) type MaterialMapsKey = (Option<usize>, Option<usize>, Option<usize>, Option<usize>, bool);
+/// Texture bind group key of materials with maps: (base texture, normal map, orm map, emissive map, fine maps, nearest).
+pub(crate) type MaterialMapsKey =
+    (Option<usize>, Option<usize>, Option<usize>, Option<usize>, FineMaps, spark_core::material::MapUvs, bool);
 
 pub struct Renderer {
     pub(crate) instance: wgpu::Instance,
@@ -25,6 +25,9 @@ pub struct Renderer {
     pub(crate) gpu_profile: GpuProfile,
     pub(crate) surface: Option<SurfaceState>,
     pub(crate) surface_factory: Option<SurfaceFactory>,
+    /// The other windows of the game.
+    pub(crate) windows: crate::windows::WindowSurfaces,
+    pub(crate) hdr: crate::hdr::Output,
     pub(crate) width: u32,
     pub(crate) height: u32,
 
@@ -35,6 +38,8 @@ pub struct Renderer {
     /// every frame: its header carries the grid size, so it is never left as an unwritten buffer.
     pub(crate) clusters_buffer: wgpu::Buffer,
     pub(crate) frame_bind_group: wgpu::BindGroup,
+    /// The same with the layers in it, while see-through surfaces are kept as layers.
+    pub(crate) layered_bind_group: Option<wgpu::BindGroup>,
     pub(crate) object_layout: wgpu::BindGroupLayout,
     pub(crate) object_buffer: wgpu::Buffer,
     /// One u32 per draw reference, not per object (group 1 binding 1).
@@ -58,7 +63,29 @@ pub struct Renderer {
     pub(crate) ibl: crate::ibl::Ibl,
     /// Screen-space reflection history (group 0, bindings 11 and 12; see `ssr.rs`).
     pub(crate) ssr: crate::ssr::Ssr,
+    /// The post effects of this frame: the game's own with the zones around the camera over them.
+    pub(crate) postfx: spark_core::render::PostProcessing,
+    /// What is special about the picture being drawn (see `views.rs`).
+    pub(crate) shot: crate::views::Shot,
+    /// State of the cameras besides the main one, by view id.
+    pub(crate) views: HashMap<u64, crate::views::ViewState>,
+    /// The level changed since the main camera last drew.
+    pub(crate) level_fresh: bool,
+    /// Large textures are on the GPU only as fine as they are seen.
+    pub(crate) streaming: bool,
+    pub(crate) stream: crate::texture_stream::Stream,
+    pub(crate) outlines: Option<crate::outline::Outlines>,
+    /// View-projection of this picture without the shift of temporal antialiasing, and whether it is orthographic.
+    pub(crate) plain_view_proj: Mat4,
+    pub(crate) plain_ortho: bool,
+    /// Uid of the texture the color table effect is bound to.
+    pub(crate) lut_bound: Option<u64>,
+    pub(crate) resolution: crate::resolution::ResolutionControl,
     pub(crate) decals: crate::decals::Decals,
+    /// Pictures of decals, light cookies and light profiles.
+    pub(crate) images: crate::images::ImageLayers,
+    /// Lamp faces and decals the surface shader looks up by number.
+    pub(crate) records_buffer: wgpu::Buffer,
     pub(crate) ssgi: crate::ssgi::Ssgi,
     /// The opaque scene copy transmissive surfaces refract (group 0, binding 16; see `transmission.rs`).
     pub(crate) transmission: crate::transmission::Transmission,
@@ -72,18 +99,16 @@ pub struct Renderer {
     pub(crate) probe_frame_bind_group: wgpu::BindGroup,
     /// What `frame_bind_group` was built with: shadow map size * 8 + cascades (None = dummy), sky cubemap,
     /// light shadow face size, IBL generation, SSR + GI generation, transmission generation.
-    pub(crate) frame_group_key: (Option<u32>, Option<usize>, Option<u32>, u64, u64, u64),
+    pub(crate) frame_group_key: FrameGroupKey,
     /// One-layer map bound when no light casts shadows.
-    pub(crate) light_shadow_dummy: LightShadowMap,
-    pub(crate) light_shadow: Option<LightShadowMap>,
-    pub(crate) light_slots: [Option<LightSlot>; MAX_SHADOWED],
-    /// Round robin over the slots (`RenderSettings::light_shadow_updates`).
-    pub(crate) light_shadow_cursor: usize,
-    /// SHADOW_FACES view-projections, `light_shadow_stride` bytes apart (dynamic offsets).
+    pub(crate) light_shadow_dummy: ShadowMap,
+    pub(crate) lamp_shadows: crate::lamp_shadows::LampShadows,
+    /// View-projections of the lamp tiles drawn this frame, `light_shadow_stride` bytes apart (dynamic offsets).
     pub(crate) light_shadow_buffer: wgpu::Buffer,
     pub(crate) light_shadow_stride: u64,
     pub(crate) light_shadow_bind_group: wgpu::BindGroup,
     pub(crate) light_shadow_pipeline: wgpu::RenderPipeline,
+    pub(crate) tile_clear_pipeline: wgpu::RenderPipeline,
     pub(crate) masked_shadow_pipeline: wgpu::RenderPipeline,
     pub(crate) light_batches: Vec<Batch3>,
     /// Which rendered light (index into this frame's render list) each of `light_batches` belongs to.
@@ -106,6 +131,23 @@ pub struct Renderer {
     /// Group 3 (surface) / group 1 (post): params, texture1, texture2, linear + nearest samplers.
     pub(crate) shader_layout: wgpu::BindGroupLayout,
     pub(crate) mesh_pipeline_layout: wgpu::PipelineLayout,
+    /// `None` where the GPU has no room for them.
+    pub(crate) layers: Option<crate::layers::Layers>,
+    /// `None` on a device without ray queries.
+    pub(crate) tracer: Option<crate::raytrace::Tracer>,
+    /// Said once that a game asked for rays in vain.
+    pub(crate) rays_missed: bool,
+    /// The mirrors of the camera that is drawn now.
+    pub(crate) mirrors: crate::mirrors::Mirrors,
+    /// Those of the other cameras, by the number of the view.
+    pub(crate) view_mirrors: std::collections::HashMap<u64, crate::mirrors::Mirrors>,
+    pub(crate) lightmaps: crate::lightmap::Lightmaps,
+    /// Made when a game first turns the clouds on.
+    pub(crate) clouds: Option<crate::clouds::Kit>,
+    pub(crate) cloud_view: crate::clouds::CloudView,
+    /// A white pixel: no cloud takes light away.
+    pub(crate) cloud_shadow_off: wgpu::TextureView,
+    pub(crate) compute: crate::compute::Compute,
     pub(crate) post_layout: wgpu::BindGroupLayout,
     pub(crate) post_pipeline_layout: wgpu::PipelineLayout,
     pub(crate) default_surface: GpuShader,
@@ -124,14 +166,25 @@ pub struct Renderer {
     pub(crate) mip_gen: crate::mips::MipGen,
     pub(crate) skinning: Option<crate::skinning::Skinning>,
     pub(crate) particle_compute: Option<crate::particle_compute::ParticleCompute>,
+    /// Strands of hair and fur; made with the first of them.
+    pub(crate) hair: Option<Box<crate::hair::HairPass>>,
 
     pub(crate) canvas_buffer: wgpu::Buffer,
     /// Occluder segments as `vec4` (ax, ay, bx, by), read by the canvas shadow compute shader.
     pub(crate) canvas_occluders: wgpu::Buffer,
     pub(crate) canvas_bind_group: wgpu::BindGroup,
+    pub(crate) canvas_layout: wgpu::BindGroupLayout,
+    pub(crate) canvas_shadow_view: wgpu::TextureView,
+    /// Looks of the shaped boxes of the frame (`spark_core::shape::ShapeRecord`).
+    pub(crate) canvas_shapes: wgpu::Buffer,
+    /// Records of the particles the canvas shader moves.
+    pub(crate) canvas_particles: wgpu::Buffer,
+    /// This frame's particle draws and how many each of their runs holds.
+    pub(crate) canvas_draws: Vec<(spark_core::canvas::ParticleDraw, Vec<u32>)>,
+    pub(crate) backdrop: crate::backdrop::Backdrop,
     pub(crate) canvas_pipeline_layout: wgpu::PipelineLayout,
     pub(crate) canvas_shader: wgpu::ShaderModule,
-    pub(crate) canvas_pipelines: HashMap<wgpu::TextureFormat, wgpu::RenderPipeline>,
+    pub(crate) canvas_pipelines: HashMap<wgpu::TextureFormat, crate::canvas::CanvasPipelines>,
     /// 512 x 64 `R32Float`: a polar shadow map per 2D light row (see `canvas.wgsl`).
     pub(crate) canvas_shadow_pipeline: wgpu::ComputePipeline,
     pub(crate) canvas_shadow_bind_group: wgpu::BindGroup,
@@ -143,6 +196,8 @@ pub struct Renderer {
 
     pub(crate) scene_target: Option<SceneTarget>,
     pub(crate) capture: Option<Capture>,
+    /// Frames of a recording that are not here yet.
+    pub(crate) reads: Vec<crate::capture::FrameRead>,
     /// The previous frame's depth as a Hi-Z grid, with the GPU reduce and the readback that keep it current
     /// (see `occlusion.rs`, culling phase 2).
     pub(crate) occlusion: crate::occlusion::Occlusion,
@@ -151,6 +206,14 @@ pub struct Renderer {
     /// GPU-driven culling: the compute pass, its indirect arguments and the compacted visible lists (see `gpu_cull.rs`).
     pub(crate) gpu_cull: crate::gpu_cull::GpuCull,
     pub(crate) meshlets: crate::meshlet_lod::Meshlets,
+    /// `None` = the device cannot draw virtual geometry.
+    pub(crate) virtual_layouts: Option<crate::virtual_geometry::Layouts>,
+    pub(crate) virtual_geometry: Option<Box<crate::virtual_geometry::VirtualGeometry>>,
+    pub(crate) virtual_plan: crate::virtual_geometry::Plan,
+    /// The depth of this camera's last picture, for virtual geometry.
+    pub(crate) depth_pyramid: Option<crate::virtual_geometry::Pyramid>,
+    /// A picture that may wait for the GPU.
+    pub(crate) still: bool,
     pub(crate) meshes: Vec<Option<GpuMesh>>,
     /// Only while the wireframe view is active; keyed by the selected LOD mesh, not by instance.
     pub(crate) wire_edges: HashMap<usize, crate::diagnostics::WireEdges>,
@@ -161,12 +224,14 @@ pub struct Renderer {
     pub(crate) cubemap_uids: Vec<u64>,
     /// Meshes, textures and cubemaps uploaded so far.
     pub(crate) uploads: u64,
-    /// The frame bind group must be rebuilt even if its key is the same.
-    pub(crate) frame_group_stale: bool,
+    /// Raised when every frame bind group must be rebuilt although the rest of its key is the same.
+    pub(crate) frame_group_epoch: u64,
     pub(crate) white: GpuTexture,
     /// Flat tangent-space normal (bound as `normal_texture` when a material has no normal map).
     pub(crate) flat_normal: crate::resources::FlatMaps,
     /// Texture bind groups of normal-mapped materials: (base texture, normal map, nearest).
+    /// Coordinates of the maps: one buffer for every different mapping drawn so far.
+    pub(crate) uv_map_buffers: HashMap<spark_core::material::MapUvs, wgpu::Buffer>,
     pub(crate) normal_mapped_groups: HashMap<MaterialMapsKey, wgpu::BindGroup>,
     /// Optional group 3 for the built-in surface, only when either sheen texture is present.
     pub(crate) sheen_groups: HashMap<SheenMaps, wgpu::BindGroup>,
@@ -185,6 +250,8 @@ pub struct Renderer {
     /// Which of `shadow_batches` belong to each cascade.
     pub(crate) cascade_batches: Vec<(usize, usize)>,
     pub(crate) object_slots: crate::residency::ObjectSlots,
+    pub(crate) instance_store: crate::instancing::InstanceStore,
+    pub(crate) set_batches: crate::instancing::SetBatches,
     pub(crate) object_mirror: Vec<u8>,
     pub(crate) index_mirror: Vec<u8>,
     /// Bytes at the start of the visible list the last GPU dispatch might have overwritten.
@@ -195,6 +262,8 @@ pub struct Renderer {
     /// Format of the 3D scene image and intermediate post images: HDR (Rgba16Float) when supported.
     pub(crate) scene_format: wgpu::TextureFormat,
     /// (frame number, view_proj) of the last drawn frame and the view_proj before it (motion blur).
+    /// Where the origin of the world was in the last frame.
+    pub(crate) origin: spark_core::Vec3,
     pub(crate) camera_history: Option<(u64, Mat4, Mat4)>,
     pub(crate) prev_view_proj: Mat4,
     /// The view-projection the previous frame's image and depth were rendered with (jitter included).
@@ -227,6 +296,9 @@ pub struct Renderer {
     pub(crate) presented: bool,
 }
 
+/// See [`Renderer::frame_group_key`]; the last number is [`Renderer::frame_group_epoch`].
+pub(crate) type FrameGroupKey = (Option<u32>, Option<usize>, u64, u64, u64, u64, u64, (bool, u64));
+
 /// The device-lost flag of a device that is shared with someone else: made, and the callbacks installed, once per
 /// device. Devices that are dropped leave the list when nothing else holds their flag.
 #[cfg(not(target_arch = "wasm32"))]
@@ -257,6 +329,15 @@ fn lost_flag_in(list: &mut SharedDevices, device: &wgpu::Device) -> Arc<AtomicBo
     flag
 }
 
+/// Whether a frame of the window is also wanted as an image.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Take {
+    Nothing,
+    Now,
+    /// Under this number, see [`Renderer::recorded`].
+    Later(u64),
+}
+
 impl Renderer {
     /// Renderer that presents to a window.
     #[cfg(not(target_arch = "wasm32"))]
@@ -277,7 +358,8 @@ impl Renderer {
         let format = caps.formats.iter().copied().find(|f| f.is_srgb()).unwrap_or(first);
         let view_format = format.add_srgb_suffix();
         let config = wgpu::SurfaceConfiguration {
-            usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+            // Read back for panels that blur what is behind them.
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | (caps.usages & wgpu::TextureUsages::COPY_SRC),
             format,
             color_space: wgpu::SurfaceColorSpace::Auto,
             view_formats: if view_format != format { vec![view_format] } else { vec![] },
@@ -290,7 +372,7 @@ impl Renderer {
         surface.configure(&device, &config);
 
         let mut renderer = Self::build(&instance, &adapter, device, queue, width, height)?;
-        renderer.surface = Some(SurfaceState { surface, config, view_format });
+        renderer.surface = Some(SurfaceState { surface, config, view_format, usual_format: format, adapter });
         renderer.surface_factory = Some(Box::new(move |instance| instance.create_surface(window.clone()).ok()));
         Ok(renderer)
     }
@@ -317,7 +399,8 @@ impl Renderer {
         let format = caps.formats.iter().copied().find(|f| f.is_srgb()).unwrap_or(first);
         let view_format = format.add_srgb_suffix();
         let config = wgpu::SurfaceConfiguration {
-            usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+            // Read back for panels that blur what is behind them.
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | (caps.usages & wgpu::TextureUsages::COPY_SRC),
             format,
             color_space: wgpu::SurfaceColorSpace::Auto,
             view_formats: if view_format != format { vec![view_format] } else { vec![] },
@@ -329,7 +412,7 @@ impl Renderer {
         };
         surface.configure(&device, &config);
         let mut renderer = Self::build(&instance, &adapter, device, queue, width, height)?;
-        renderer.surface = Some(SurfaceState { surface, config, view_format });
+        renderer.surface = Some(SurfaceState { surface, config, view_format, usual_format: format, adapter });
         Ok(renderer)
     }
 
@@ -375,7 +458,9 @@ impl Renderer {
             return Err("GPU device lost".into());
         }
         self.ensure_canvas_pipeline(format);
+        self.draw_texture_views(world)?;
         let mut encoder = self.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("spark view") });
+        let part = self.begin_main_part(world);
         let profiler = profiler.filter(|_| self.pass_timings_supported());
         self.pass_clock.profiling_view = profiler.is_some();
         let frame = self.draw_scene(&mut encoder, world, false).map(|mut stats| {
@@ -383,6 +468,7 @@ impl Renderer {
             stats
         });
         self.pass_clock.profiling_view = false;
+        self.end_main_part(part);
         let mut stats = frame?;
         self.finish_pass_stats(&mut stats);
         self.last_stats = stats;
@@ -393,6 +479,7 @@ impl Renderer {
             self.queue.submit([encoder.finish()]);
             crate::ViewGpuSample::default()
         };
+        self.draw_screen_views(world, view, format)?;
         Ok((stats, sample))
     }
 
@@ -425,6 +512,17 @@ impl Renderer {
         if let Some(s) = &mut self.surface {
             s.config.width = width;
             s.config.height = height;
+            s.surface.configure(&self.device, &s.config);
+        }
+    }
+
+    /// Shows frames at the pace of the monitor, or as soon as they are ready. Nothing without a window.
+    pub fn set_vsync(&mut self, on: bool) {
+        let mode = if on { wgpu::PresentMode::AutoVsync } else { wgpu::PresentMode::AutoNoVsync };
+        if let Some(s) = &mut self.surface
+            && s.config.present_mode != mode
+        {
+            s.config.present_mode = mode;
             s.surface.configure(&self.device, &s.config);
         }
     }
@@ -495,8 +593,10 @@ impl Renderer {
         let mut new = Self::build(&self.instance, &adapter, device, queue, width, height)?;
         new.surface = self.surface.take();
         new.surface_factory = self.surface_factory.take();
+        new.windows = self.windows.take_surfaces(&new.device);
 
-        if let Some(s) = &new.surface {
+        if let Some(s) = &mut new.surface {
+            s.adapter = adapter;
             s.surface.configure(&new.device, &s.config);
         }
 
@@ -513,24 +613,32 @@ impl Renderer {
 
     /// Draws the world to the window.
     pub fn render(&mut self, world: &World) -> Result<FrameStats, String> {
-        self.render_frame(world, false).map(|(stats, _)| stats)
+        self.render_frame(world, Take::Nothing).map(|(stats, _)| stats)
     }
 
     /// Draws the world to the window and also returns that frame as an image (F12): the scene
     /// is drawn once, only the cheap post chain runs a second time into the capture target.
     pub fn render_and_capture(&mut self, world: &World) -> Result<(FrameStats, Option<ImageData>), String> {
-        self.render_frame(world, true)
+        self.render_frame(world, Take::Now)
     }
 
     /// [`Self::render`], plus the frame as an image when `capture` is true.
     pub fn render_and_capture_if(&mut self, world: &World, capture: bool) -> Result<Option<ImageData>, String> {
-        self.render_frame(world, capture).map(|(_, image)| image)
+        self.render_frame(world, if capture { Take::Now } else { Take::Nothing }).map(|(_, image)| image)
     }
 
-    pub(crate) fn render_frame(&mut self, world: &World, capture: bool) -> Result<(FrameStats, Option<ImageData>), String> {
+    /// [`Self::render`] for a recording: the frame comes out of [`Self::recorded`] under `number` a little later, so
+    /// that the game does not wait for the GPU.
+    pub fn render_recorded(&mut self, world: &World, number: u64) -> Result<(), String> {
+        self.render_frame(world, Take::Later(number)).map(drop)
+    }
+
+    pub(crate) fn render_frame(&mut self, world: &World, take: Take) -> Result<(FrameStats, Option<ImageData>), String> {
+        let capture = take != Take::Nothing;
         if self.is_device_lost() {
             return Err("GPU device lost".into());
         }
+        self.update_hdr(world.render.hdr);
         let Some(state) = &self.surface else {
             return Err("render(): this renderer is headless, use screenshot()".into());
         };
@@ -556,31 +664,76 @@ impl Renderer {
             _ => return Ok((FrameStats::default(), None)),
         };
         let view = frame.texture.create_view(&wgpu::TextureViewDescriptor { format: Some(view_format), ..Default::default() });
+        let window = view.clone();
+        let (view, view_format) = self.hdr_target().unwrap_or((view, view_format));
         self.ensure_canvas_pipeline(view_format);
         let mut encoder = self.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("spark frame") });
-        let mut stats = self.draw_scene(&mut encoder, world, false)?;
+        self.resolution.begin(&world.render, world.time.unscaled_dt);
+        self.draw_texture_views(world)?;
+        let part = self.begin_main_part(world);
+        let measure = self.resolution.wants_gpu_time() && self.pass_timings_supported() && !self.pass_timing && !capture;
+        self.pass_clock.profiling_view = measure;
+        let drawn = self.draw_scene(&mut encoder, world, false);
+        if drawn.is_err() {
+            self.pass_clock.profiling_view = false;
+            self.end_main_part(part);
+            return drawn.map(|stats| (stats, None));
+        }
+        let mut stats = drawn?;
         stats.post_passes = self.draw_post(&mut encoder, &view, view_format, world);
+        self.pass_clock.profiling_view = false;
         self.resolve_pass_timings(&mut encoder);
         self.finish_pass_stats(&mut stats);
         self.last_stats = stats;
         if !capture {
-            self.queue.submit([encoder.finish()]);
+            self.end_main_part(part);
+            if measure {
+                let mut profiler = std::mem::take(&mut self.resolution.profiler);
+                let sample = profiler.submit(self, encoder);
+                self.resolution.profiler = profiler;
+                self.resolution.sample(sample.passes_ms);
+            } else {
+                self.queue.submit([encoder.finish()]);
+            }
+            self.draw_screen_views(world, &view, view_format)?;
+            self.finish_hdr(&window);
+            self.present_windows(world);
             self.queue.present(frame);
             self.presented = true;
             return Ok((stats, None));
         }
+        let size = (self.width, self.height);
+        self.end_main_part(part);
         self.ensure_capture();
         self.ensure_canvas_pipeline(COLOR_FORMAT);
         // ensure_capture() was just called, so self.capture is Some.
         let target = self.capture.take().ok_or_else(|| "capture target was not ensured".to_string())?;
+        let part = self.begin_main_part(world);
+        debug_assert_eq!(size, (self.width, self.height));
         // The picture is drawn again for the capture target: declare the post tail once, not twice.
         self.rewind_post_graph();
         self.draw_post(&mut encoder, &target.view, COLOR_FORMAT, world);
+        self.end_main_part(part);
+        self.queue.submit([encoder.finish()]);
+        let shot = self.shot.clone();
+        let drawn = self.draw_screen_views(world, &view, view_format);
+        self.shot = shot;
+        let drawn = drawn.and_then(|()| self.draw_screen_views(world, &target.view, COLOR_FORMAT));
         self.capture = Some(target);
-        let image = self.read_capture(encoder);
+        drawn?;
+        let encoder = self.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("spark screenshot") });
+        let image = match take {
+            Take::Later(number) => self.copy_capture(encoder, number).map(|read| {
+                self.reads.push(read);
+                None
+            }),
+            _ => self.read_capture(encoder).map(Some),
+        };
+        self.finish_hdr(&window);
+        self.present_windows(world);
         self.queue.present(frame);
         self.presented = true;
-        Ok((stats, Some(image?)))
+        Ok((stats, image?))
     }
 
     pub(crate) fn reconfigure(&mut self) {

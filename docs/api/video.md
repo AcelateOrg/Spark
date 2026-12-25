@@ -2,7 +2,7 @@
 
 > Engine-native `.spv` clips with an optional soundtrack: load, draw on a material, seek, loop and end.
 
-Spark 1.0.1. Generated from `docs/api/_guide.md` and `docs/spark.d.luau`; do not edit this page. Change the
+Spark 1.0.2. Generated from `docs/api/_guide.md` and `docs/spark.d.luau`; do not edit this page. Change the
 source and run `SPARK_BLESS=1 cargo test -p spark-api`. Router: [SPARK_API.md](../SPARK_API.md); all names:
 [API_REFERENCE.md](../API_REFERENCE.md).
 
@@ -35,6 +35,27 @@ camera.position = vec3(0, 2, 12)
 camera:look_at(vec3(0, 2, 0))
 on("video_ended", function() clip:destroy() end)
 ```
+
+### Recording
+
+`recording.start({ fps = 60 })` writes what the game shows and plays into an `.avi` file that any player opens, in the
+`recordings` folder next to the saves; it returns the path. `recording.stop()` finishes the file: one that was not
+finished does not play. While it runs, `recording.active` is true and `recording.time` counts.
+
+```lua
+function update()
+    if input.pressed("f9") then
+        if recording.active then recording.stop() else print("recording to", recording.start()) end
+    end
+end
+```
+
+- The files are large (about 100 MB a minute at 1080p). A new part (`name-2.avi`) begins before 2 GB and when the window
+  changes its size.
+- The volume of the speakers is not in the recording, the volume of the buses is.
+- Checks, tests and servers record nothing.
+- For a trailer: `spark mygame --headless --frames 1800 --size 3840x2160 --record trailer.avi` draws every frame, however
+  long it takes, with even steps of time and without sound. `--record` with a window records it as it is played.
 
 ## API reference
 

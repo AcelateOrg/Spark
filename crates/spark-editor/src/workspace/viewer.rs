@@ -71,6 +71,9 @@ pub(super) struct Viewer<'a> {
     pub(super) problems: &'a mut Problems,
     pub(super) profiler: &'a mut ProfilerPanel,
     pub(super) game: &'a mut GameSession,
+    pub(super) git: &'a mut super::git::GitPanel,
+    pub(super) packages: &'a mut super::packages::PackagesPanel,
+    pub(super) debugger: &'a mut super::debugger::ScriptDebugger,
     pub(super) viewport: &'a mut Viewport,
     pub(super) assets: &'a mut AssetPreviews,
     pub(super) scene: &'a mut Option<SceneDocument>,
@@ -83,9 +86,12 @@ pub(super) struct Viewer<'a> {
     pub(super) assistant: &'a mut crate::ai::panel::AssistantPanel,
     pub(super) ai_ready: Result<(), String>,
     pub(super) assistant_action: Option<crate::ai::panel::PanelAction>,
+    pub(super) extensions: &'a mut crate::extensions::Extensions,
     pub(super) failed_nodes: &'a std::collections::HashSet<engine::NodeId>,
     pub(super) scene_events: Vec<SceneEvent>,
     pub(super) history: &'a mut super::history::HistoryPanel,
+    pub(super) state_graph: &'a mut super::state_graph::StateGraphPanel,
+    pub(super) sequencer: &'a mut super::sequencer::TimelinePanel,
     pub(super) pinned_tabs: &'a [String],
     /// The panel under the pointer.
     pub(super) hovered: Option<Tab>,
@@ -137,6 +143,7 @@ pub(crate) fn insert_presets() -> Vec<InsertPreset> {
         preset(icon::CYLINDER, shape, "hierarchy.cylinder", "insert.cylinder_hint", Group::Shape, NewNode::cylinder()),
         preset(icon::PLANE, shape, "hierarchy.plane", "insert.plane_hint", Group::Shape, NewNode::plane()),
         preset(icon::QUAD, shape, "hierarchy.quad", "insert.quad_hint", Group::Shape, NewNode::quad()),
+        preset(icon::MODEL, shape, "hierarchy.solid", "insert.solid_hint", Group::Shape, NewNode::Solid),
         preset(icon::POINT_LIGHT, theme::WARN, "hierarchy.point_light", "insert.point_light_hint", Group::Light, NewNode::PointLight),
         preset(icon::SPOT_LIGHT, theme::WARN, "hierarchy.spot_light", "insert.spot_light_hint", Group::Light, NewNode::SpotLight),
         preset(icon::CAMERA, theme::INFO, "hierarchy.camera", "insert.camera_hint", Group::Other, NewNode::Camera),
@@ -166,7 +173,7 @@ impl Viewer<'_> {
             return None;
         }
         match &self.current {
-            Some(Tab::Doc(path)) if self.docs.get(path).is_some_and(|doc| !doc.is_tilemap()) => Some(path),
+            Some(Tab::Doc(path)) if self.docs.get(path).is_some_and(|doc| !doc.is_visual()) => Some(path),
             _ => None,
         }
     }
@@ -234,7 +241,9 @@ impl Viewer<'_> {
             ui.spinner();
             return;
         };
-        let files = snapshot.paths.iter().filter(|name| name.ends_with(".luau") || name.ends_with(".lua") || name.ends_with(".wgsl"));
+        let files = snapshot.paths.iter().filter(|name| {
+            name.ends_with(".luau") || name.ends_with(".lua") || name.ends_with(".wgsl") || name.ends_with(engine::shader_graph::EXTENSION)
+        });
         let mut groups = std::collections::BTreeMap::new();
         for path in files {
             let (folder, name) = path.rsplit_once('/').unwrap_or(("", path));
@@ -300,11 +309,28 @@ impl TabViewer for Viewer<'_> {
                     plain(icon::WARN, t("tab.problems"))
                 }
             }
+            Tab::Extension(key) => {
+                let (glyph, title) = self.extensions.panel_title(key);
+                plain(glyph, &title)
+            }
             Tab::Debug => plain(icon::BUG, t("tab.debug")),
+            Tab::Debugger if self.debugger.paused() => {
+                RichText::new(format!("{}  {}", icon::PAUSE, t("debugger.title"))).color(theme::WARN).into()
+            }
+            Tab::Packages => plain(icon::PREFAB, t("packages.title")),
+            Tab::Git => {
+                let n = self.git.status().map_or(0, |s| s.files.len());
+                if n > 0 { plain(icon::GIT, &format!("{} ({n})", t("git.title"))) } else { plain(icon::GIT, t("git.title")) }
+            }
+            Tab::Debugger => plain(icon::BREAKPOINT, t("debugger.title")),
             Tab::Profiler => plain(icon::PROFILER, t("tab.profiler")),
+            Tab::Timeline => plain(icon::FIRST_FRAME, t("tab.timeline")),
             Tab::Scene => plain(icon::LIVE, t("tab.scene")),
             Tab::Viewport => plain(icon::VIEWPORT, t("tab.viewport")),
             Tab::Hierarchy if self.play_panels => plain(icon::RUN, t("studio.runtime")),
+            Tab::Hierarchy if self.tilemap.is_some_and(super::interface::is_interface) => plain(icon::HIERARCHY, t("interface.elements")),
+            Tab::Hierarchy if self.tilemap.is_some_and(super::data_table::is_data) => plain(icon::TABLE, t("data.rows")),
+            Tab::Hierarchy if self.tilemap.is_some_and(super::shader_graph::is_graph) => plain(icon::SHADER, t("graph.nodes")),
             Tab::Hierarchy if self.tilemap.is_some() => plain(icon::BODY_2D, t("studio.map_layers")),
             Tab::Inspector if self.play_panels => plain(icon::INFO, t("studio.runtime")),
             Tab::Hierarchy if self.asset.is_some() => plain(icon::FOLDER, t("asset.location")),
@@ -329,6 +355,7 @@ impl TabViewer for Viewer<'_> {
             }
             Tab::MaterialPreview => plain(icon::MATERIAL, t("tab.material_preview")),
             Tab::AnimationPreview => plain(icon::ANIMATOR, t("tab.animation_preview")),
+            Tab::StateGraph => plain(icon::HIERARCHY, t("tab.state_graph")),
             Tab::ParticlePreview => plain(icon::PARTICLES, t("tab.particle_preview")),
             Tab::Assistant => plain(icon::ASSISTANT, t("tab.assistant")),
             Tab::SceneView => match self.scene.as_ref() {
@@ -351,6 +378,7 @@ impl TabViewer for Viewer<'_> {
                 Tab::SceneView
                     | Tab::MaterialPreview
                     | Tab::AnimationPreview
+                    | Tab::StateGraph
                     | Tab::ParticlePreview
                     | Tab::Viewport
                     | Tab::Doc(_)
@@ -365,7 +393,7 @@ impl TabViewer for Viewer<'_> {
                         && self.asset.is_none()
                         && !self.play_panels
                         && self.scene.is_some()
-                        && (matches!(tab, Tab::MaterialPreview | Tab::AnimationPreview | Tab::ParticlePreview)
+                        && (matches!(tab, Tab::MaterialPreview | Tab::AnimationPreview | Tab::StateGraph | Tab::ParticlePreview)
                             || (matches!(tab, Tab::Hierarchy | Tab::Inspector)
                                 && (self.code().is_none() || self.pinned && matches!(tab, Tab::Inspector))))),
             );
@@ -389,7 +417,9 @@ impl TabViewer for Viewer<'_> {
                 });
                 match self.docs.get_mut(path) {
                     Some(doc) => {
-                        if let EditorEvent::Save = documents::editor_ui(ui, doc, self.root, self.drafts, self.settings.editor_font_size) {
+                        if let EditorEvent::Save =
+                            documents::editor_ui(ui, doc, self.root, self.drafts, self.debugger, self.settings.editor_font_size)
+                        {
                             self.actions.push(Action::Save(path.clone()));
                         }
                     }
@@ -414,6 +444,10 @@ impl TabViewer for Viewer<'_> {
                 Some(doc) => self.history.ui(ui, doc, &mut self.scene_events),
                 None => no_scene(ui, self.root, self.actions),
             },
+            Tab::Timeline => match self.scene.as_mut() {
+                Some(doc) => self.sequencer.ui(ui, doc, &mut self.scene_events),
+                None => no_scene(ui, self.root, self.actions),
+            },
             Tab::Problems => self.problems.ui(
                 ui,
                 self.root,
@@ -429,6 +463,9 @@ impl TabViewer for Viewer<'_> {
                     }
                 });
             }
+            Tab::Debugger => self.debugger.ui(ui, self.actions),
+            Tab::Git => self.git.ui(ui, self.actions),
+            Tab::Packages => self.packages.ui(ui, self.actions),
             Tab::Profiler => {
                 let run = if self.viewport.is_edit() {
                     GameRun::Stopped
@@ -492,7 +529,7 @@ impl TabViewer for Viewer<'_> {
             Tab::Hierarchy if self.code().is_some() => self.open_documents(ui),
             Tab::Inspector if self.pinned && self.scene.is_some() => {
                 if let Some(doc) = self.scene.as_mut() {
-                    self.inspector.ui(ui, doc, &mut self.scene_events);
+                    self.inspector.ui(ui, doc, &mut self.scene_events, &mut |ui, doc| self.extensions.inspector(ui, doc));
                 }
             }
             Tab::Inspector if self.code().is_some() => {
@@ -517,17 +554,20 @@ impl TabViewer for Viewer<'_> {
                 None => no_scene(ui, self.root, self.actions),
             },
             Tab::Inspector => match self.scene.as_mut() {
-                Some(doc) => self.inspector.ui(ui, doc, &mut self.scene_events),
+                Some(doc) => self.inspector.ui(ui, doc, &mut self.scene_events, &mut |ui, doc| self.extensions.inspector(ui, doc)),
                 None if !self.viewport.play_active() && self.game.is_connected() => self.game.live_inspector_ui(ui),
                 None => {
                     ui.weak(t("inspector.no_selection"));
                 }
             },
             Tab::SceneView => match self.scene.as_mut() {
-                Some(doc) => self.scene_view.ui(ui, doc, self.hierarchy, &mut self.scene_events),
+                Some(doc) => {
+                    self.extensions.marks(&mut self.scene_view.tools, doc);
+                    self.scene_view.ui(ui, doc, self.hierarchy, &mut self.scene_events);
+                }
                 None => no_scene(ui, self.root, self.actions),
             },
-            Tab::MaterialPreview | Tab::AnimationPreview | Tab::ParticlePreview
+            Tab::MaterialPreview | Tab::AnimationPreview | Tab::StateGraph | Tab::ParticlePreview
                 if self.viewport.play_active() || self.game.is_running() || self.tilemap.is_some() || self.asset.is_some() =>
             {
                 ui.weak(t("surface_study.edit_mode"));
@@ -544,7 +584,12 @@ impl TabViewer for Viewer<'_> {
                 &mut self.scene_events,
                 self.separate && self.current == Some(Tab::AnimationPreview),
             ),
+            Tab::StateGraph => match self.scene.as_mut() {
+                Some(doc) => self.state_graph.ui(ui, doc, &mut self.scene_events),
+                None => no_scene(ui, self.root, self.actions),
+            },
             Tab::ParticlePreview => self.particle_preview.ui(ui, self.scene.as_mut(), &mut self.scene_events),
+            Tab::Extension(key) => self.extensions.panel(ui, key, self.scene),
             Tab::Assistant => {
                 let ready = self.ai_ready.as_ref().map(|_| ()).map_err(String::as_str);
                 use crate::ai::panel::Route;
@@ -576,11 +621,25 @@ impl TabViewer for Viewer<'_> {
             }
         };
         match active {
-            Tab::Explorer | Tab::History | Tab::Console | Tab::Problems | Tab::Debug | Tab::Profiler | Tab::Scene => {
+            Tab::Explorer
+            | Tab::History
+            | Tab::Console
+            | Tab::Problems
+            | Tab::Debug
+            | Tab::Debugger
+            | Tab::Git
+            | Tab::Packages
+            | Tab::Profiler
+            | Tab::Timeline
+            | Tab::Scene => {
                 for (glyph, label, tab) in [
                     (icon::UNDO, t("tab.history"), Tab::History),
                     (icon::BUG, t("tab.debug"), Tab::Debug),
+                    (icon::BREAKPOINT, t("debugger.title"), Tab::Debugger),
+                    (icon::GIT, t("git.title"), Tab::Git),
+                    (icon::PREFAB, t("packages.title"), Tab::Packages),
                     (icon::PROFILER, t("tab.profiler"), Tab::Profiler),
+                    (icon::FIRST_FRAME, t("tab.timeline"), Tab::Timeline),
                     (icon::LIVE, t("tab.scene"), Tab::Scene),
                 ] {
                     open(ui, glyph, label, Action::ShowTab(tab));
@@ -588,7 +647,10 @@ impl TabViewer for Viewer<'_> {
                 ui.separator();
                 open(ui, icon::FOLDER, t("workbench.files"), Action::FocusProject);
             }
-            Tab::Inspector | Tab::Hierarchy | Tab::Assistant | Tab::ParticlePreview => {
+            Tab::Inspector | Tab::Hierarchy | Tab::Assistant | Tab::ParticlePreview | Tab::Extension(_) => {
+                for (key, glyph, title) in self.extensions.panels() {
+                    open(ui, glyph, &title, Action::ShowTab(Tab::Extension(key)));
+                }
                 for (glyph, label, tab) in [
                     (icon::INSPECTOR, t("tab.inspector"), Tab::Inspector),
                     (icon::HIERARCHY, t("tab.hierarchy"), Tab::Hierarchy),
@@ -661,12 +723,14 @@ impl TabViewer for Viewer<'_> {
             self.hovered = Some(tab.clone());
             self.actions.push(Action::Cmd(Cmd::Maximize));
         }
+        // A tab scrolled out of its bar must not draw over the panel next to it.
+        let visible = response.rect.intersect(response.interact_rect);
         if self.is_pinned(tab) {
-            let paint = response.ctx.layer_painter(response.layer_id).with_clip_rect(response.rect);
+            let paint = response.ctx.layer_painter(response.layer_id).with_clip_rect(visible);
             theme::symbol(&paint, response.rect.left_top() + egui::vec2(7., 7.), icon::MARKER, 9., theme::ACCENT);
         }
         if self.current.as_ref() == Some(&*tab) || self.drawer.as_ref().is_some_and(|(active, folded)| !*folded && *active == *tab) {
-            let paint = response.ctx.layer_painter(response.layer_id).with_clip_rect(response.rect);
+            let paint = response.ctx.layer_painter(response.layer_id).with_clip_rect(visible);
             paint.hline(response.rect.x_range().shrink(1.), response.rect.top() + 1., (2., theme::ACCENT));
         }
         if let Some((active, folded)) = &self.drawer
@@ -689,6 +753,7 @@ impl TabViewer for Viewer<'_> {
                 Tab::SceneView
                     | Tab::MaterialPreview
                     | Tab::AnimationPreview
+                    | Tab::StateGraph
                     | Tab::ParticlePreview
                     | Tab::Viewport
                     | Tab::Doc(_)
@@ -698,7 +763,9 @@ impl TabViewer for Viewer<'_> {
                 self.clicked_work = Some(tab.clone());
             }
             match tab {
-                Tab::SceneView | Tab::MaterialPreview | Tab::AnimationPreview | Tab::ParticlePreview => self.clicked_scene = Some(true),
+                Tab::SceneView | Tab::MaterialPreview | Tab::AnimationPreview | Tab::StateGraph | Tab::ParticlePreview => {
+                    self.clicked_scene = Some(true)
+                }
                 Tab::Viewport | Tab::Doc(_) | Tab::Asset(_) | Tab::Start => self.clicked_scene = Some(false),
                 _ => {}
             }
@@ -716,7 +783,7 @@ impl TabViewer for Viewer<'_> {
                 self.material_preview.request_review();
                 OnCloseResponse::Focus
             }
-            Tab::MaterialPreview | Tab::AnimationPreview | Tab::ParticlePreview => {
+            Tab::MaterialPreview | Tab::AnimationPreview | Tab::StateGraph | Tab::ParticlePreview => {
                 // The dock chooses the successor *after* this callback. Release
                 // the scene override so a revealed script owns Ctrl+S/Ctrl+Z.
                 self.clicked_scene = Some(false);

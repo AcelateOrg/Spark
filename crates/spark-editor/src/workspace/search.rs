@@ -27,7 +27,7 @@ pub(super) struct TextSearch {
 
 fn searchable(path: &Path) -> bool {
     let ext = path.extension().and_then(|e| e.to_str()).map(str::to_ascii_lowercase).unwrap_or_default();
-    matches!(ext.as_str(), "luau" | "lua" | "wgsl" | "toml" | "md" | "txt" | "json" | "csv" | "ini" | "cfg")
+    matches!(ext.as_str(), "luau" | "lua" | "wgsl" | "toml" | "md" | "txt" | "json" | "csv" | "blocks" | "ini" | "cfg")
 }
 
 fn scan(root: &Path, files: &[PathBuf], needle: &str, mine: u64, current: &AtomicU64) -> Option<Vec<Entry>> {

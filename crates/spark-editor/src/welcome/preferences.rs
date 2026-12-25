@@ -46,6 +46,8 @@ impl Preferences {
         settings.check_on_save = form.check_on_save;
         settings.show_hidden_files = form.show_hidden_files;
         settings.spark_path.clone_from(&form.spark_path);
+        settings.blender_path.clone_from(&form.blender_path);
+        engine::blend::choose(form.blender_path.clone());
         settings.projects_dir.clone_from(&form.projects_dir);
     }
 
@@ -219,6 +221,8 @@ impl Preferences {
                 t("settings.check_on_save"),
                 t("settings.spark_path"),
                 "save_before_run check_on_save spark_path spark.exe cli",
+                t("blender.path"),
+                "blender_path .blend",
             ],
         ) {
             section_heading(ui, icon::RUN, t("settings.run"));
@@ -253,6 +257,25 @@ impl Preferences {
             } else {
                 ui.colored_label(theme::WARN, t("settings.spark_missing"));
             }
+            ui.add_space(4.0);
+            ui.horizontal_wrapped(|ui| {
+                theme::section_bar(ui, icon::MODEL, t("blender.path"));
+                if ui.button(t("common.browse")).clicked()
+                    && let Some(path) = rfd::FileDialog::new().pick_file()
+                {
+                    draft.blender_path = Some(path);
+                }
+                if ui.add_enabled(draft.blender_path.is_some(), egui::Button::new(t("preferences.detect"))).clicked() {
+                    draft.blender_path = None;
+                }
+            });
+            if let Some(path) = &draft.blender_path {
+                if !path.exists() {
+                    ui.colored_label(theme::WARN, t("preferences.invalid_path"));
+                }
+                path_line(ui, path);
+            }
+            ui.label(RichText::new(t("blender.hint")).small().color(theme::TEXT_DIM));
         }
         let keys = if query.is_empty() { self.section == 3 } else { super::keyboard::KeyPage::matches(query) };
         if keys {

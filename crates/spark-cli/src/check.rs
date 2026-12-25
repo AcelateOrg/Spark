@@ -444,7 +444,11 @@ fn check_recording(
         return report;
     };
     if !main.is_file() {
-        let msg = format!("no main.luau in '{}' (create a game with: spark new {})", dir.display(), path.display());
+        let msg = format!(
+            "no main.luau in '{}' (create a game with: spark new {})",
+            crate::util::plain_path(&dir),
+            crate::util::shell_path(path)
+        );
         report.errors.push(problem("main.luau", None, &msg));
         return report;
     }
@@ -457,12 +461,14 @@ fn check_recording(
     };
     let main = dir.join(main.file_name().unwrap_or_default());
     let mut asset_memory_limit = None;
+    let mut http_hosts = Vec::new();
     let manifest = Manifest::load(&dir);
     let manifest_loaded = manifest.is_ok();
     match manifest {
         Err(e) => report.errors.push(manifest_problem(&e)),
         Ok(m) => {
             asset_memory_limit = m.asset_memory_limit_bytes();
+            http_hosts.clone_from(&m.http_hosts);
             // Agents read the report, not the runner's stderr: surface API-compatibility hints here.
             if let Some(w) = m.version_warning(engine::VERSION) {
                 report.notes.push(format!("game.toml: {w}"));
@@ -501,6 +507,20 @@ fn check_recording(
             report.errors.push(p);
         }
     }
+    // Extensions of the editor are not code of the game, but a mistake in one is found here too.
+    let mut extensions = Vec::new();
+    crate::util::walk_files(&dir, &script_dir, &|_, name| name.ends_with(spark_project::EDITOR_SCRIPT), &mut extensions);
+    for path in extensions {
+        let name = path.strip_prefix(&dir).unwrap_or(&path).to_string_lossy().replace('\\', "/");
+        let compiled = engine::vfs::read_string(&path)
+            .map_err(|e| format!("cannot read: {e}"))
+            .and_then(|source| lua.load(source).set_name(format!("@{name}")).into_function().map_err(|e| e.to_string()));
+        if let Err(e) = compiled {
+            let mut p = parse_error(&e, &name);
+            p.code = "SPK-1100";
+            report.errors.push(p);
+        }
+    }
     // 1a. Names of the API in every script, whether the run reaches them or not.
     report.errors.extend(crate::names_check::check(&spark_api::api(), &sources));
     report.notes.extend(crate::names_check::notes(&sources));
@@ -522,7 +542,11 @@ fn check_recording(
     // 2. Run headless.
     let error_log = dir.join("error.log");
     let had_error_log = error_log.exists();
-    let mut game = ScriptGame::new(main.clone()).hot_reload(false).asset_memory_limit(asset_memory_limit).seed(Some(seed));
+    let mut game = ScriptGame::new(main.clone())
+        .hot_reload(false)
+        .asset_memory_limit(asset_memory_limit)
+        .offline_services(http_hosts)
+        .seed(Some(seed));
     let mut world = World::new();
     engine::physics::install(&mut world);
     engine::audio::install(&mut world);
@@ -537,7 +561,7 @@ fn check_recording(
         report.phase = Phase::Frames;
     }
     report.objects = world.scene.len();
-    for key in game.missing_translations() {
+    for key in world.locale.missing() {
         report.notes.push(format!("missing translation: {key}"));
     }
     if let Some(e) = game.error() {
@@ -623,26 +647,39 @@ fn check_references(dir: &Path, report: &mut Report) {
     }
 }
 
-/// Static checks of the game's assets: every `.wgsl` compiles and validates (the same check `Shader.load` runs),
-/// every game texture decodes, every `.gltf` / `.glb` parses.
+/// Static checks of the game's assets: every `.wgsl` and `.graph.toml` compiles and validates (the same check `Shader.load` runs),
+/// every game texture decodes, every `.gltf` / `.glb` parses, and so does what Blender exports from every `.blend` the
+/// game uses.
 fn check_assets(dir: &Path, report: &mut Report) {
     let mut files = Vec::new();
     let mut extensions = engine::ImageData::SOURCE_EXTENSIONS.to_vec();
     extensions.extend(["wgsl", "gltf", "glb", "fbx"]);
     files_with_ext(dir, dir, &extensions, &mut files);
+    let mut graphs = Vec::new();
+    files_with_ext(dir, dir, &["toml"], &mut graphs);
+    files.extend(graphs.into_iter().filter(|f| engine::shader_graph::is_graph_file(f)));
+    files.extend(crate::blends::used_in(dir));
     for rel in files {
         let name = rel.to_string_lossy().replace('\\', "/");
         let full = dir.join(&rel);
         let ext = rel.extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
         let result = match ext.as_str() {
-            "wgsl" => std::fs::read_to_string(&full)
-                .map_err(|e| format!("cannot read: {e}"))
-                .and_then(|code| engine::shader::ShaderData::compile(&name, &code).map(|_| ())),
+            "wgsl" | "toml" => {
+                let mut assets = engine::Assets::new();
+                assets.root = dir.to_path_buf();
+                assets.read_shader(&full).and_then(|(code, _)| {
+                    // A file without an entry function is a piece for `#include`: the shaders that use it are checked with it.
+                    if !engine::Assets::is_shader_entry(&code) {
+                        return Ok(());
+                    }
+                    engine::shader::ShaderData::compile(&name, &code).map(|_| ())
+                })
+            }
             ext if engine::ImageData::SOURCE_EXTENSIONS.contains(&ext) => engine::ImageData::load(&full).map(|_| ()),
             _ => engine::model::ModelData::load(&full, &mut engine::Assets::new()).map(|_| ()),
         };
         if let Err(e) = result {
-            report.errors.push(problem(&name, None, &e));
+            report.errors.push(problem(&name, None, e.strip_prefix(&format!("{name}: ")).unwrap_or(&e)));
         }
     }
 }
@@ -797,12 +834,31 @@ pub(crate) fn check_types(path: &Path, report: &mut Report) {
     }
     let text = format!("{}\n{}", String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr));
     let mut found = parse_lsp_output(&text);
+    found.append(&mut extension_types(dir));
     if found.is_empty() && !output.status.success() {
         let tail: Vec<&str> = text.lines().filter(|l| !l.trim().is_empty()).take(3).collect();
         let message = format!("luau-lsp failed ({}) without a diagnostic: {}", output.status, tail.join(" | "));
         report.errors.push(problem("luau-lsp", None, &message));
     }
     report.errors.append(&mut found);
+}
+
+/// The same for the extensions of the editor, which have other names than the game.
+fn extension_types(dir: &Path) -> Vec<Problem> {
+    let mut files = Vec::new();
+    crate::util::walk_files(dir, &script_dir, &|_, name| name.ends_with(spark_project::EDITOR_SCRIPT), &mut files);
+    if files.is_empty() || !dir.join("docs/editor.d.luau").is_file() {
+        return Vec::new();
+    }
+    let files = files.iter().map(|f| f.strip_prefix(dir).unwrap_or(f).to_string_lossy().replace('\\', "/"));
+    let output = std::process::Command::new("luau-lsp")
+        .current_dir(dir)
+        .args(["analyze", "--platform=standard", "--definitions=@spark=docs/spark.d.luau"])
+        .args(["--definitions=@editor=docs/editor.d.luau", "--formatter=gnu"])
+        .args(files)
+        .output();
+    let Ok(o) = output else { return Vec::new() };
+    parse_lsp_output(&format!("{}\n{}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr)))
 }
 
 /// The analyzer's own version, so a report says which tool produced it.
@@ -914,7 +970,7 @@ fn script_dir(name: &str) -> bool {
 }
 
 fn script_name(name: &str) -> bool {
-    !name.starts_with('.') && name.ends_with(".luau") && !name.ends_with(".d.luau")
+    !name.starts_with('.') && spark_project::is_game_script(name)
 }
 
 /// `.luau` files below `dir` (relative to `root`), sorted, without hidden / build folders.

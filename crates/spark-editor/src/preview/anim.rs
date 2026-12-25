@@ -83,7 +83,10 @@ fn model_asset(doc: &SceneDocument, node: &NodeId) -> Option<String> {
 }
 
 fn is_model_file(asset: &str) -> bool {
-    Path::new(asset).extension().and_then(|e| e.to_str()).is_some_and(|e| e.eq_ignore_ascii_case("glb") || e.eq_ignore_ascii_case("gltf"))
+    Path::new(asset)
+        .extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|e| ["glb", "gltf", "fbx", "blend"].iter().any(|known| e.eq_ignore_ascii_case(known)))
 }
 
 /// The state the node's saved `animator` starts in: what the game would play first.
@@ -121,7 +124,7 @@ fn load(doc: &SceneDocument) -> Result<(Target, World, engine::ModelId), Blocked
 
 /// Poses the model at `time` seconds of `clip`: deterministic (the same time always gives the same pose).
 pub fn sample_at(world: &mut World, root: ObjectId, clip: &str, time: f32) -> Result<Pose, Blocked> {
-    let params = AnimParams { looping: false, speed: 0.0, fade: 0.0, restart: true };
+    let params = AnimParams { looping: false, speed: 0.0, fade: 0.0, restart: true, inertial: false };
     animation::play(world, root, clip, params).map_err(Blocked::Unreadable)?;
     // `seek` clamps to the clip duration, so a time past the end holds the last frame.
     animation::seek(world, root, time).map_err(Blocked::Unreadable)?;
@@ -370,7 +373,13 @@ impl AnimationPreview {
         if !range.contains(self.time) || self.time >= range.end {
             self.time = range.start;
         }
-        let params = AnimParams { looping: self.grid.looping && self.track.window.range.is_none(), speed: 1.0, fade: 0.0, restart: false };
+        let params = AnimParams {
+            looping: self.grid.looping && self.track.window.range.is_none(),
+            speed: 1.0,
+            fade: 0.0,
+            restart: false,
+            inertial: false,
+        };
         animation::play(world, root, &clip.name, params)?;
         animation::seek(world, root, self.time)?;
         // Scale the delta once, before splitting it at a preview range boundary.
@@ -572,8 +581,10 @@ impl AnimationPreview {
                     Self::select_root(ui, doc);
                     if doc.edits_environment()
                         && ui.add(theme::primary_button(format!("{}  {}", icon::PLUS, t("studio.add_rig")))).clicked()
-                        && let Some(path) =
-                            rfd::FileDialog::new().set_directory(doc.root()).add_filter("glTF", &["glb", "gltf"]).pick_file()
+                        && let Some(path) = rfd::FileDialog::new()
+                            .set_directory(doc.root())
+                            .add_filter("glTF, FBX, Blender", &["glb", "gltf", "fbx", "blend"])
+                            .pick_file()
                     {
                         match rig::insert(doc, &path, None) {
                             Ok(_) => ui.ctx().request_repaint(),

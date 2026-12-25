@@ -8,12 +8,14 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use eframe::egui::{self, Color32, RichText, Stroke, pos2, vec2};
+use spark_devtools::debug::{DebugCommand, DebugMessage};
 use spark_devtools::{EditorCommand, GameMessage, Link, ObjectInfo, SceneSnapshot, Server, ServerEvent, Stats};
 
 use super::Action;
 use super::assets::ImportSource;
+use super::debugger::Run;
 use crate::i18n::{t, tf};
-use crate::process::{CheckReport, Job, JobKind, JobState, Level, LogLine, editor_line, find_location};
+use crate::process::{CheckReport, Job, JobKind, JobState, Level, LogLine, Stream, editor_line, find_location};
 use crate::scene::document::SceneDocument;
 use crate::theme::{self, icon};
 
@@ -40,7 +42,10 @@ pub enum SessionEvent {
     CheckDone(Option<CheckReport>),
     ScriptError(Option<String>),
     GameExited,
-    BuildDone(bool),
+    BuildDone {
+        ok: bool,
+        platform: Platform,
+    },
     ImportDone {
         ok: bool,
         message: String,
@@ -61,10 +66,21 @@ struct Hello {
     pid: u32,
 }
 
+/// What a build is made for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Platform {
+    /// The system the editor runs on.
+    Desktop,
+    Browser,
+}
+
+/// The line of `spark build --web` that names the folder.
+const EXPORTED: &str = "spark build --web: ";
+
 /// A build reads import artifacts. Keep it mutually exclusive with cache
 /// replacement even when two commands are dispatched on the same frame.
 enum Output {
-    Build,
+    Build(Platform),
     Import(ImportSource),
 }
 
@@ -73,6 +89,10 @@ pub struct GameSession {
     run: Option<Job>,
     check: Option<Job>,
     writer: Option<(Output, Job)>,
+    /// The last export for the browser, and the server that shows it (`spark web`).
+    page: (Option<PathBuf>, Option<Job>),
+    /// The program the running build was started with.
+    builder: PathBuf,
     server: Option<Server>,
     link: Option<Link<EditorCommand, GameMessage>>,
     hello: Option<Hello>,
@@ -95,6 +115,11 @@ pub struct GameSession {
     level: Option<Vec<String>>,
     /// Number of the next `EditorCommand::Command` (answers carry it back).
     next_request: u64,
+    /// The next game waits for the breakpoints before its first line.
+    pub(super) debug_wait: bool,
+    /// This game for the script debugger. Odd: the games inside the editor have the even numbers.
+    script_run: Run,
+    script_messages: Vec<DebugMessage>,
 }
 
 impl GameSession {
@@ -104,6 +129,8 @@ impl GameSession {
             run: None,
             check: None,
             writer: None,
+            page: (None, None),
+            builder: PathBuf::new(),
             server: None,
             link: None,
             hello: None,
@@ -121,6 +148,9 @@ impl GameSession {
             scene_epoch: 0,
             level: None,
             next_request: 0,
+            debug_wait: false,
+            script_run: Run { id: 1, waits: false },
+            script_messages: Vec::new(),
         }
     }
 
@@ -173,7 +203,7 @@ impl GameSession {
     }
 
     pub fn is_building(&self) -> bool {
-        matches!(self.writer, Some((Output::Build, _)))
+        matches!(self.writer, Some((Output::Build(_), _)))
     }
 
     pub(super) fn write_blocker(&self) -> Option<&'static str> {
@@ -199,7 +229,11 @@ impl GameSession {
         // A restart that was asked for earlier is this start.
         self.restart = None;
         let server = Server::bind_local_authenticated().map_err(|e| format!("devtools: {e}"))?;
-        let args = vec![self.root.display().to_string(), spark_devtools::FLAG.to_string(), server.addr().to_string()];
+        let mut args = vec![self.root.display().to_string(), spark_devtools::FLAG.to_string(), server.addr().to_string()];
+        if self.debug_wait {
+            args.push(spark_devtools::DEBUG_FLAG.to_string());
+        }
+        self.script_run = Run { id: self.script_run.id + 2, waits: self.debug_wait };
         // The token goes through the environment (argv is visible to every process).
         let token = server.token().unwrap_or_default().to_string();
         let job = Job::spawn_with_env(JobKind::Run, spark, &args, &self.root, &[(spark_devtools::TOKEN_ENV, token.as_str())])?;
@@ -220,6 +254,7 @@ impl GameSession {
     /// Dropping the stream must not cancel the quit timeout of a still-running process.
     fn disconnect(&mut self) {
         self.link = None;
+        self.script_messages.clear();
         self.hello = None;
         self.protocol = 0;
         self.stats = None;
@@ -260,6 +295,21 @@ impl GameSession {
             Some(link) if link.send(EditorCommand::Quit) => self.quit_sent = Some(Instant::now()),
             _ => job.kill(),
         }
+    }
+
+    /// The connected game, if it knows the script debugger.
+    pub(super) fn debug_run(&self) -> Option<Run> {
+        (self.link.is_some() && self.protocol >= 6).then_some(self.script_run)
+    }
+
+    pub(super) fn debug_send(&self, request: u64, command: DebugCommand) {
+        if let Some(link) = &self.link {
+            link.send_reliable(EditorCommand::Debug { request, command });
+        }
+    }
+
+    pub(super) fn debug_messages(&mut self) -> Vec<DebugMessage> {
+        std::mem::take(&mut self.script_messages)
     }
 
     fn send(&self, cmd: EditorCommand) {
@@ -314,12 +364,17 @@ impl GameSession {
         Job::spawn_with_env(JobKind::ExportPlan, spark, &args, &self.root, &[("SPARK_EDITOR_EXPORT_PATHS", "1")])
     }
 
-    pub fn build(&mut self, spark: &Path, clock: &Instant) -> Result<LogLine, String> {
+    pub fn build(&mut self, spark: &Path, platform: Platform, clock: &Instant) -> Result<LogLine, String> {
         if let Some(reason) = self.write_blocker() {
             return Err(reason.into());
         }
-        let args = vec!["build".to_string(), self.root.display().to_string()];
-        self.writer = Some((Output::Build, Job::spawn(JobKind::Build, spark, &args, &self.root)?));
+        let mut args = vec!["build".to_string(), self.root.display().to_string()];
+        if platform == Platform::Browser {
+            args.push("--web".into());
+        }
+        self.page.0 = None;
+        self.builder = spark.to_path_buf();
+        self.writer = Some((Output::Build(platform), Job::spawn(JobKind::Build, spark, &args, &self.root)?));
         Ok(editor_line(JobKind::Build, Level::Info, t("game.building"), clock))
     }
 
@@ -414,6 +469,7 @@ impl GameSession {
                         self.level = Some(scenes);
                         events.push(SessionEvent::LevelLoaded);
                     }
+                    GameMessage::Debug { message } => self.script_messages.push(message),
                     GameMessage::Bye => {}
                     // Messages of newer protocols this editor does not use.
                     #[allow(unreachable_patterns)]
@@ -477,12 +533,26 @@ impl GameSession {
 
         if let Some((output, job)) = &mut self.writer {
             let (out, finished) = job.poll(clock);
+            if matches!(output, Output::Build(Platform::Browser))
+                && let Some(folder) = out.iter().filter(|l| l.stream == Stream::Stdout).find_map(|l| l.text.strip_prefix(EXPORTED))
+            {
+                self.page.0 = Some(PathBuf::from(folder));
+            }
             lines.extend(out);
             if let Some(state) = finished {
                 let ok = state == JobState::Exited(Some(0));
                 let text = match output {
-                    Output::Build => {
-                        events.push(SessionEvent::BuildDone(ok));
+                    Output::Build(platform) => {
+                        events.push(SessionEvent::BuildDone { ok, platform: *platform });
+                        if ok && let Some(folder) = self.page.0.take() {
+                            // The server before it goes first: its port is free again.
+                            self.page.1 = None;
+                            let args = ["web".to_string(), folder.display().to_string()];
+                            match Job::spawn(JobKind::Build, &self.builder, &args, &self.root) {
+                                Ok(job) => self.page.1 = Some(job),
+                                Err(e) => lines.push(editor_line(JobKind::Build, Level::Error, e, clock)),
+                            }
+                        }
                         if ok { t("game.build_ok").to_string() } else { tf("game.build_failed", &[("state", &format!("{state:?}"))]) }
                     }
                     Output::Import(source) => {
@@ -498,6 +568,13 @@ impl GameSession {
                 };
                 lines.push(editor_line(job.kind, if ok { Level::Info } else { Level::Error }, text, clock));
                 self.writer = None;
+            }
+        }
+        if let Some(server) = &mut self.page.1 {
+            let (out, finished) = server.poll(clock);
+            lines.extend(out);
+            if finished.is_some() {
+                self.page.1 = None;
             }
         }
         (lines, events)

@@ -271,7 +271,7 @@ impl ExportPlan {
         let packages = crate::dist::ExportPackages::read(&dir)?;
         let manifest = spark_project::manifest::Manifest::load(&dir)?;
         let profile = spark_project::import_profile::ImportProfile::load(&dir)?;
-        let (files, links) = packages.files(&dir, &manifest, &dir.join("dist"))?;
+        let (files, links) = packages.files(&dir, &manifest, &dir.join("dist"), std::env::consts::OS)?;
         let (mut report, dependencies) = validate::validate_for_export(&dir)?;
         dependencies.check(&files, &mut report);
         if report.ok() {
@@ -412,6 +412,11 @@ pub fn run(mut args: Vec<String>) -> i32 {
     }
     if args.len() > 1 {
         return usage(format!("unexpected argument '{}'", args[1]));
+    }
+    if let Some(dir) = args.first()
+        && !Path::new(dir).is_dir()
+    {
+        return usage(format!("SPK-1403: game folder not found: '{dir}'"));
     }
     if validate_only {
         return validate_corpus(Path::new(args.first().map(String::as_str).unwrap_or(".")), json, export);

@@ -11,6 +11,9 @@ use crate::reflect::GREATER_THAN_ZERO;
 use crate::scene::ObjectId;
 use crate::world::World;
 
+mod field;
+pub use field::{ForceZone, Pull, ZoneGravity, gravity_at, pull_at};
+
 /// How a body moves.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, ReflectEnum)]
 pub enum BodyKind {
@@ -87,12 +90,20 @@ pub enum Shape {
         #[reflect(range = GREATER_THAN_ZERO..=f32::MAX, unit = "m", default = 1.0)]
         height: f32,
     },
+    /// The mesh cut into convex pieces, so that a moving bowl holds things and a table has room below it. The pieces are
+    /// found once for every mesh, which takes a moment for a large one.
+    #[reflect(name = "convex")]
+    Convex {
+        /// Most pieces; 1 = one hull around everything.
+        #[reflect(range = 1..=64, clamp, default = 16)]
+        pieces: u32,
+    },
 }
 
 /// A collision shape positioned relative to its rigid body.
 #[derive(Clone, Debug, PartialEq, Reflect)]
 pub struct ColliderPart {
-    /// Primitive shape of this part. `auto` is a ball of radius 0.5, independent of the object's mesh.
+    /// Primitive shape of this part. `auto` and `convex` are a ball of radius 0.5, independent of the object's mesh.
     pub shape: Shape,
     /// Offset from the body origin before the object's scale is applied.
     #[reflect(unit = "m")]
@@ -144,6 +155,24 @@ pub struct Body {
     pub angular_damping: f32,
     /// Continuous collision detection for fast objects (bullets).
     pub ccd: bool,
+    /// Extra solver passes for this body and everything it touches, on top of the engine's own: a crane's hook or the
+    /// bottom of a tall stack stays firm without making the whole world more expensive.
+    #[reflect(range = 0..=64, lua = "solver_iterations")]
+    pub solver_iterations: u32,
+    /// What it is made of: a name from `surfaces.toml`. Its friction, bounce and density replace the ones here.
+    #[reflect(lua = "surface")]
+    pub surface: String,
+    /// Speed of the surface, in the space of the object: a conveyor belt or an escalator. The body itself stays.
+    #[reflect(unit = "m/s", lua = "conveyor")]
+    pub conveyor: Vec3,
+    /// Things pass through from below and land on top (along the object's up).
+    #[reflect(lua = "one_way")]
+    pub one_way: bool,
+    /// Characters climb it: a ladder, a net, ivy. It may be a sensor.
+    #[reflect(lua = "climbable")]
+    pub climbable: bool,
+    /// Gravity and wind inside the collider.
+    pub zone: Option<ForceZone>,
     /// World-space velocity (m/s). Written back by the simulation; set it to change it.
     #[reflect(unit = "m/s", transient, lua = "velocity")]
     pub velocity: Vec3,
@@ -186,6 +215,12 @@ impl Body {
             linear_damping: 0.0,
             angular_damping: 0.05,
             ccd: false,
+            solver_iterations: 0,
+            surface: String::new(),
+            conveyor: Vec3::ZERO,
+            one_way: false,
+            climbable: false,
+            zone: None,
             velocity: Vec3::ZERO,
             angular_velocity: Vec3::ZERO,
             impulse: Vec3::ZERO,
@@ -283,19 +318,34 @@ pub struct Water {
     pub flow: Vec3,
     /// Wave sum on top of `level`, or `None` for a flat surface.
     pub waves: Option<Waves>,
+    /// How the surface is drawn; `None` leaves the volume invisible, for a game that draws its own.
+    pub look: Option<crate::water::WaterLook>,
+    /// Added to a point before the waves are read there: keeps the pattern in place when the origin of the world
+    /// moves ([`crate::origin`]).
+    pub pattern: Vec3,
 }
 
 impl Water {
-    /// Top surface height at `(x, z)` and simulation time `time` (s). A flat volume returns `level`.
-    pub fn height(&self, x: f32, z: f32, time: f32) -> f32 {
-        let Some(waves) = self.waves else { return self.level };
-        if !x.is_finite() || !z.is_finite() || !time.is_finite() {
-            return self.level;
-        }
+    /// Amplitude, length, speed and unit heading of the main wave, with unusable numbers replaced.
+    pub(crate) fn wave_shape(&self) -> (f32, f32, f32, Vec3) {
+        let Some(waves) = self.waves else { return (0.0, 1.0, 0.0, Vec3::X) };
         let length = if waves.length.is_finite() && waves.length > MIN_WAVE_LENGTH { waves.length } else { MIN_WAVE_LENGTH };
         let heading = Vec3::new(waves.direction.x, 0.0, waves.direction.z);
         let heading = if heading.length_squared() > MIN_DIRECTION { heading.normalize() } else { Vec3::X };
         let speed = if waves.speed.is_finite() { waves.speed } else { 0.0 };
+        (waves.amplitude, length, speed, heading)
+    }
+
+    /// Top surface height at `(x, z)` and simulation time `time` (s). A flat volume returns `level`.
+    pub fn height(&self, x: f32, z: f32, time: f32) -> f32 {
+        if self.waves.is_none() {
+            return self.level;
+        }
+        if !x.is_finite() || !z.is_finite() || !time.is_finite() {
+            return self.level;
+        }
+        let (amplitude, length, speed, heading) = self.wave_shape();
+        let (x, z) = (x + self.pattern.x, z + self.pattern.z);
         let mut height = self.level;
         for i in 0..WAVE_COUNT {
             let (sin, cos) = WAVE_TURNS[i].sin_cos();
@@ -303,7 +353,7 @@ impl Water {
             let harmonic = length * WAVE_LENGTHS[i];
             let k = std::f32::consts::TAU / harmonic;
             let phase = k * (dir.x * x + dir.z * z - speed * WAVE_SPEEDS[i] * time);
-            height += waves.amplitude * WAVE_AMPLITUDES[i] * phase.sin();
+            height += amplitude * WAVE_AMPLITUDES[i] * phase.sin();
         }
         height
     }
@@ -345,6 +395,44 @@ pub enum JointKind {
     Rope { length: f32 },
     /// Pulls the anchors to a distance.
     Spring { length: f32, stiffness: f32, damping: f32 },
+    /// Every axis by itself: x, y, z, then the turns around them.
+    Axes([AxisRule; 6]),
+}
+
+/// How a [`JointKind::Axes`] moves along or around one axis. Distances are metres, turns radians.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct AxisRule {
+    pub limit: AxisLimit,
+    pub drive: Option<AxisDrive>,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub enum AxisLimit {
+    #[default]
+    Locked,
+    Free,
+    Range([f32; 2]),
+}
+
+/// Brings an axis to a place, to a speed, or both.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct AxisDrive {
+    pub position: f32,
+    pub speed: f32,
+    pub stiffness: f32,
+    pub damping: f32,
+    /// Strongest force (N) or torque (N m).
+    pub force: f32,
+}
+
+/// A joint that was pulled apart during the last physics step.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct JointBreak {
+    pub joint: u64,
+    pub a: ObjectId,
+    pub b: ObjectId,
+    /// What tore it (N, or N m when it was twisted off).
+    pub force: f32,
 }
 
 /// How far a [`JointKind::Cone`] lets its bone move, in radians.
@@ -450,6 +538,8 @@ pub struct Joint {
     pub multibody: bool,
     /// Constraint softness, 0 = rigid and 1 = soft. `None` keeps rapier's rigid default (1e6 Hz).
     pub softness: Option<f32>,
+    /// Force (N) and torque (N m) that tear it; infinite = nothing does. Such a joint is not a `multibody`.
+    pub strength: [f32; 2],
 }
 
 impl Joint {
@@ -471,14 +561,25 @@ impl Joint {
         if a == b {
             return Err("joint: an object cannot be joined to itself".into());
         }
-        Ok(Self { a, b, kind, frame_a: frame(a)?, frame_b: frame(b)?, motor: None, collide: false, multibody: false, softness: None })
+        Ok(Self {
+            a,
+            b,
+            kind,
+            frame_a: frame(a)?,
+            frame_b: frame(b)?,
+            motor: None,
+            collide: false,
+            multibody: false,
+            softness: None,
+            strength: [f32::INFINITY; 2],
+        })
     }
 }
 
 /// A physics engine plugged into the world (see `spark-physics`).
 /// `Send`: a world (and its backends) may be built on one thread and used on another (the editor builds its preview off
 /// the UI thread).
-pub trait PhysicsBackend: Send {
+pub trait PhysicsBackend: Send + Sync {
     /// Syncs bodies from the scene, simulates `dt` seconds, writes transforms/velocities back and
     /// queues collision events with [`Physics::push_event`].
     fn step(&mut self, world: &mut World, dt: f32);
@@ -510,6 +611,13 @@ pub trait PhysicsBackend: Send {
     }
     /// Drops every body (scene reset / hot reload).
     fn clear(&mut self);
+    /// Adds `by` to the place of every body, because the whole world moved: nothing wakes up, starts or stops
+    /// touching. A backend without it gets the new places at the next [`PhysicsBackend::sync`].
+    fn shift(&mut self, _by: Vec3) {}
+    /// Queries see these bodies where the scene has them now; the bodies themselves stay (see [`crate::rewind`]).
+    fn show(&mut self, _scene: &crate::Scene, _ids: &[ObjectId]) {}
+    /// The end of [`PhysicsBackend::show`]: queries see them where they are.
+    fn hide(&mut self, _ids: &[ObjectId]) {}
     /// Collide-and-slide for the body of `id` placed at `position` / `rotation` (world space).
     /// `None` if the object has no simulated body yet.
     fn move_character(&self, _id: ObjectId, _position: Vec3, _rotation: Quat, _desired: Vec3, _dt: f32) -> Option<CharacterMove> {
@@ -552,6 +660,8 @@ pub struct CharacterConfig {
     /// previous-step velocity). A caller that adds the platform shift to `desired` itself sets this to
     /// `false` to avoid carrying twice.
     pub platform_carry: bool,
+    /// Falls through platforms that let things pass from below.
+    pub drop: bool,
 }
 
 impl Default for CharacterConfig {
@@ -568,6 +678,7 @@ impl Default for CharacterConfig {
             radius: None,
             height: None,
             platform_carry: true,
+            drop: false,
         }
     }
 }
@@ -973,6 +1084,7 @@ pub struct Physics {
     pub(crate) next_rope: u64,
     /// Only cloths following live nodes need to publish again after the animation pose.
     pub(crate) posed_cloths: BTreeSet<ObjectId>,
+    pub soft: crate::soft::SoftBodies,
     /// Water volumes by handle. Made by code, like joints.
     waters: BTreeMap<u64, Water>,
     next_water: u64,
@@ -980,10 +1092,17 @@ pub struct Physics {
     water_time: f32,
     /// Bodies that entered or left water during the last step.
     water_events: Vec<WaterEvent>,
+    breaks: Vec<JointBreak>,
+    /// The bodies with a [`ForceZone`], as of the last sync. Kept by the backend.
+    pub zones: Vec<ObjectId>,
+    /// What bodies can be made of.
+    pub surfaces: crate::surface::Surfaces,
     backend: Option<Box<dyn PhysicsBackend>>,
     /// The [`crate::scene::Scene::revision`] the backend was last synced at, while nothing in here changed since:
     /// [`sync`] skips the work when it still matches, so a script's hundred raycasts in one frame sync once.
     synced_at: Option<u64>,
+    /// Between [`Physics::show`] and [`Physics::hide`].
+    rewound: bool,
 }
 
 impl Default for Physics {
@@ -1001,12 +1120,17 @@ impl Default for Physics {
             ropes: BTreeMap::new(),
             next_rope: 0,
             posed_cloths: BTreeSet::new(),
+            soft: Default::default(),
             waters: BTreeMap::new(),
             next_water: 0,
             water_time: 0.0,
             water_events: Vec::new(),
+            breaks: Vec::new(),
+            zones: Vec::new(),
+            surfaces: Default::default(),
             backend: None,
             synced_at: None,
+            rewound: false,
         }
     }
 }
@@ -1023,6 +1147,38 @@ impl std::fmt::Debug for Physics {
 }
 
 impl Physics {
+    pub(crate) fn is_rewound(&self) -> bool {
+        self.rewound
+    }
+
+    pub(crate) fn show(&mut self, scene: &crate::Scene, ids: &[ObjectId]) {
+        self.rewound = true;
+        if let Some(backend) = &mut self.backend {
+            backend.show(scene, ids);
+        }
+    }
+
+    pub(crate) fn hide(&mut self, ids: &[ObjectId]) {
+        self.rewound = false;
+        self.synced_at = None;
+        if let Some(backend) = &mut self.backend {
+            backend.hide(ids);
+        }
+    }
+
+    pub(crate) fn shift(&mut self, by: Vec3) {
+        for water in self.waters.values_mut() {
+            water.min += by;
+            water.max += by;
+            water.level += by.y;
+            water.pattern -= by;
+        }
+        if let Some(backend) = &mut self.backend {
+            backend.shift(by);
+        }
+        self.synced_at = None;
+    }
+
     pub(crate) fn prune_joints(&mut self, scene: &crate::scene::Scene) {
         self.joints.retain(|_, j| scene.contains(j.a) && scene.contains(j.b));
     }
@@ -1030,6 +1186,7 @@ impl Physics {
     pub(crate) fn remove_object(&mut self, id: ObjectId) {
         self.ragdolls.remove(&id);
         self.posed_cloths.remove(&id);
+        self.soft.remove(id);
     }
     /// Moves the collisions of the frame that just ended into [`Physics::recent`] and clears `events` (frame runner).
     pub(crate) fn end_frame_events(&mut self, frame: u64) {
@@ -1041,6 +1198,7 @@ impl Physics {
         }
         // Water events are only delivered to scripts; a step whose frame ended before a script ran drops them.
         self.water_events.clear();
+        self.breaks.clear();
     }
 
     /// Queues one collision for this frame. The backend pushes; the script host drains with [`Physics::take_events`].
@@ -1051,6 +1209,11 @@ impl Physics {
     /// Takes this frame's collisions, leaving the list empty.
     pub fn take_events(&mut self) -> Vec<Collision> {
         std::mem::take(&mut self.events)
+    }
+
+    /// The next [`sync`] looks at everything again.
+    pub fn touch(&mut self) {
+        self.synced_at = None;
     }
 
     pub fn set_backend(&mut self, backend: Box<dyn PhysicsBackend>) {
@@ -1107,6 +1270,19 @@ impl Physics {
     pub fn remove_joint(&mut self, id: u64) -> bool {
         self.synced_at = None;
         self.joints.remove(&id).is_some()
+    }
+
+    /// Tears a joint and tells the scripts.
+    pub fn break_joint(&mut self, id: u64, force: f32) {
+        if let Some(j) = self.joints.remove(&id) {
+            self.synced_at = None;
+            self.breaks.push(JointBreak { joint: id, a: j.a, b: j.b, force });
+        }
+    }
+
+    /// Joints that broke during the last steps.
+    pub fn take_breaks(&mut self) -> Vec<JointBreak> {
+        std::mem::take(&mut self.breaks)
     }
 
     pub fn joints(&self) -> impl Iterator<Item = (u64, &Joint)> {
@@ -1292,6 +1468,7 @@ impl Physics {
         self.ragdolls.clear();
         self.ropes.clear();
         self.posed_cloths.clear();
+        self.soft.clear();
         self.waters.clear();
         self.next_water = 0;
         self.water_time = 0.0;
@@ -1360,8 +1537,11 @@ fn layer_pair(a: &str, b: &str) -> (String, String) {
 
 /// Lets queries see what was spawned, moved or destroyed since the last step.
 pub fn sync(world: &mut World) -> Result<(), String> {
+    crate::blocks::build::sync(world);
+    crate::solid::sync(world);
     // Nothing moved, spawned, died or was reconfigured since the last sync: the backend already matches the scene.
-    if world.physics.synced_at == Some(world.scene.revision()) {
+    // In the past the scene is not where the bodies are, and must not move them.
+    if world.physics.rewound || world.physics.synced_at == Some(world.scene.revision()) {
         return Ok(());
     }
     let Some(mut backend) = world.physics.backend.take() else { return Ok(()) };
@@ -1395,6 +1575,8 @@ pub fn step(world: &mut World, dt: f32) -> Result<(), String> {
     // Waves and buoyancy read one clock; it advances with the fixed steps, so a replay gives the same surface.
     let dt = if dt.is_finite() { dt.max(0.0) } else { 0.0 };
     world.physics.water_time += dt;
+    crate::blocks::build::sync(world);
+    crate::solid::sync(world);
     let Some(mut backend) = world.physics.backend.take() else {
         crate::destruction::step(world, dt);
         return Ok(());

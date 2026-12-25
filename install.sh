@@ -208,6 +208,15 @@ for name in $names; do
 done
 swapping=no
 
+# The engine for browsers (`spark build --web`), where `spark` looks for it. It names its version, and `spark` does not
+# use another one, so a failure here costs only that command.
+found="$(find "$tmp/x" -type f -name engine.json | head -n 1)"
+if [ -n "$found" ]; then
+    lib="$(dirname "$bin")/lib/spark"
+    { mkdir -p "$lib/web" && cp "$(dirname "$found")"/* "$lib/web/"; } ||
+        echo "spark install: warning: no engine for browsers in $lib/web; \`spark build --web\` will not work" >&2
+fi
+
 if [ -z "${SPARK_NO_PATH:-}" ]; then
     case ":$PATH:" in
         *":$bin:"*) ;;

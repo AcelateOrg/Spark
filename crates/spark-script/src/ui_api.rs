@@ -12,7 +12,9 @@ use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
 
 use mlua::{Function, Lua, Table, Value};
-use spark_core::ui::{Flex, FlexAlign, FlexItem, FlexJustify, ResolvedStyle, StyleError, StyleSpec};
+use spark_core::drag::DragPhase;
+use spark_core::ui::{Flex, FlexAlign, FlexItem, FlexJustify, ResolvedStyle, StyleError, StyleImage, StyleSpec};
+use spark_core::ui_file::{self, UiFile, UiNode};
 use spark_core::{Rect, Vec2};
 
 use crate::convert::*;
@@ -74,9 +76,15 @@ fn style_error(e: StyleError) -> mlua::Error {
     rt(e.message)
 }
 
+const STYLE_KEYS: &str = "extends, background, border, text, text_size, pad, gap, hover, pressed, radius, border_width, gradient, shadow, \
+                          blur, image, image_border, image_scale, image_tile, outline, outline_color, glow, glow_color, transition";
+
 /// Reads the fields of a named-style table; an unknown key is an error that lists every field it may set.
-fn style_spec(fields: &Table, what: &str) -> LuaResult<StyleSpec> {
+fn style_spec(lua: &Lua, fields: &Table, what: &str) -> LuaResult<StyleSpec> {
     let mut spec = StyleSpec::default();
+    let mut picture = StyleImage { texture: spark_core::TextureId(0), size: (1, 1), border: [0.0; 4], scale: 1.0, tile: false };
+    let mut image = None;
+    let (mut outline, mut outline_color, mut glow, mut glow_color) = (None, None, None, None);
     for pair in fields.pairs::<String, Value>() {
         let (key, value) = pair?;
         // A nil value is "not set" (Lua often builds a table field by field), not an error.
@@ -92,10 +100,38 @@ fn style_spec(fields: &Table, what: &str) -> LuaResult<StyleSpec> {
             "text_size" => spec.text_size = Some(positive(to_num(&value, &field)?, &field)?),
             "pad" => spec.pad = Some(non_negative(to_num(&value, &field)?, &field)?),
             "gap" => spec.gap = Some(non_negative(to_num(&value, &field)?, &field)?),
-            k => {
-                return Err(rt(format!("{what}: unknown field '{k}' (allowed: extends, background, border, text, text_size, pad, gap)")));
-            }
+            "hover" => spec.hover = Some(to_color(&value, &field)?),
+            "pressed" => spec.pressed = Some(to_color(&value, &field)?),
+            "radius" => spec.radius = Some(crate::draw::to_four(&value, &field)?),
+            "border_width" => spec.border_width = Some(non_negative(to_num(&value, &field)?, &field)?),
+            "gradient" => spec.gradient = Some(crate::draw::to_gradient(&value, &field)?),
+            "shadow" => spec.shadow = crate::draw::to_shadow(&value, &field)?,
+            "blur" => spec.blur = Some(non_negative(to_num(&value, &field)?, &field)?),
+            "image" => image = Some(value),
+            "image_border" => picture.border = crate::draw::to_four(&value, &field)?,
+            "image_scale" => picture.scale = positive(to_num(&value, &field)?, &field)?,
+            "image_tile" => picture.tile = to_bool(&value, &field)?,
+            "outline" => outline = Some(non_negative(to_num(&value, &field)?, &field)?),
+            "outline_color" => outline_color = Some(to_color(&value, &field)?),
+            "glow" => glow = Some(non_negative(to_num(&value, &field)?, &field)?),
+            "glow_color" => glow_color = Some(to_color(&value, &field)?),
+            "transition" => spec.transition = Some(non_negative(to_num(&value, &field)?, &field)?),
+            k => return Err(rt(format!("{what}: unknown field '{k}' (allowed: {STYLE_KEYS})"))),
         }
+    }
+    if outline.is_some() || outline_color.is_some() {
+        spec.outline = Some((outline.unwrap_or(1.5), outline_color.unwrap_or(spark_core::Color::BLACK)));
+    }
+    if glow.is_some() || glow_color.is_some() {
+        spec.glow = Some((glow.unwrap_or(4.0), glow_color.unwrap_or(spark_core::Color::WHITE)));
+    }
+    if let Some(image) = image {
+        with(lua, |w| {
+            picture.texture = crate::draw::texture_of(w, &image, &format!("{what}: image"))?;
+            picture.size = w.assets.texture(picture.texture).map_or((1, 1), |t| (t.width, t.height));
+            Ok(())
+        })?;
+        spec.image = Some(picture);
     }
     Ok(spec)
 }
@@ -137,7 +173,141 @@ fn spec_table(lua: &Lua, spec: &StyleSpec) -> LuaResult<Table> {
     if let Some(gap) = spec.gap {
         t.set("gap", gap)?;
     }
+    for (key, color) in [("hover", spec.hover), ("pressed", spec.pressed)] {
+        if let Some(color) = color {
+            t.set(key, hex_color(color))?;
+        }
+    }
+    if let Some(radius) = spec.radius {
+        t.set("radius", lua.create_sequence_from(radius)?)?;
+    }
+    for (key, number) in [("border_width", spec.border_width), ("blur", spec.blur), ("transition", spec.transition)] {
+        if let Some(number) = number {
+            t.set(key, number)?;
+        }
+    }
     Ok(t)
+}
+
+/// A `*.ui.toml` as the tables of `ui.mount`: the root, and the styles by name.
+fn read_file(lua: &Lua, path: String) -> LuaResult<(Table, Table)> {
+    let full = with(lua, |w| w.assets.resolve(&path).map_err(|e| rt(format!("ui.load: {e}"))))?;
+    let text = crate::untimed(|| spark_core::vfs::read_string(&full)).map_err(|e| rt(format!("ui.load: {e}")))?;
+    let file = UiFile::parse(&text).map_err(|e| rt(format!("ui.load: {path}: {e}")))?;
+    file_tables(lua, &file, None)
+}
+
+/// `names` gives a node without an id one, by its path (an editor has to find every node again).
+pub(crate) fn file_tables(lua: &Lua, file: &UiFile, names: Option<fn(&[usize]) -> String>) -> LuaResult<(Table, Table)> {
+    fn fields(lua: &Lua, fields: &ui_file::Fields) -> LuaResult<Table> {
+        let t = lua.create_table()?;
+        for (name, value) in fields {
+            t.set(name.as_str(), crate::object_scripts::prop_to_lua(lua, value)?)?;
+        }
+        Ok(t)
+    }
+    fn node(lua: &Lua, n: &UiNode, path: &mut Vec<usize>, names: Option<fn(&[usize]) -> String>) -> LuaResult<Table> {
+        let t = fields(lua, &n.fields)?;
+        t.set("kind", n.kind.as_str())?;
+        if let Some(names) = names.filter(|_| n.id().is_none()) {
+            t.set("id", names(path))?;
+        }
+        if !n.style.is_empty() {
+            t.set("style", fields(lua, &n.style)?)?;
+        }
+        let children = lua.create_table()?;
+        for (i, child) in n.children.iter().enumerate() {
+            path.push(i);
+            children.push(node(lua, child, path, names)?)?;
+            path.pop();
+        }
+        t.set("children", children)?;
+        Ok(t)
+    }
+    let styles = lua.create_table()?;
+    for (name, style) in &file.styles {
+        styles.set(name.as_str(), fields(lua, style)?)?;
+    }
+    Ok((node(lua, &file.root, &mut Vec::new(), names)?, styles))
+}
+
+/// `ui.surface(texture, options, draw)`: an interface drawn into a texture. Returns true while the player points at it.
+fn surface(lua: &Lua, (texture, opts, body): (Value, Option<Table>, Function)) -> LuaResult<bool> {
+    let what = "ui.surface";
+    let (mut width, mut height, mut object, mut reach) = (None, None, None, 3.0);
+    let mut background = spark_core::Color::BLACK;
+    for pair in opts.iter().flat_map(|t| t.pairs::<String, Value>()) {
+        let (key, value) = pair?;
+        let field = format!("{what}: {key}");
+        match key.as_str() {
+            "width" => width = Some(positive(to_num(&value, &field)?, &field)?),
+            "height" => height = Some(positive(to_num(&value, &field)?, &field)?),
+            "background" => background = to_color(&value, &field)?,
+            "reach" => reach = positive(to_num(&value, &field)?, &field)?,
+            "object" => match &value {
+                Value::UserData(ud) if ud.is::<crate::types::Obj>() => object = Some(ud.borrow::<crate::types::Obj>()?.0),
+                v => return Err(rt(format!("{field}: expected an Object, got {}", v.type_name()))),
+            },
+            k => return Err(rt(format!("{what}: unknown option '{k}' (allowed: width, height, background, object, reach)"))),
+        }
+    }
+    let window = match &texture {
+        Value::UserData(ud) => ud.borrow::<crate::windows::LuaGameWindow>().ok().map(|w| w.0),
+        _ => None,
+    };
+    if window.is_some() && object.is_some() {
+        return Err(rt(format!("{what}: a window has its own mouse, it needs no object")));
+    }
+    // A window that was closed draws nothing.
+    let Some((saved, pointed)) = with(lua, |w| {
+        let shown = match window.map(|id| w.windows.get(id).cloned()) {
+            Some(None) => return Ok(None),
+            Some(shown) => shown,
+            None => None,
+        };
+        let texture = match &shown {
+            Some(window) => window.texture,
+            None => crate::draw::texture_of(w, &texture, what)?,
+        };
+        if !w.assets.is_render_target(texture) {
+            return Err(rt(format!("{what}: the texture is not one to draw into: make it with Texture.target(width, height)")));
+        }
+        let pixels = w.assets.texture(texture).map_or((1, 1), |t| (t.width, t.height));
+        let (pw, ph) = (pixels.0 as f32, pixels.1 as f32);
+        // One side given: the other follows the texture.
+        let size = match (width, height) {
+            (None, None) => shown.as_ref().map_or(Vec2::new(pw, ph), |w| w.logical_size()),
+            (Some(w), None) => Vec2::new(w, w * ph / pw),
+            (None, Some(h)) => Vec2::new(h * pw / ph, h),
+            (Some(w), Some(h)) => Vec2::new(w, h),
+        };
+        // A menu over the world takes the mouse first.
+        let pointer = object.filter(|_| !w.ui.hovered()).and_then(|o| spark_core::ui_surface::pointer(w, o, reach));
+        if !w.canvas.begin_surface(texture, pixels, size, background) {
+            return Err(rt(format!("{what}: already drawing into a texture")));
+        }
+        if let Some(window) = shown {
+            let left = spark_core::MouseButton::Left;
+            let mouse = spark_core::ui::WindowMouse {
+                pointer: window.pointer().map(|p| p / Vec2::new(pw, ph) * size),
+                down: window.input.mouse_down(left),
+                pressed: window.input.mouse_pressed(left),
+                wheel: window.input.wheel,
+            };
+            return Ok(Some((w.ui.begin_window(size, mouse), mouse.pointer.is_some())));
+        }
+        Ok(Some((w.ui.begin_surface(size, pointer.map(|uv| uv * size)), pointer.is_some())))
+    })?
+    else {
+        return Ok(false);
+    };
+    let drawn = crate::debugger::call::<()>(lua, &body, ());
+    with(lua, |w| {
+        w.ui.end_surface(saved);
+        w.canvas.end_surface();
+        Ok(())
+    })?;
+    drawn.map(|()| pointed)
 }
 
 pub(crate) fn install(lua: &Lua) -> LuaResult<()> {
@@ -166,6 +336,10 @@ pub(crate) fn install(lua: &Lua) -> LuaResult<()> {
                 let what = format!("ui.theme: {key}");
                 if key == "button_text_size" {
                     style.button_text_size = positive(to_num(&value, &what)?, &what)?;
+                } else if key == "radius" {
+                    style.radius = non_negative(to_num(&value, &what)?, &what)?;
+                } else if key == "transition" {
+                    style.transition = non_negative(to_num(&value, &what)?, &what)?;
                 } else if let Some(color) = colors.get_mut(key.as_str()) {
                     **color = to_color(&value, &what)?;
                 } else {
@@ -184,7 +358,7 @@ pub(crate) fn install(lua: &Lua) -> LuaResult<()> {
         "define_style",
         lua.create_function(|lua, (name, fields): (String, Option<Table>)| {
             let spec = match &fields {
-                Some(fields) => style_spec(fields, "ui.define_style")?,
+                Some(fields) => style_spec(lua, fields, "ui.define_style")?,
                 None => StyleSpec::default(),
             };
             with(lua, |w| {
@@ -231,7 +405,7 @@ pub(crate) fn install(lua: &Lua) -> LuaResult<()> {
         "push_style",
         lua.create_function(|lua, (name, fields): (Option<String>, Option<Table>)| {
             let spec = match &fields {
-                Some(fields) => style_spec(fields, "ui.push_style")?,
+                Some(fields) => style_spec(lua, fields, "ui.push_style")?,
                 None => StyleSpec::default(),
             };
             with(lua, |w| {
@@ -251,7 +425,7 @@ pub(crate) fn install(lua: &Lua) -> LuaResult<()> {
                 Ok(())
             })?;
             // The pop runs whether or not the drawing failed: an error inside `draw` must not leave the scope pushed.
-            let drawn = draw.call::<()>(());
+            let drawn = crate::debugger::call::<()>(lua, &draw, ());
             with(lua, |w| {
                 w.ui.pop_style();
                 Ok(())
@@ -264,7 +438,9 @@ pub(crate) fn install(lua: &Lua) -> LuaResult<()> {
         "panel",
         lua.create_function(|lua, (Num(x), Num(y), Num(width), Num(height), bg, border): (Num, Num, Num, Num, Value, Value)| {
             with(lua, |w| {
-                let bg = color_or(&bg, w.ui.style.panel, "ui.panel color")?;
+                // A frame picture keeps its own colors.
+                let plain = if w.ui.active_style().image.is_some() { spark_core::Color::WHITE } else { w.ui.style.panel };
+                let bg = color_or(&bg, plain, "ui.panel color")?;
                 let border = if border.is_nil() { None } else { Some((1.0, to_color(&border, "ui.panel border")?)) };
                 Ok(w.ui.panel(&mut w.canvas, Rect::new(x, y, width, height), bg, border))
             })
@@ -299,10 +475,11 @@ pub(crate) fn install(lua: &Lua) -> LuaResult<()> {
 
     ui.set(
         "image",
-        lua.create_function(|lua, (Num(x), Num(y), Num(width), Num(height), texture): (Num, Num, Num, Num, Value)| {
+        lua.create_function(|lua, (Num(x), Num(y), Num(width), Num(height), texture, tint): (Num, Num, Num, Num, Value, Value)| {
             with(lua, |w| {
                 let tex = crate::draw::texture_of(w, &texture, "ui.image")?;
-                w.ui.image(&mut w.canvas, Rect::new(x, y, width, height), tex);
+                let tint = color_or(&tint, spark_core::Color::WHITE, "ui.image tint")?;
+                w.ui.image(&mut w.canvas, Rect::new(x, y, width, height), tex, tint);
                 Ok(())
             })
         })?,
@@ -409,7 +586,7 @@ pub(crate) fn install(lua: &Lua) -> LuaResult<()> {
                     Ok(())
                 })?;
                 let offset = with(lua, |w| Ok(w.ui.begin_scroll(&mut w.canvas, id, rect, content)))?;
-                let r = body.call::<()>(y - offset);
+                let r = crate::debugger::call::<()>(lua, &body, y - offset);
                 with(lua, |w| Ok(w.ui.end_scroll(&mut w.canvas)))?;
                 r
             },
@@ -679,16 +856,85 @@ pub(crate) fn install(lua: &Lua) -> LuaResult<()> {
             w.ui.begin_modal();
             Ok(())
         })?;
-        let result = draw.call::<bool>(());
+        let result = crate::debugger::call::<bool>(lua, &draw, ());
         with(lua, |w| {
             w.ui.end_modal(result.as_ref().is_ok_and(|closed| *closed));
             Ok(())
         })?;
         result
     })?;
+    ui.set(
+        "animate",
+        lua.create_function(|lua, (id, target, ONum(seconds)): (Value, Value, ONum)| {
+            let id = widget_id(&id, "ui.animate")? ^ (9 << 56);
+            let seconds = non_negative(seconds.unwrap_or(0.15), "ui.animate seconds")?;
+            if let Value::Number(_) | Value::Integer(_) = target {
+                let target = to_num(&target, "ui.animate target")?;
+                return with(lua, |w| Ok(Value::Number(f64::from(w.ui.approach(id, [target; 4], seconds)[0]))));
+            }
+            let c = to_color(&target, "ui.animate target")?;
+            let [r, g, b, a] = with(lua, |w| Ok(w.ui.approach(id, [c.r, c.g, c.b, c.a], seconds)))?;
+            Ok(Value::UserData(lua.create_userdata(crate::types::LuaColor(spark_core::Color::rgba(r, g, b, a)))?))
+        })?,
+    )?;
+    ui.set("surface", lua.create_function(surface)?)?;
+    let native = lua.create_table()?;
+    native.set(
+        "drag",
+        lua.create_function(|lua, (id, Num(x), Num(y), Num(w), Num(h)): (Value, Num, Num, Num, Num)| {
+            let name = widget_name(&id);
+            let id = widget_id(&id, "ui.drag")?;
+            with(lua, |world| {
+                let rect = Rect::new(x, y, w, h);
+                world.ui.note_widget(id, name, "drag", rect, "");
+                Ok(match world.ui.drag_source(&mut world.canvas, id, rect) {
+                    DragPhase::Idle => None,
+                    DragPhase::Clicked => Some("click"),
+                    DragPhase::Started => Some("start"),
+                    DragPhase::Dragging => Some("drag"),
+                    DragPhase::Released => Some("drop"),
+                })
+            })
+        })?,
+    )?;
+    native.set(
+        "drop",
+        lua.create_function(|lua, (id, Num(x), Num(y), Num(w), Num(h)): (Value, Num, Num, Num, Num)| {
+            let name = widget_name(&id);
+            let id = widget_id(&id, "ui.drop")?;
+            with(lua, |world| {
+                let rect = Rect::new(x, y, w, h);
+                world.ui.note_widget(id, name, "drop", rect, "");
+                Ok(world.ui.drop_target(&mut world.canvas, id, rect))
+            })
+        })?,
+    )?;
+    native.set("dragged", lua.create_function(|lua, ()| with(lua, |w| Ok(w.ui.dragged().map(|(_, at)| (at.x, at.y)).unzip())))?)?;
+    ui.set(
+        "cancel_drag",
+        lua.create_function(|lua, ()| {
+            with(lua, |w| {
+                w.ui.cancel_drag();
+                Ok(())
+            })
+        })?,
+    )?;
     // Tabs, dropdown, modal, virtual list, table and tree are written in Luau on top of the widgets above.
-    lua.load(include_str!("ui_widgets.luau")).set_name("=ui_widgets").call::<()>((&ui, modal))?;
-    lua.load(include_str!("ui_view.luau")).set_name("=ui_view").call::<()>(&ui)?;
+    lua.load(include_str!("ui_widgets.luau")).set_name("=ui_widgets").call::<()>((&ui, modal, native))?;
+    let files = lua.create_table()?;
+    files.set("read", lua.create_function(read_file)?)?;
+    files.set(
+        "modified",
+        lua.create_function(|lua, path: String| {
+            let full = with(lua, |w| Ok(w.assets.resolve(&path)))?;
+            Ok(full
+                .ok()
+                .filter(|_| !spark_core::vfs::is_packed())
+                .and_then(|p| crate::modified(&p))
+                .map(|t| t.duration_since(spark_core::clock::UNIX_EPOCH).map_or(0.0, |d| d.as_secs_f64())))
+        })?,
+    )?;
+    lua.load(include_str!("ui_view.luau")).set_name("=ui_view").call::<()>((&ui, files))?;
     // Text shared with widgets and forwarded to the system clipboard by the windowed runner.
     let clipboard = lua.create_table()?;
     clipboard.set("get", lua.create_function(|lua, ()| with(lua, |w| Ok(w.ui.clipboard.clone())))?)?;

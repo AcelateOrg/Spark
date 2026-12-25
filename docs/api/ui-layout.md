@@ -2,7 +2,7 @@
 
 > Flex rows and columns: grow, shrink, basis, gap, padding, alignment and wrapping.
 
-Spark 1.0.1. Generated from `docs/api/_guide.md` and `docs/spark.d.luau`; do not edit this page. Change the
+Spark 1.0.2. Generated from `docs/api/_guide.md` and `docs/spark.d.luau`; do not edit this page. Change the
 source and run `SPARK_BLESS=1 cargo test -p spark-api`. Router: [SPARK_API.md](../SPARK_API.md); all names:
 [API_REFERENCE.md](../API_REFERENCE.md).
 
@@ -29,9 +29,9 @@ space as `ui.split`). `options` keys:
 
 ```lua
 -- menu row: File and Edit start at 80 px and grow by one share, Help by two; 8 px gaps
-local file, edit, help = ui.flex(16, 16, 480, 32, { gap = 8, items = {
+local file, edit, help = table.unpack(ui.flex(16, 16, 480, 32, { gap = 8, items = {
     { basis = 80, grow = 1 }, { basis = 80, grow = 1 }, { grow = 2 },
-} })
+} }))
 ui.button("file", file.x, file.y, file.w, file.h, "File")
 ui.button("edit", edit.x, edit.y, edit.w, edit.h, "Edit")
 ui.button("help", help.x, help.y, help.w, help.h, "Help")
@@ -105,7 +105,7 @@ Options of ui.flex. All sizes are virtual pixels, the same space as ui.split.
 ### `UiViewStyle` (type)
 
 ```luau
-type UiViewStyle = { name: string?, pad: number?, gap: number?, background: ColorLike?, border: ColorLike?, color: ColorLike?, text: ColorLike?, text_size: number?, align: ("start" | "center" | "end" | "stretch")?, justify: ("start" | "center" | "end")?, wrap: boolean?, }
+type UiViewStyle = { name: string?, pad: number?, gap: number?, background: ColorLike?, border: ColorLike?, color: ColorLike?, text: ColorLike?, text_size: number?, align: ("start" | "center" | "end" | "stretch")?, justify: ("start" | "center" | "end")?, wrap: boolean?, hover: ColorLike?, pressed: ColorLike?, radius: (number | { number })?, border_width: number?, gradient: Gradient2d?, shadow: BoxShadow?, blur: number?, image: (Texture | string)?, image_border: (number | { number })?, image_scale: number?, image_tile: boolean?, outline: number?, outline_color: ColorLike?, glow: number?, glow_color: ColorLike?, transition: number?, }
 ```
 
 Style of a retained-view node. pad and gap are virtual pixels, as in ui.split. align/justify/wrap switch a row or column to flex layout (see ui.flex).
@@ -121,16 +121,32 @@ Style of a retained-view node. pad and gap are virtual pixels, as in ui.split. a
 - `align`: `("start" | "center" | "end" | "stretch")?` - Cross-axis alignment of a row/column's children: start, center, end or stretch (default). Uses the ui.flex solver.
 - `justify`: `("start" | "center" | "end")?` - Main-axis distribution of a row/column's children: start (default), center or end. Uses the ui.flex solver.
 - `wrap`: `boolean?` - Wrap a row/column's children onto new lines (default false); with no explicit cross, lines share the cross axis evenly.
+- `hover`: `ColorLike?`
+- `pressed`: `ColorLike?`
+- `radius`: `(number | { number })?`
+- `border_width`: `number?`
+- `gradient`: `Gradient2d?`
+- `shadow`: `BoxShadow?`
+- `blur`: `number?`
+- `image`: `(Texture | string)?`
+- `image_border`: `(number | { number })?`
+- `image_scale`: `number?`
+- `image_tile`: `boolean?`
+- `outline`: `number?`
+- `outline_color`: `ColorLike?`
+- `glow`: `number?`
+- `glow_color`: `ColorLike?`
+- `transition`: `number?`
 
 ### `UiViewNode` (type)
 
 ```luau
-type UiViewNode = { kind: "row" | "column" | "grid" | "overlay" | "scroll" | "panel" | "label" | "rich_text" | "button" | "checkbox" | "slider" | "text_field" | "text_area", id: string?, children: { UiViewNode }?, style: (UiViewStyle | string)?, anchor: UiAnchor?, size: (number | string)?, grow: number?, shrink: number?, basis: (number | string)?, min_size: number?, max_size: number?, cross: number?, columns: { number | string }?, rows: { number | string }?, text: string?, text_key: string?, spans: { UiSpan }?, value: UiViewValue?, label: string?, min: number?, max: number?, }
+type UiViewNode = { kind: "row" | "column" | "grid" | "overlay" | "scroll" | "panel" | "label" | "rich_text" | "button" | "checkbox" | "slider" | "text_field" | "text_area" | "image" | "progress" | "dropdown", id: string?, children: { UiViewNode }?, style: (UiViewStyle | string)?, anchor: UiAnchor?, size: (number | string)?, grow: number?, shrink: number?, basis: (number | string)?, min_size: number?, max_size: number?, cross: number?, columns: { number | string }?, rows: { number | string }?, text: string?, text_key: string?, spans: { UiSpan }?, value: UiViewValue?, label: string?, min: number?, max: number?, text_align: ("left" | "center" | "right")?, text_valign: ("top" | "middle" | "bottom")?, texture: (Texture | string)?, tint: ColorLike?, options: { string }?, visible: boolean?, tooltip: string?, }
 ```
 
 One node of a retained view. A child of a row or column also takes the flex keys below; a slider's min/max stay its value range.
 
-- `kind`: `"row" | "column" | "grid" | "overlay" | "scroll" | "panel" | "label" | "rich_text" | "button" | "checkbox" | "slider" | "text_field" | "text_area"`
+- `kind`: `"row" | "column" | "grid" | "overlay" | "scroll" | "panel" | "label" | "rich_text" | "button" | "checkbox" | "slider" | "text_field" | "text_area" | "image" | "progress" | "dropdown"`
 - `id`: `string?` - A style name (a string) or inline fields, which may carry name = "a style" for the fields they leave unset.
 - `children`: `{ UiViewNode }?`
 - `style`: `(UiViewStyle | string)?`
@@ -151,4 +167,11 @@ One node of a retained view. A child of a row or column also takes the flex keys
 - `label`: `string?`
 - `min`: `number?`
 - `max`: `number?`
+- `text_align`: `("left" | "center" | "right")?` - where the text of a label sits in its cell
+- `text_valign`: `("top" | "middle" | "bottom")?`
+- `texture`: `(Texture | string)?` - of an `image`; `tint` also colors a `progress`
+- `tint`: `ColorLike?`
+- `options`: `{ string }?` - of a `dropdown`, whose value is the number of the chosen one
+- `visible`: `boolean?` - false leaves the node out; it keeps its place
+- `tooltip`: `string?` - shown next to the mouse that rests on the node
 

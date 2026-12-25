@@ -139,7 +139,7 @@ fn member_type(ty: FieldType, name: &str) -> Option<FieldType> {
     info().field(name).map(|field| field.ty)
 }
 
-fn property_type(path: &str) -> Option<FieldType> {
+pub fn property_type(path: &str) -> Option<FieldType> {
     let mut parts = path.split('.');
     let component = registry().component(parts.next()?)?;
     parts.try_fold(FieldType::Struct(component.type_info), member_type)
@@ -218,16 +218,24 @@ fn node_to_json(n: &NodeDoc) -> Json {
     o.vehicle = n.vehicle.clone();
     o.cloth = n.cloth.clone();
     o.light = n.light;
-    o.emitter = n.emitter;
+    o.emitter = n.emitter.clone();
     o.trail = n.trail;
     o.spline = n.spline.clone();
     o.animator = n.animator.clone();
     o.decal = n.decal.clone();
     o.reflection_probe = n.reflection_probe;
+    o.water = n.water;
+    o.foliage = n.foliage.clone();
+    o.hair = n.hair.clone();
     o.camera_rig = n.camera_rig;
     o.destructible = n.destructible.clone();
     o.terrain_spec = n.terrain_spec.clone();
     o.nav_agent = n.nav_agent.clone();
+    o.sequence = n.sequence.clone();
+    o.sound = n.sound.clone();
+    o.soft_body = n.soft_body.clone();
+    o.blocks = n.blocks.clone();
+    o.solid = n.solid.clone();
     o.nav_obstacle = n.nav_obstacle.clone();
     let mut comps = Map::new();
     if let Some(c) = &n.camera {
@@ -364,15 +372,23 @@ fn node_from_json(j: &Json, at: &str) -> Res<NodeDoc> {
     n.vehicle = o.vehicle;
     n.cloth = o.cloth;
     n.light = o.light;
-    n.emitter = o.emitter;
+    n.emitter = o.emitter.clone();
     n.trail = o.trail;
     n.spline = o.spline;
     n.decal = o.decal;
     n.reflection_probe = o.reflection_probe;
+    n.water = o.water;
+    n.foliage = o.foliage.clone();
+    n.hair = o.hair.clone();
     n.camera_rig = o.camera_rig;
     n.destructible = o.destructible;
     n.terrain_spec = o.terrain_spec;
     n.nav_agent = o.nav_agent;
+    n.sequence = o.sequence;
+    n.sound = o.sound;
+    n.soft_body = o.soft_body;
+    n.blocks = o.blocks;
+    n.solid = o.solid;
     n.nav_obstacle = o.nav_obstacle;
     let levels = opt_array_field(m, "lod", at)?;
     if levels.is_some() && mesh.is_none() {

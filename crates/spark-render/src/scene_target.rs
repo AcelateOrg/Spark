@@ -111,12 +111,20 @@ impl Renderer {
     /// reduces that same single-sample depth, so it is resolved whenever occlusion culling is on as well.
     pub(crate) fn resolve_depth(&mut self, encoder: &mut wgpu::CommandEncoder, world: &World, samples: u32) {
         let wanted = !world.render.post.is_empty()
-            || world.render.postfx.is_active()
+            || self.postfx.is_active()
             || self.occlusion_enabled()
             || world.render.ssr > 0.0
             || world.render.ssgi > 0.0
-            || world.render.contact_shadows > 0.0;
-        if samples > 1 && wanted {
+            || world.render.contact_shadows > 0.0
+            || self.has_outlines();
+        if wanted {
+            self.resolve_depth_now(encoder, samples);
+        }
+    }
+
+    /// Makes the single-sample depth from the multisampled one; without MSAA it already is.
+    pub(crate) fn resolve_depth_now(&mut self, encoder: &mut wgpu::CommandEncoder, samples: u32) {
+        if samples > 1 {
             if !self.depth_resolve_pipelines.contains_key(&samples) {
                 let p = self.device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
                     label: Some("spark depth resolve"),

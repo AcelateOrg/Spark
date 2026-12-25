@@ -49,6 +49,7 @@ impl Renderer {
         // The whole 3D path depends on a storage instance buffer, so a device that cannot grant it is refused before
         // a single GPU resource is built (no constructor panics; the caller reports the code and the numbers).
         let granted_limits = device.limits();
+        let hdr_output = crate::hdr::Output::new(&device);
         let ai = adapter.get_info();
         check_device(ai.backend, &granted_limits)?;
         let info = GpuInfo {
@@ -89,10 +90,10 @@ impl Renderer {
         let frame_size = size_of::<FrameUniform>() as u64;
         let vf = wgpu::ShaderStages::VERTEX_FRAGMENT;
         let fs = wgpu::ShaderStages::FRAGMENT;
-        // On a device granting exactly three storage buffers, both stages see objects and
-        // lights. The third slot holds the draw list in the vertex stage and the cluster
-        // grid in the fragment stage. Keep the broader custom-shader layout on other GPUs.
-        let tight_storage = granted_limits.max_storage_buffers_per_shader_stage == STORAGE_BUFFERS;
+        // On a device granting only the minimum, both stages see objects and lights. The draw list
+        // is left to the vertex stage and the cluster grid to the fragment stage, which also reads
+        // the lamp and decal records. Keep the broader custom-shader layout on other GPUs.
+        let tight_storage = granted_limits.max_storage_buffers_per_shader_stage < STORAGE_BUFFERS + 2;
 
         let depth_entry = |binding: u32, multisampled: bool, visibility: wgpu::ShaderStages| wgpu::BindGroupLayoutEntry {
             binding,
@@ -104,118 +105,137 @@ impl Renderer {
             },
             count: None,
         };
-        let frame_layout = bind_group_layout(
-            &device,
-            "spark frame",
-            &[
-                uniform_entry(0, false, frame_size, vf),
-                wgpu::BindGroupLayoutEntry {
-                    binding: 1,
-                    visibility: vf,
-                    ty: wgpu::BindingType::Texture {
-                        sample_type: wgpu::TextureSampleType::Depth,
-                        view_dimension: wgpu::TextureViewDimension::D2Array,
-                        multisampled: false,
-                    },
-                    count: None,
+        let mut frame_entries = vec![
+            uniform_entry(0, false, frame_size, vf),
+            wgpu::BindGroupLayoutEntry {
+                binding: 1,
+                visibility: vf,
+                ty: wgpu::BindingType::Texture {
+                    sample_type: wgpu::TextureSampleType::Depth,
+                    view_dimension: wgpu::TextureViewDimension::D2Array,
+                    multisampled: false,
                 },
-                wgpu::BindGroupLayoutEntry {
-                    binding: 2,
-                    visibility: vf,
-                    ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Comparison),
-                    count: None,
+                count: None,
+            },
+            wgpu::BindGroupLayoutEntry {
+                binding: 2,
+                visibility: vf,
+                ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Comparison),
+                count: None,
+            },
+            wgpu::BindGroupLayoutEntry {
+                binding: 3,
+                visibility: fs,
+                ty: wgpu::BindingType::Texture {
+                    sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                    view_dimension: wgpu::TextureViewDimension::Cube,
+                    multisampled: false,
                 },
-                wgpu::BindGroupLayoutEntry {
-                    binding: 3,
-                    visibility: fs,
-                    ty: wgpu::BindingType::Texture {
-                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
-                        view_dimension: wgpu::TextureViewDimension::Cube,
-                        multisampled: false,
-                    },
-                    count: None,
+                count: None,
+            },
+            sampler_entry(4, fs),
+            wgpu::BindGroupLayoutEntry {
+                binding: 5,
+                visibility: vf,
+                ty: wgpu::BindingType::Texture {
+                    sample_type: wgpu::TextureSampleType::Depth,
+                    view_dimension: wgpu::TextureViewDimension::D2Array,
+                    multisampled: false,
                 },
-                sampler_entry(4, fs),
-                wgpu::BindGroupLayoutEntry {
-                    binding: 5,
-                    visibility: vf,
-                    ty: wgpu::BindingType::Texture {
-                        sample_type: wgpu::TextureSampleType::Depth,
-                        view_dimension: wgpu::TextureViewDimension::D2Array,
-                        multisampled: false,
-                    },
-                    count: None,
+                count: None,
+            },
+            light_entry(vf),
+            // Image-based lighting of the scene sky (see `ibl.rs` and `sky.wgsl`):
+            // irradiance cube, GGX-prefiltered specular cube, split-sum BRDF LUT.
+            wgpu::BindGroupLayoutEntry {
+                binding: 7,
+                visibility: fs,
+                ty: wgpu::BindingType::Texture {
+                    sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                    view_dimension: wgpu::TextureViewDimension::Cube,
+                    multisampled: false,
                 },
-                light_entry(vf),
-                // Image-based lighting of the scene sky (see `ibl.rs` and `sky.wgsl`):
-                // irradiance cube, GGX-prefiltered specular cube, split-sum BRDF LUT.
-                wgpu::BindGroupLayoutEntry {
-                    binding: 7,
-                    visibility: fs,
-                    ty: wgpu::BindingType::Texture {
-                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
-                        view_dimension: wgpu::TextureViewDimension::Cube,
-                        multisampled: false,
-                    },
-                    count: None,
+                count: None,
+            },
+            wgpu::BindGroupLayoutEntry {
+                binding: 8,
+                visibility: fs,
+                ty: wgpu::BindingType::Texture {
+                    sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                    view_dimension: wgpu::TextureViewDimension::Cube,
+                    multisampled: false,
                 },
-                wgpu::BindGroupLayoutEntry {
-                    binding: 8,
-                    visibility: fs,
-                    ty: wgpu::BindingType::Texture {
-                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
-                        view_dimension: wgpu::TextureViewDimension::Cube,
-                        multisampled: false,
-                    },
-                    count: None,
+                count: None,
+            },
+            texture_entry(9, fs),
+            cluster_entry(if tight_storage { fs } else { vf }),
+            // Screen-space reflection history: last frame's color and depth (see `ssr.rs`).
+            texture_entry(crate::ssr::SSR_COLOR_BINDING, fs),
+            depth_entry(crate::ssr::SSR_DEPTH_BINDING, false, fs),
+            // Lamp shadow faces and decals, and the pictures of decals and lights (see `images.rs`).
+            records_entry(),
+            wgpu::BindGroupLayoutEntry {
+                binding: IMAGES_BINDING,
+                visibility: fs,
+                ty: wgpu::BindingType::Texture {
+                    sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                    view_dimension: wgpu::TextureViewDimension::D2Array,
+                    multisampled: false,
                 },
-                texture_entry(9, fs),
-                cluster_entry(if tight_storage { fs } else { vf }),
-                // Screen-space reflection history: last frame's color and depth (see `ssr.rs`).
-                texture_entry(crate::ssr::SSR_COLOR_BINDING, fs),
-                depth_entry(crate::ssr::SSR_DEPTH_BINDING, false, fs),
-                // Projected decals: their records and their images (see `decals.rs`).
-                uniform_entry(crate::decals::DECAL_BUFFER_BINDING, false, crate::decals::BUFFER_SIZE, fs),
-                wgpu::BindGroupLayoutEntry {
-                    binding: crate::decals::DECAL_TEXTURE_BINDING,
-                    visibility: fs,
-                    ty: wgpu::BindingType::Texture {
-                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
-                        view_dimension: wgpu::TextureViewDimension::D2Array,
-                        multisampled: false,
-                    },
-                    count: None,
+                count: None,
+            },
+            // Screen-space GI of the previous frame, gathered and blurred at half resolution (see `ssgi.rs`).
+            texture_entry(crate::ssgi::GI_BINDING, fs),
+            // This frame's opaque scene color copy, refracted by transmissive surfaces (see `transmission.rs`).
+            texture_entry(crate::transmission::TRANSMISSION_BINDING, fs),
+            depth_entry(crate::transmission::OPAQUE_DEPTH_BINDING, false, fs),
+            // Diffuse irradiance probe volume (`gi_probes.rs`), read with `textureLoad` in `sky.wgsl`.
+            uniform_entry(crate::gi_probes::GI_BOXES_BINDING, false, crate::gi_probes::BOX_BYTES, fs),
+            wgpu::BindGroupLayoutEntry {
+                binding: crate::gi_probes::PROBES_BINDING,
+                visibility: fs,
+                ty: wgpu::BindingType::Texture {
+                    sample_type: wgpu::TextureSampleType::Float { filterable: false },
+                    view_dimension: wgpu::TextureViewDimension::D3,
+                    multisampled: false,
                 },
-                // Screen-space GI of the previous frame, gathered and blurred at half resolution (see `ssgi.rs`).
-                texture_entry(crate::ssgi::GI_BINDING, fs),
-                // This frame's opaque scene color copy, refracted by transmissive surfaces (see `transmission.rs`).
-                texture_entry(crate::transmission::TRANSMISSION_BINDING, fs),
-                // Diffuse irradiance probe volume (`gi_probes.rs`), read with `textureLoad` in `sky.wgsl`.
-                uniform_entry(crate::gi_probes::GI_BOXES_BINDING, false, crate::gi_probes::BOX_BYTES, fs),
-                wgpu::BindGroupLayoutEntry {
-                    binding: crate::gi_probes::PROBES_BINDING,
-                    visibility: fs,
-                    ty: wgpu::BindingType::Texture {
-                        sample_type: wgpu::TextureSampleType::Float { filterable: false },
-                        view_dimension: wgpu::TextureViewDimension::D3,
-                        multisampled: false,
-                    },
-                    count: None,
+                count: None,
+            },
+            texture_entry(crate::clouds::CLOUD_SHADOW_BINDING, fs),
+            // Reflection probes: their box records and their prefiltered cubes (see `probes.rs`).
+            uniform_entry(crate::probes::PROBE_BUFFER_BINDING, false, crate::probes::BUFFER_SIZE, fs),
+            wgpu::BindGroupLayoutEntry {
+                binding: crate::lightmap::LIGHTMAP_BINDING,
+                visibility: fs,
+                ty: wgpu::BindingType::Texture {
+                    sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                    view_dimension: wgpu::TextureViewDimension::D2Array,
+                    multisampled: false,
                 },
-                // Reflection probes: their box records and their prefiltered cubes (see `probes.rs`).
-                uniform_entry(crate::probes::PROBE_BUFFER_BINDING, false, crate::probes::BUFFER_SIZE, fs),
-                wgpu::BindGroupLayoutEntry {
-                    binding: crate::probes::PROBE_CUBE_BINDING,
-                    visibility: fs,
-                    ty: wgpu::BindingType::Texture {
-                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
-                        view_dimension: wgpu::TextureViewDimension::CubeArray,
-                        multisampled: false,
-                    },
-                    count: None,
+                count: None,
+            },
+            wgpu::BindGroupLayoutEntry {
+                binding: crate::mirrors::MIRRORS_BINDING,
+                visibility: fs,
+                ty: wgpu::BindingType::Texture {
+                    sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                    view_dimension: wgpu::TextureViewDimension::D2Array,
+                    multisampled: false,
                 },
-            ],
-        );
+                count: None,
+            },
+            wgpu::BindGroupLayoutEntry {
+                binding: crate::probes::PROBE_CUBE_BINDING,
+                visibility: fs,
+                ty: wgpu::BindingType::Texture {
+                    sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                    view_dimension: wgpu::TextureViewDimension::CubeArray,
+                    multisampled: false,
+                },
+                count: None,
+            },
+        ];
+        let frame_layout = bind_group_layout(&device, "spark frame", &frame_entries);
         // Group 1: stable object slots and the draw-order list mapping instance_index to a slot.
         let object_layout = bind_group_layout(
             &device,
@@ -241,18 +261,47 @@ impl Renderer {
                     },
                     count: None,
                 },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 2,
+                    visibility: wgpu::ShaderStages::VERTEX,
+                    ty: wgpu::BindingType::Buffer {
+                        ty: wgpu::BufferBindingType::Storage { read_only: true },
+                        has_dynamic_offset: false,
+                        min_binding_size: None,
+                    },
+                    count: None,
+                },
             ],
         );
         // Base texture, its sampler and the material normal map (2D canvas uses only the first two).
         let texture_layout = bind_group_layout(
             &device,
             "spark texture",
-            &[texture_entry(0, fs), sampler_entry(1, fs), texture_entry(2, fs), texture_entry(3, fs), texture_entry(4, fs)],
+            &[
+                texture_entry(0, fs),
+                sampler_entry(1, fs),
+                texture_entry(2, fs),
+                texture_entry(3, fs),
+                texture_entry(4, fs),
+                texture_entry(5, fs),
+                texture_entry(6, fs),
+                texture_entry(7, fs),
+                uniform_entry(8, false, 0, fs),
+            ],
         );
+        let compute = crate::compute::Compute::new(&device);
         let shader_layout = bind_group_layout(
             &device,
             "spark shader resources",
-            &[uniform_entry(0, false, 0, vf), texture_entry(1, vf), texture_entry(2, vf), sampler_entry(3, vf), sampler_entry(4, vf)],
+            &[
+                uniform_entry(0, false, 0, vf),
+                texture_entry(1, vf),
+                texture_entry(2, vf),
+                sampler_entry(3, vf),
+                sampler_entry(4, vf),
+                crate::compute::data_entry(5, true, vf),
+                crate::compute::data_entry(6, true, vf),
+            ],
         );
         let post_layout = bind_group_layout(
             &device,
@@ -289,7 +338,7 @@ impl Renderer {
             ..Default::default()
         });
         let shadow_dummy = shadow_map(&device, 1, 1);
-        let light_shadow_dummy = light_shadow_map(&device, 1, 1);
+        let light_shadow_dummy = shadow_map(&device, 1, 1);
         let sky_sampler = device.create_sampler(&wgpu::SamplerDescriptor {
             label: Some("spark sky sampler"),
             mag_filter: wgpu::FilterMode::Linear,
@@ -314,14 +363,18 @@ impl Renderer {
         };
         let ibl = crate::ibl::Ibl::new(&device, &queue, ibl_format);
         let ssr = crate::ssr::Ssr::new(&device, scene_format);
-        let decals = crate::decals::Decals::new(&device);
+        let images = crate::images::ImageLayers::new(&device);
+        let records_buffer = records_buffer(&device);
         let ssgi = crate::ssgi::Ssgi::new(&device);
         let transmission = crate::transmission::Transmission::new(&device, scene_format);
         let gi_probes = crate::gi_probes::GiProbes::new(&device);
+        let mirrors = crate::mirrors::Mirrors::new(&device, scene_format);
+        let lightmaps = crate::lightmap::Lightmaps::new(&device);
         let probes = crate::probes::Probes::new(&device, ibl.format, scene_format);
         // Uniform block of a probe capture pass: the same layout as the frame, written per cube face while the scene
         // is captured (see `capture_probe` in `scene.rs`).
         let probe_frame_buffer = uniform_buffer(&device, "spark probe frame", frame_size);
+        let cloud_shadow_off = crate::clouds::white(&device, &queue);
         let scene_bind_group = frame_bind_group(
             &device,
             &frame_layout,
@@ -337,11 +390,17 @@ impl Renderer {
             &ibl.specular.view,
             &ibl.lut,
             ssr.views(),
-            (&decals.buffer, &decals.view),
+            &records_buffer,
+            &images.view,
             (&probes.buffer, &probes.view),
             ssgi.view(),
-            transmission.view(),
+            (transmission.view(), transmission.depth_view()),
             gi_probes.bindings(),
+            mirrors.view(),
+            &cloud_shadow_off,
+            &lightmaps.view,
+            None,
+            None,
         );
         let probe_frame_bind_group = frame_bind_group(
             &device,
@@ -358,21 +417,24 @@ impl Renderer {
             &ibl.specular.view,
             &ibl.lut,
             ssr.views(),
-            (&decals.buffer, &decals.view),
+            &records_buffer,
+            &images.view,
             (&probes.buffer, &probes.view),
             ssgi.view(),
-            transmission.view(),
+            (transmission.view(), transmission.depth_view()),
             gi_probes.bindings(),
+            mirrors.view(),
+            &cloud_shadow_off,
+            &lightmaps.view,
+            None,
+            None,
         );
         let sky_pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("spark sky"),
             bind_group_layouts: &[Some(&frame_layout)],
             immediate_size: 0,
         });
-        let sky_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-            label: Some("spark sky"),
-            source: wgpu::ShaderSource::Wgsl(spark_core::shader::skybox_source().into()),
-        });
+        let sky_shader = crate::gpu_util::wgsl(&device, "spark sky", spark_core::shader::skybox_source());
 
         // Per-object records live independently of the visible list addressed by first_instance.
         // The initial buffer starts at 64 KiB, but never larger than one whole-buffer binding can address (the bind
@@ -382,13 +444,15 @@ impl Renderer {
         let object_buffer = object_storage(&device, "spark objects", object_capacity);
         let object_visible_buffer =
             object_storage(&device, "spark visible instances", crate::resources::visible_list_bytes(object_capacity));
-        let object_bind_group = object_bind_group(&device, &object_layout, &object_buffer, &object_visible_buffer);
+        let instance_store = crate::instancing::InstanceStore::new(&device, instance_binding_limit);
+        let object_bind_group = object_bind_group(&device, &object_layout, &object_buffer, &object_visible_buffer, &instance_store.buffer);
         let gpu_cull = crate::gpu_cull::GpuCull::new(&device, gpu_profile);
 
-        let shadow_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-            label: Some("spark shadow shader"),
-            source: wgpu::ShaderSource::Wgsl(include_str!("shaders/shadow.wgsl").into()),
-        });
+        let shadow_shader = crate::gpu_util::wgsl(
+            &device,
+            "spark shadow shader",
+            format!("{}{}", spark_core::shader::OBJECT, include_str!("shaders/shadow.wgsl")),
+        );
         // Depth-only pipeline shared by the sun map and the light cubes (they differ in the view binding).
         let depth_only = |label: &str, layout: &wgpu::PipelineLayout, masked: bool| {
             let coverage = [VERTEX_ATTRIBUTES[0], VERTEX_ATTRIBUTES[2], VERTEX_ATTRIBUTES[4]];
@@ -430,7 +494,8 @@ impl Renderer {
         let light_shadow_layout =
             bind_group_layout(&device, "spark light shadow", &[uniform_entry(0, true, 64, wgpu::ShaderStages::VERTEX)]);
         let light_shadow_stride = view_align.max(64);
-        let light_shadow_buffer = uniform_buffer(&device, "spark light shadow views", light_shadow_stride * SHADOW_FACES as u64);
+        let light_shadow_buffer =
+            uniform_buffer(&device, "spark light shadow views", light_shadow_stride * crate::limits::MAX_LAMP_FACES as u64);
         let light_shadow_bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("spark light shadow"),
             layout: &light_shadow_layout,
@@ -469,16 +534,41 @@ impl Renderer {
             immediate_size: 0,
         });
         let masked_shadow_pipeline = depth_only("spark cutout shadow", &masked_shadow_layout, true);
+        // Clears one tile of the lamp shadow atlas: the other tiles of its page keep their picture.
+        let tile_clear_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("spark shadow tile clear"),
+            bind_group_layouts: &[],
+            immediate_size: 0,
+        });
+        let tile_clear_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("spark shadow tile clear"),
+            layout: Some(&tile_clear_layout),
+            vertex: wgpu::VertexState {
+                module: &shadow_shader,
+                entry_point: Some("vs_clear"),
+                compilation_options: Default::default(),
+                buffers: &[],
+            },
+            primitive: Default::default(),
+            depth_stencil: Some(wgpu::DepthStencilState {
+                format: SHADOW_FORMAT,
+                depth_write_enabled: Some(true),
+                depth_compare: Some(wgpu::CompareFunction::Always),
+                stencil: Default::default(),
+                bias: Default::default(),
+            }),
+            multisample: Default::default(),
+            fragment: None,
+            multiview_mask: None,
+            cache: None,
+        });
         let depth_resolve_layout = bind_group_layout(&device, "spark depth resolve", &[depth_entry(0, true, fs)]);
         let depth_resolve_layout_p = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("spark depth resolve"),
             bind_group_layouts: &[Some(&depth_resolve_layout)],
             immediate_size: 0,
         });
-        let depth_resolve_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-            label: Some("spark depth resolve"),
-            source: wgpu::ShaderSource::Wgsl(include_str!("shaders/depth_resolve.wgsl").into()),
-        });
+        let depth_resolve_shader = crate::gpu_util::wgsl(&device, "spark depth resolve", include_str!("shaders/depth_resolve.wgsl"));
 
         let sampler = |filter: wgpu::FilterMode, address: wgpu::AddressMode| {
             device.create_sampler(&wgpu::SamplerDescriptor {
@@ -489,6 +579,8 @@ impl Renderer {
                 mag_filter: filter,
                 min_filter: filter,
                 mipmap_filter: wgpu::MipmapFilterMode::Linear,
+                // Floors and roads stay sharp into the distance. Pixel art asks for hard texels instead.
+                anisotropy_clamp: if filter == wgpu::FilterMode::Linear { 16 } else { 1 },
                 ..Default::default()
             })
         };
@@ -504,6 +596,32 @@ impl Renderer {
             label: Some("spark mesh"),
             bind_group_layouts: &[Some(&frame_layout), Some(&object_layout), Some(&texture_layout), Some(&shader_layout)],
             immediate_size: 0,
+        });
+        let tracer = crate::raytrace::supported(device.features(), &granted_limits).then(|| {
+            let mut entries = frame_entries.clone();
+            entries.extend(crate::raytrace::frame_entries());
+            let frame = bind_group_layout(&device, "spark frame with rays", &entries);
+            let mesh = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+                label: Some("spark traced mesh"),
+                bind_group_layouts: &[Some(&frame), Some(&object_layout), Some(&texture_layout), Some(&shader_layout)],
+                immediate_size: 0,
+            });
+            crate::raytrace::Tracer::new(&device, &frame_layout, frame, mesh)
+        });
+        let writes = adapter.get_downlevel_capabilities().flags.contains(wgpu::DownlevelFlags::FRAGMENT_WRITABLE_STORAGE);
+        let layers = (writes && crate::layers::supported(&granted_limits)).then(|| {
+            frame_entries.push(crate::layers::entry(false));
+            let frame = bind_group_layout(&device, "spark frame with layers", &frame_entries);
+            let mesh = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+                label: Some("spark layered mesh"),
+                bind_group_layouts: &[Some(&frame), Some(&object_layout), Some(&texture_layout), Some(&shader_layout)],
+                immediate_size: 0,
+            });
+            crate::layers::Layers::new(&device, frame, mesh, scene_format)
+        });
+        let virtual_layouts = (gpu_profile == GpuProfile::Desktop && crate::virtual_geometry::supported(&granted_limits)).then(|| {
+            let traced = tracer.as_ref().map(|t| &t.frame_layout);
+            crate::virtual_geometry::Layouts::new(&device, [&frame_layout, &texture_layout, &shader_layout, &light_shadow_layout], traced)
         });
         let post_pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("spark post"),
@@ -546,7 +664,12 @@ impl Renderer {
                 &[255, 255, 255, 255],
             )
             .create_view(&Default::default());
-        let flat_normal = crate::resources::FlatMaps { normal: flat_normal, white: flat_orm.clone(), orm: flat_orm };
+        let flat_normal = crate::resources::FlatMaps {
+            normal: flat_normal,
+            white: flat_orm.clone(),
+            orm: flat_orm,
+            uv_maps: crate::assets::uv_maps_buffer(&device, spark_core::material::MapUvs::NONE),
+        };
         let white = upload_texture(
             &device,
             &queue,
@@ -561,7 +684,7 @@ impl Renderer {
         let builtin = |name: &str, code: &str| {
             // built-in shaders are known-good at compile time.
             let data = ShaderData::compile(name, code).expect("built-in shader compiles");
-            gpu_shader(&device, &shader_layout, &texture_samplers, &white, &[], &data)
+            gpu_shader(&device, &shader_layout, &texture_samplers, &white, &[], &compute, &data)
         };
         let default_surface = builtin("spark default surface", include_str!("sheen_uvs.wgsl"));
         let copy_post = builtin("spark upscale", COPY_POST);
@@ -574,7 +697,7 @@ impl Renderer {
             let code = kind.shader_source();
             // Validated by spark-core's `builtin_post_effects_compile` test.
             let data = ShaderData::compile(name, code).unwrap_or_else(|e| panic!("built-in post shader '{name}': {e}"));
-            let gpu = gpu_shader(&device, &shader_layout, &texture_samplers, &white, &[], &data);
+            let gpu = gpu_shader(&device, &shader_layout, &texture_samplers, &white, &[], &compute, &data);
             built_in_post.push(gpu);
             built_in_post_data.push(data);
         }
@@ -592,6 +715,26 @@ impl Renderer {
                         sample_type: wgpu::TextureSampleType::Float { filterable: false },
                         view_dimension: wgpu::TextureViewDimension::D2,
                         multisampled: false,
+                    },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 2,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Buffer {
+                        ty: wgpu::BufferBindingType::Storage { read_only: true },
+                        has_dynamic_offset: false,
+                        min_binding_size: None,
+                    },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 3,
+                    visibility: wgpu::ShaderStages::VERTEX,
+                    ty: wgpu::BindingType::Buffer {
+                        ty: wgpu::BufferBindingType::Storage { read_only: true },
+                        has_dynamic_offset: false,
+                        min_binding_size: None,
                     },
                     count: None,
                 },
@@ -615,14 +758,10 @@ impl Renderer {
             view_formats: &[],
         });
         let canvas_shadow_view = canvas_shadow.create_view(&Default::default());
-        let canvas_bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("spark canvas"),
-            layout: &canvas_layout,
-            entries: &[
-                wgpu::BindGroupEntry { binding: 0, resource: canvas_buffer.as_entire_binding() },
-                wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(&canvas_shadow_view) },
-            ],
-        });
+        let canvas_shapes = shape_buffer(&device, 16 * 1024);
+        let canvas_particles = shape_buffer(&device, 16 * 1024);
+        let canvas_bind_group =
+            canvas_group(&device, &canvas_layout, &canvas_buffer, &canvas_shadow_view, [&canvas_shapes, &canvas_particles]);
         let canvas_shadow_layout = bind_group_layout(
             &device,
             "spark canvas shadows",
@@ -669,10 +808,7 @@ impl Renderer {
             bind_group_layouts: &[Some(&canvas_layout), Some(&texture_layout)],
             immediate_size: 0,
         });
-        let canvas_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-            label: Some("spark canvas shader"),
-            source: wgpu::ShaderSource::Wgsl(include_str!("shaders/canvas.wgsl").into()),
-        });
+        let canvas_shader = crate::gpu_util::wgsl(&device, "spark canvas shader", include_str!("shaders/canvas.wgsl"));
         let canvas_shadow_pipeline = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
             label: Some("spark canvas shadows"),
             layout: Some(&canvas_shadow_pipeline_layout),
@@ -683,9 +819,12 @@ impl Renderer {
         });
         let mut canvas_pipelines = HashMap::new();
         for f in [COLOR_FORMAT, scene_format] {
-            canvas_pipelines.entry(f).or_insert_with(|| canvas_pipeline(&device, &canvas_pipeline_layout, &canvas_shader, f));
+            canvas_pipelines
+                .entry(f)
+                .or_insert_with(|| crate::canvas::canvas_pipelines(&device, &canvas_pipeline_layout, &canvas_shader, f));
         }
         let canvas_vertices = vertex_buffer(&device, 64 * 1024);
+        let backdrop = crate::backdrop::Backdrop::new(&device);
         let pass_clock = crate::pass_graph::PassClock::new(&device, &queue);
 
         Ok(Self {
@@ -696,6 +835,8 @@ impl Renderer {
             gpu_profile,
             surface: None,
             surface_factory: None,
+            windows: Default::default(),
+            hdr: hdr_output,
             width: width.max(1),
             height: height.max(1),
             frame_buffer,
@@ -716,7 +857,20 @@ impl Renderer {
             sky_dummy,
             ibl,
             ssr,
-            decals,
+            postfx: Default::default(),
+            resolution: Default::default(),
+            lut_bound: None,
+            shot: Default::default(),
+            views: HashMap::new(),
+            level_fresh: false,
+            streaming: false,
+            stream: Default::default(),
+            outlines: None,
+            plain_view_proj: Mat4::IDENTITY,
+            plain_ortho: false,
+            decals: Default::default(),
+            images,
+            records_buffer,
             ssgi,
             transmission,
             gi_probes,
@@ -726,16 +880,16 @@ impl Renderer {
             mip_gen,
             skinning: None,
             particle_compute: None,
+            hair: None,
             cubemaps: Vec::new(),
-            frame_group_key: (None, None, None, 0, 0, 0),
+            frame_group_key: Default::default(),
             light_shadow_dummy,
-            light_shadow: None,
-            light_slots: [None; MAX_SHADOWED],
-            light_shadow_cursor: 0,
+            lamp_shadows: Default::default(),
             light_shadow_buffer,
             light_shadow_stride,
             light_shadow_bind_group,
             light_shadow_pipeline,
+            tile_clear_pipeline,
             masked_shadow_pipeline,
             light_batches: Vec::new(),
             light_batch_owner: Vec::new(),
@@ -753,6 +907,17 @@ impl Renderer {
             texture_samplers,
             shader_layout,
             mesh_pipeline_layout,
+            layers,
+            tracer,
+            rays_missed: false,
+            mirrors,
+            view_mirrors: Default::default(),
+            lightmaps,
+            clouds: None,
+            cloud_view: Default::default(),
+            cloud_shadow_off,
+            compute,
+            layered_bind_group: None,
             post_layout,
             post_pipeline_layout,
             default_surface,
@@ -767,6 +932,12 @@ impl Renderer {
             canvas_buffer,
             canvas_occluders,
             canvas_bind_group,
+            canvas_layout,
+            canvas_shadow_view,
+            canvas_shapes,
+            canvas_particles,
+            canvas_draws: Vec::new(),
+            backdrop,
             canvas_pipeline_layout,
             canvas_shader,
             canvas_pipelines,
@@ -778,20 +949,27 @@ impl Renderer {
             glyph_version: 0,
             scene_target: None,
             capture: None,
+            reads: Vec::new(),
             occlusion: crate::occlusion::Occlusion::default(),
             exposure: crate::exposure::Exposure::probe(adapter),
             gpu_cull,
             meshlets: Default::default(),
+            virtual_layouts,
+            virtual_geometry: None,
+            virtual_plan: Default::default(),
+            depth_pyramid: None,
+            still: false,
             meshes: Vec::new(),
             wire_edges: HashMap::new(),
             mesh_uids: Vec::new(),
             texture_uids: Vec::new(),
             cubemap_uids: Vec::new(),
             uploads: 0,
-            frame_group_stale: false,
+            frame_group_epoch: 0,
             textures: Vec::new(),
             white,
             flat_normal,
+            uv_map_buffers: HashMap::new(),
             normal_mapped_groups: HashMap::new(),
             sheen_groups: HashMap::new(),
             data_textures: HashMap::new(),
@@ -804,6 +982,8 @@ impl Renderer {
             shadow_batches: Vec::new(),
             cascade_batches: Vec::new(),
             object_slots: Default::default(),
+            instance_store,
+            set_batches: Default::default(),
             object_mirror: Vec::new(),
             index_mirror: Vec::new(),
             compacted_bytes: 0,
@@ -811,6 +991,7 @@ impl Renderer {
             world_visible: Vec::new(),
             device_lost,
             scene_format,
+            origin: spark_core::Vec3::ZERO,
             camera_history: None,
             prev_view_proj: Mat4::IDENTITY,
             history_view_proj: Mat4::IDENTITY,
@@ -830,14 +1011,29 @@ impl Renderer {
     }
 }
 
+/// Errors of the GPU remembered to say each of them once.
+const MOST_ERRORS: usize = 32;
+
 /// Installs the error and device-lost callbacks of a device and returns the flag they set. Once per device: a second
 /// call would replace the first one's callbacks.
 pub(crate) fn watch_device(device: &wgpu::Device) -> Arc<AtomicBool> {
     // GPU error handling: log uncaptured errors instead of panicking.
-    device.on_uncaptured_error(Arc::new(|e| match e {
-        wgpu::Error::Validation { description, .. } => log::error!("GPU validation error: {description}"),
-        wgpu::Error::OutOfMemory { source, .. } => log::error!("GPU out of memory: {source}"),
-        wgpu::Error::Internal { description, .. } => log::error!("GPU internal error: {description}"),
+    // A mistake in a frame is made again in every frame: said once is enough.
+    let said = std::sync::Mutex::new(Vec::<String>::new());
+    device.on_uncaptured_error(Arc::new(move |e| {
+        let text = match e {
+            wgpu::Error::Validation { description, .. } => format!("GPU validation error: {description}"),
+            wgpu::Error::OutOfMemory { source, .. } => format!("GPU out of memory: {source}"),
+            wgpu::Error::Internal { description, .. } => format!("GPU internal error: {description}"),
+        };
+        let mut said = said.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        if !said.contains(&text) {
+            log::error!("{text}");
+            if said.len() == MOST_ERRORS {
+                said.remove(0);
+            }
+            said.push(text);
+        }
     }));
     let device_lost = Arc::new(AtomicBool::new(false));
     device.set_device_lost_callback({
@@ -854,6 +1050,23 @@ pub(crate) fn watch_device(device: &wgpu::Device) -> Arc<AtomicBool> {
 }
 
 pub(crate) async fn request_adapter_async(instance: &wgpu::Instance, surface: Option<&wgpu::Surface<'_>>) -> Result<wgpu::Adapter, String> {
+    // The same variable wgpu's own tools read: a part of the name, for a machine with several devices.
+    #[cfg(not(target_arch = "wasm32"))]
+    if let Some(name) = std::env::var("WGPU_ADAPTER_NAME").ok().map(|n| n.to_lowercase()).filter(|n| !n.is_empty()) {
+        let found = instance
+            .enumerate_adapters(wgpu::Backends::all())
+            .await
+            .into_iter()
+            .find(|a| a.get_info().name.to_lowercase().contains(&name) && surface.is_none_or(|s| a.is_surface_supported(s)));
+        match found {
+            Some(adapter) => {
+                let info = adapter.get_info();
+                log::info!("GPU adapter selected via WGPU_ADAPTER_NAME: {} ({:?})", info.name, info.backend);
+                return Ok(adapter);
+            }
+            None => log::warn!("WGPU_ADAPTER_NAME={name}: no such adapter, choosing one"),
+        }
+    }
     let mut tried: Vec<&str> = Vec::new();
     let mut errors: Vec<String> = Vec::new();
 
@@ -918,6 +1131,7 @@ pub(crate) async fn request_device_async(adapter: &wgpu::Adapter) -> Result<(wgp
     let desc = wgpu::DeviceDescriptor {
         label: Some("spark"),
         required_features: request.features,
+        experimental_features: spark_rayquery::token(request.features),
         required_limits: request.limits,
         memory_hints: wgpu::MemoryHints::Performance,
         ..Default::default()
@@ -945,17 +1159,16 @@ pub(crate) fn request_device(adapter: &wgpu::Adapter) -> Result<(wgpu::Device, w
 pub(crate) const SPK_DEVICE_REFUSED: &str = "SPK-1501";
 
 /// Minimum storage bindings per stage: object records and lights in both stages, plus draw indices in
-/// the vertex stage or the clustered light grid in the fragment stage (see [`crate::clusters`]).
-pub(crate) const STORAGE_BUFFERS: u32 = 3;
-/// Sampled textures the lit surface shader binds in its fragment stage: 13 frame textures in group 0 (sky cube, sun
-/// shadow, light shadows, three IBL maps, the SSR color and depth, decals, SSGI, the glass copy, the GI probes and the
-/// reflection probe cubes), the 4 material maps in group 2 and the 2 textures of a custom shader in group 3. wgpu's
+/// the vertex stage or the clustered light grid and the lamp and decal records in the fragment stage.
+pub(crate) const STORAGE_BUFFERS: u32 = 6;
+/// Sampled textures the lit surface shader binds in its fragment stage: 16 frame textures in group 0 (sky cube, sun
+/// shadow, light shadows, three IBL maps, the SSR color and depth, decals, SSGI, the glass copy and its depth, the GI probes, the
+/// reflection probe cubes, the mirrors, the shadow of the clouds and baked light), the 7 material maps in group 2 and the 2 textures of a custom shader in group 3. wgpu's
 /// default limit is 16, which a host that opens its own device (the editor through eframe) gets unless it asks for the
 /// adapter's limits.
-pub(crate) const SAMPLED_TEXTURES: u32 = 19;
+pub(crate) const SAMPLED_TEXTURES: u32 = 26;
 
-/// Bytes one storage binding must reach: the cluster block is the widest of the three and dominates both the 16 KiB
-/// light list and one 256-byte instance record.
+/// Bytes one storage binding must reach: the cluster block is the widest of them.
 pub(crate) fn storage_requirement() -> u64 {
     LIGHTS_BUFFER_SIZE.max(crate::clusters::CLUSTER_BUFFER_SIZE).max(size_of::<ObjectUniform>() as u64)
 }
@@ -978,11 +1191,10 @@ fn check_device(backend: wgpu::Backend, limits: &wgpu::Limits) -> Result<(), Str
     check_storage(limits)
 }
 
-/// The scene needs three storage bindings per stage and a binding size large enough for the cluster block.
-/// Its draw list is consumed by the vertex shader, so no fourth fragment-stage binding is required.
+/// The scene needs [`STORAGE_BUFFERS`] storage bindings per stage and a binding size large enough for the cluster block.
 ///
-/// Spark 1.0 targets desktop GPUs and has no web / WebGL2 target, so a device below this (the WebGL2 baseline grants
-/// 0 storage buffers) is refused with [`SPK_DEVICE_REFUSED`] and an actionable message instead of panicking in a
+/// There is no WebGL 2 path, on the desktop or in a browser: a device below this (that baseline grants 0 storage
+/// buffers) is refused with [`SPK_DEVICE_REFUSED`] and an actionable message instead of panicking in a
 /// constructor or failing pipeline validation on the first frame.
 pub(crate) fn check_storage(limits: &wgpu::Limits) -> Result<(), String> {
     let buffers = limits.max_storage_buffers_per_shader_stage;
@@ -990,13 +1202,13 @@ pub(crate) fn check_storage(limits: &wgpu::Limits) -> Result<(), String> {
     let required = storage_requirement();
     if buffers < STORAGE_BUFFERS || binding < required {
         return Err(format!(
-            "{SPK_DEVICE_REFUSED}: this GPU cannot run Spark. Spark 1.0 targets desktop GPUs and has no WebGL2 or web \
-             fallback: the 3D pass binds three storage buffers (the scene instance records, the light list and the \
-             clustered light grid), which this device does not grant.\n  \
+            "{SPK_DEVICE_REFUSED}: this GPU cannot run Spark. The 3D pass binds six storage buffers (the instance \
+             records, the light list, the clustered light grid, the lamp and decal records and two of the game's own), \
+             which this device does not grant. There is no WebGL 2 fallback.\n  \
              granted:  {buffers} storage buffer(s) per shader stage, {binding} bytes per storage binding\n  \
              required: {STORAGE_BUFFERS} storage buffers per shader stage, at least {required} bytes per storage binding\n  \
-             fix: update the GPU driver, use a desktop GPU (Windows with DirectX 12 or Vulkan), or run `spark doctor` \
-             to see what this machine offers."
+             fix: update the GPU driver, use a GPU with DirectX 12, Vulkan or Metal (in a browser: one with WebGPU), or \
+             run `spark doctor` to see what this machine offers."
         ));
     }
     let textures = limits.max_sampled_textures_per_shader_stage;

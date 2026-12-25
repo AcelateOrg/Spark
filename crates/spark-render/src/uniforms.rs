@@ -29,15 +29,13 @@ pub(crate) struct FrameUniform {
     pub(crate) shadow: [f32; 4],
     pub(crate) prev_view_proj: [[f32; 4]; 4],
     /// x,y = clip-space translation that turns `prev_view_proj` into the matrix the history image and depth were drawn
-    /// with (the difference between last frame's and this frame's TAA jitter). z,w unused.
+    /// with (the difference between last frame's and this frame's TAA jitter). z,w = this frame's jitter.
     pub(crate) history_shift: [f32; 4],
     pub(crate) sky_top: [f32; 4],
     pub(crate) sky_bottom: [f32; 4],
     /// enabled, cubemap blend, lighting strength, cubemap mip count
     pub(crate) sky: [f32; 4],
-    /// world -> clip of each shadow cube face: slot * 6 + face (+X, -X, +Y, -Y, +Z, -Z).
-    pub(crate) light_shadow_view_proj: [[[f32; 4]; 4]; SHADOW_FACES],
-    /// enabled, 1 / face size, -, -
+    /// Lamp shadow maps: enabled, size of a texture footprint (below 1 when the image is upscaled), soft, -
     pub(crate) light_shadow: [f32; 4],
     pub(crate) shadow_cascades: [[[f32; 4]; 4]; MAX_CASCADES],
     pub(crate) shadow_splits: [f32; 4],
@@ -56,6 +54,14 @@ pub(crate) struct FrameUniform {
     pub(crate) probes: [f32; 4],
     /// xyz = number of probes per axis, w = distance between probes (m).
     pub(crate) probes_info: [f32; 4],
+    /// The nearest drawn water volume; see `common.wgsl`.
+    pub(crate) water_min: [f32; 4],
+    pub(crate) water_max: [f32; 4],
+    pub(crate) water_color: [f32; 4],
+    pub(crate) water_absorb: [f32; 4],
+    /// The shadow of the clouds; see `common.wgsl`.
+    pub(crate) clouds: [f32; 4],
+    pub(crate) clouds_layer: [f32; 4],
 }
 
 /// Cascades of the sun shadow map. Must match `shadow_cascades` in `common.wgsl`.
@@ -64,26 +70,35 @@ pub(crate) use crate::limits::MAX_CASCADES;
 /// Group-0 binding of the per-frame light storage buffer (`array<Light>` in `common.wgsl`).
 pub(crate) use crate::limits::LIGHT_BINDING;
 pub(crate) use crate::limits::MAX_LIGHTS;
-/// Byte size of the light storage buffer: one 64-byte `Light` per visible slot.
+/// Byte size of the light storage buffer: one `Light` per visible slot.
 pub(crate) const LIGHTS_BUFFER_SIZE: u64 = (MAX_LIGHTS * std::mem::size_of::<LightUniform>()) as u64;
+pub(crate) use crate::limits::IMAGES_BINDING;
 /// Near plane of a light's shadow cube, meters.
 pub(crate) use crate::limits::LIGHT_SHADOW_NEAR;
-/// Point / spot lights with a shadow cube: six faces each, layers of one depth texture array.
+/// Most lamps with a shadow map.
 pub(crate) use crate::limits::MAX_SHADOWED;
-/// Must match the array length of `light_shadow_view_proj` in `common.wgsl`.
-pub(crate) use crate::limits::SHADOW_FACES;
+/// Group-0 binding of the lamp face and decal records.
+pub(crate) use crate::limits::RECORDS_BINDING;
+/// Bytes of the lamp face table; the decal records follow it.
+pub(crate) const LAMP_FACE_BYTES: u64 = (crate::limits::MAX_LAMP_FACES * std::mem::size_of::<crate::lamp_shadows::LampFace>()) as u64;
+/// Bytes of the whole record buffer.
+pub(crate) const RECORDS_BUFFER_SIZE: u64 = LAMP_FACE_BYTES + crate::decals::DECAL_BYTES + crate::decals::FOG_BYTES;
 
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]
 pub(crate) struct LightUniform {
     /// xyz = world position, w = range.
     pub(crate) position: [f32; 4],
-    /// rgb = linear color * intensity, w = 1 for spot.
+    /// rgb = linear color * intensity, w = 0 for a point, 1 for a spot, 2 for a rectangle.
     pub(crate) color: [f32; 4],
     /// xyz = direction, w = cos(outer half angle).
     pub(crate) direction: [f32; 4],
-    /// x = cos(inner half angle), y = shadow slot + 1 (0 = none).
+    /// x = cos(inner half angle), y = first shadow face + 1 (0 = none), z = 1 when the shadow is a cube of six faces.
     pub(crate) params: [f32; 4],
+    /// xyz = the light's own X axis (turns cookies, profiles and rectangles), w = half width of a rectangle (m).
+    pub(crate) right: [f32; 4],
+    /// Render layers, cookie image + 1, profile image + 1, bits of a rectangle's half height (f32).
+    pub(crate) extra: [u32; 4],
 }
 
 /// Layout entry of the light storage buffer (group 0, binding [`LIGHT_BINDING`]).
@@ -100,6 +115,30 @@ pub(crate) fn light_entry(visibility: wgpu::ShaderStages) -> wgpu::BindGroupLayo
         },
         count: None,
     }
+}
+
+/// Layout entry of the record buffer (group 0, binding [`RECORDS_BINDING`]).
+pub(crate) fn records_entry() -> wgpu::BindGroupLayoutEntry {
+    wgpu::BindGroupLayoutEntry {
+        binding: RECORDS_BINDING,
+        visibility: wgpu::ShaderStages::FRAGMENT,
+        ty: wgpu::BindingType::Buffer {
+            ty: wgpu::BufferBindingType::Storage { read_only: true },
+            has_dynamic_offset: false,
+            min_binding_size: std::num::NonZeroU64::new(16),
+        },
+        count: None,
+    }
+}
+
+/// The record buffer, [`RECORDS_BUFFER_SIZE`] bytes.
+pub(crate) fn records_buffer(device: &wgpu::Device) -> wgpu::Buffer {
+    device.create_buffer(&wgpu::BufferDescriptor {
+        label: Some("spark records"),
+        size: RECORDS_BUFFER_SIZE,
+        usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
+        mapped_at_creation: false,
+    })
 }
 
 /// Group-0 binding of the cluster grid storage buffer (`array<u32>` in `surface.wgsl`; the layout and the
@@ -144,7 +183,7 @@ pub(crate) fn light_buffer(device: &wgpu::Device) -> wgpu::Buffer {
     })
 }
 
-/// Matches `struct Object` in spark-core/src/shaders/surface.wgsl.
+/// Matches `struct Object` in spark-core/src/shaders/object.wgsl.
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]
 pub(crate) struct ObjectUniform {
@@ -154,7 +193,7 @@ pub(crate) struct ObjectUniform {
     pub(crate) data: [f32; 4],
     /// tiling x, tiling y, unlit, pbr
     pub(crate) info: [f32; 4],
-    /// Metallic, roughness, has normal map, flags (1 ORM, 2 emissive, 4 BC5, 8 RGB sheen, 16/32 sheen maps, 64 mapped UVs)
+    /// Metallic, roughness, has normal map, flags (1 ORM, 2 emissive, 4 BC5, 8 RGB sheen, 16/32 sheen maps, 64 mapped UVs, 128 leaf)
     pub(crate) pbr: [f32; 4],
     /// rgb (linear), alpha cutoff
     pub(crate) emissive: [f32; 4],
@@ -166,16 +205,32 @@ pub(crate) struct ObjectUniform {
     pub(crate) glass_tint: [f32; 4],
     /// subsurface amount (0 = none), its mean free path, the thickness light crosses, linear sheen blue
     pub(crate) subsurface: [f32; 4],
-    /// rgb of the scattered light (linear), unused alpha
+    /// rgb of the scattered light (linear), the texture offset packed by [`pack_offset`]
     pub(crate) subsurface_tint: [f32; 4],
     /// terrain layer count (0 = not a terrain chunk), max_height, has splat, has normal atlas
     pub(crate) terrain: [f32; 4],
+    /// Depth of the height map (0 = none), anisotropy, its rotation (radians), render layers.
+    pub(crate) relief: [f32; 4],
+    /// Detail maps: tiling, strength of the color (0 = none), strength of the relief (0 = none), two-channel normal map.
+    pub(crate) detail: [f32; 4],
+    /// Sway of the wind along x and z per metre of height, its clock, views of an impostor (0 = none).
+    pub(crate) extra: [f32; 4],
+    /// Thin film: amount (0 = none), thickness in nanometres, index of refraction; picture of a flat mirror + 1 (0 = none) plus 8 x its axis.
+    pub(crate) film: [f32; 4],
+    /// Baked light: size of its picture as a share of the page (0 = none), page + left edge, upper edge.
+    pub(crate) light: [f32; 4],
+}
+
+/// A texture offset as two 12-bit parts of a repeat in one exact float (`spark_texture_offset` in surface.wgsl).
+pub(crate) fn pack_offset(offset: spark_core::Vec2) -> f32 {
+    let part = |v: f32| if v.is_finite() { ((v - v.floor()) * 4096.0).round() % 4096.0 } else { 0.0 };
+    part(offset.x) * 4096.0 + part(offset.y)
 }
 
 impl ObjectUniform {
     /// Called only for a built-in non-terrain surface. Normals use the top-left 3x3 with
     /// direction.w = 0, leaving seven lanes; a non-terrain draw has another three free.
-    /// This keeps the 304-byte resident stride, object.data, vertex layout and batch key.
+    /// This keeps the resident stride, object.data, vertex layout and batch key.
     /// A game shader always receives the original matrix and owns Fragment.custom.
     pub(crate) fn set_sheen_uv(&mut self, uv: [spark_core::material::TextureTransform; 2], alternate: bool) {
         if self.terrain[0] != 0.0
@@ -200,6 +255,7 @@ impl ObjectUniform {
 pub(crate) struct PassUniform {
     pub(crate) input_size: [f32; 4],
     pub(crate) output_size: [f32; 4],
+    pub(crate) display: [f32; 4],
 }
 
 /// Matches `struct CullParams` in spark-render/src/shaders/gpu_cull.wgsl.

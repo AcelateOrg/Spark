@@ -10,3 +10,5 @@
 *.zip binary
 *.exe binary
 *.dll binary
+Cargo.lock linguist-generated
+THIRD_PARTY_LICENSES.md linguist-generated

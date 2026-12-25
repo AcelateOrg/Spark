@@ -1,6 +1,6 @@
 [package]
 name = "spark-net"
-description = "Spark Engine networking: named messages between a host and its clients over TCP (ADR 0008)."
+description = "Spark Engine networking: named messages between a host and its clients over encrypted UDP (ADR 0008, 0009)."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -12,3 +12,26 @@ repository.workspace = true
 [dependencies]
 serde_json.workspace = true
 log.workspace = true
+# The codec of the voice chat, without C.
+opus-pure = "0.2.4"
+# The clock of std, which panics in a browser.
+web-time.workspace = true
+
+[target.'cfg(unix)'.dependencies]
+# The addresses of this computer.
+nix = { version = "0.31", default-features = false, features = ["net"] }
+
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+# Keys, signatures and encryption of the UDP transport; the same crate rustls uses for HTTPS.
+ring = "0.17"
+# The size of the socket buffer; std has no call for it.
+socket2 = "0.6"
+# WebSocket framing for players in browsers.
+tungstenite = { version = "0.30", default-features = false, features = ["handshake"] }
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+js-sys = "0.3"
+wasm-bindgen = "0.2"
+web-sys = { version = "0.3", features = [
+    "BinaryType", "CloseEvent", "Crypto", "Location", "MessageEvent", "WebSocket", "Window",
+] }

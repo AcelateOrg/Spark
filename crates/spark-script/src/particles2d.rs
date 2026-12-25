@@ -2,11 +2,11 @@
 
 use mlua::{Lua, MetaMethod, Table, UserData, UserDataFields, UserDataMethods, Value};
 use spark_core::particles2d::ParticleSpec2d;
-use spark_core::{Layer, Vec2};
+use spark_core::{Layer, Vec2, World};
 
 use crate::convert::*;
 
-const KEYS: &str = "x, y, rate, life, speed, direction, spread, radius, gravity, drag, size, color, max, duration, seed, layer";
+const KEYS: &str = "x, y, rate, life, speed, direction, spread, radius, gravity, drag, size, color, max, duration, seed, layer, gpu, texture, blend, angle, spin";
 
 fn pair(v: &Value, what: &str) -> LuaResult<[f32; 2]> {
     match v {
@@ -25,13 +25,28 @@ fn vec2(v: &Value, what: &str) -> LuaResult<Vec2> {
     }
 }
 
-fn spec(t: &Table) -> LuaResult<ParticleSpec2d> {
-    let mut s = ParticleSpec2d::default();
+fn spec(w: &mut World, t: &Table) -> LuaResult<ParticleSpec2d> {
+    let mut s = ParticleSpec2d { gpu: t.get::<Option<bool>>("gpu")?.unwrap_or(false), ..Default::default() };
+    let most = if s.gpu { spark_core::particles2d::MAX_GPU_PARTICLES_2D } else { spark_core::MAX_PARTICLES_2D };
     let (mut x, mut y) = (0.0, 0.0);
     for p in t.pairs::<String, Value>() {
         let (k, v) = p?;
         let at = format!("particles2d: {k}");
+        if !s.gpu && matches!(k.as_str(), "texture" | "blend" | "angle" | "spin") {
+            return Err(rt(format!("{at} needs gpu = true")));
+        }
         match k.as_str() {
+            "gpu" => {}
+            "texture" => s.texture = Some(crate::draw::texture_of(w, &v, &at)?),
+            "blend" => {
+                s.additive = match to_str(&v, &at)?.as_str() {
+                    "alpha" => false,
+                    "additive" => true,
+                    other => return Err(rt(format!("{at}: unknown blend '{other}' (use \"alpha\" or \"additive\")"))),
+                };
+            }
+            "angle" => s.angle = pair(&v, &at)?,
+            "spin" => s.spin = pair(&v, &at)?,
             "x" => x = to_num(&v, &at)?,
             "y" => y = to_num(&v, &at)?,
             "rate" => s.rate = non_negative(to_num(&v, &at)?, &at)?,
@@ -61,7 +76,7 @@ fn spec(t: &Table) -> LuaResult<ParticleSpec2d> {
                     v => [to_color(v, &at).map_err(|e| rt(format!("{e} (a fade is {{ from, to }}: two colors)")))?; 2],
                 };
             }
-            "max" => s.max = in_range(to_num(&v, &at)?, 1.0, spark_core::MAX_PARTICLES_2D as f32, &at, "")? as u32,
+            "max" => s.max = in_range(to_num(&v, &at)?, 1.0, most as f32, &at, "")? as u32,
             "duration" => s.duration = Some(positive(to_num(&v, &at)?, &at)?),
             "seed" => s.seed = in_range(to_num(&v, &at)?, 0.0, u32::MAX as f32, &at, "")? as u32,
             "layer" => {
@@ -132,7 +147,7 @@ impl UserData for LuaEmitter2d {
 /// `particles2d.emit({ x, y, rate, ... })`: creates an emitter in canvas coordinates.
 fn emit(lua: &Lua, opts: Table) -> LuaResult<LuaEmitter2d> {
     with(lua, |w| {
-        let s = spec(&opts)?;
+        let s = spec(w, &opts)?;
         Ok(LuaEmitter2d(w.particles2d.emit(s)))
     })
 }

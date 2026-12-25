@@ -16,26 +16,43 @@
 
 mod ai;
 mod api;
-#[cfg_attr(target_arch = "wasm32", path = "application_web.rs")]
 mod application;
 mod audio;
+mod blocks;
 mod camera_rig;
+mod cameras;
 mod character;
 mod cloth;
+mod compute;
+mod console;
 mod convert;
+mod crashes;
+mod crowd;
+mod data;
 mod debug_api;
+#[cfg_attr(target_arch = "wasm32", path = "debugger_web.rs")]
+mod debugger;
 mod decal;
 mod destruction;
 mod discord;
 mod draw;
 pub mod error_screen;
 mod flow;
+mod foliage;
+mod hair;
+mod http;
+mod label;
 mod light;
 mod loading;
 mod locale;
+mod middleware;
 mod model;
+mod mods;
 mod modules;
+mod music;
 mod names;
+#[cfg_attr(target_arch = "wasm32", path = "native_web.rs")]
+mod native;
 mod nav;
 mod net;
 mod object_scripts;
@@ -43,6 +60,8 @@ mod particles;
 mod particles2d;
 mod physics;
 mod physics2d;
+mod progress;
+mod recording;
 mod reflect_bind;
 mod reflection_probe;
 mod replicate;
@@ -50,20 +69,31 @@ mod rope;
 mod runtime;
 mod save;
 mod scene_api;
+mod sequence;
 mod shader;
 mod skeleton2d;
+mod soft;
+mod solid;
 mod spline;
+mod subtitles;
+mod synth;
 mod terrain;
 pub mod testing;
 mod tilemap;
 mod timeline;
+pub mod tool;
 mod trail;
 mod tween;
 mod types;
 mod ui_api;
+pub mod ui_preview;
+mod values;
 mod vehicle;
 mod video;
+mod voice;
+mod windows;
 mod world_stream;
+mod zones;
 
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
@@ -75,6 +105,8 @@ use mlua::{ErrorContext, Function, Lua, MultiValue, Value};
 use spark_core::clock::{Instant, SystemTime};
 use spark_core::{Game, World};
 
+#[cfg(not(target_arch = "wasm32"))]
+pub use debugger::DebugHost;
 pub use names::{classify, clean_error, hint};
 // The name tables themselves (typo detection, `spark schema`): one source, not a copy in every tool.
 #[doc(hidden)]
@@ -144,6 +176,8 @@ pub(crate) fn pinned_model(w: &mut World, path: &str) -> Result<spark_core::Mode
 /// collision events -> `update(dt)` -> timers & tasks -> `emit_later` events -> `late_update(dt)` -> `render()` (2D drawing)
 /// -> render. `start()` runs once as a task (may `wait`).
 pub struct ScriptGame {
+    /// Runs instead of the text of the file at `path`.
+    source: Option<String>,
     path: PathBuf,
     shared: Rc<RefCell<World>>,
     lua: Option<Lua>,
@@ -174,6 +208,8 @@ pub struct ScriptGame {
     asset_memory_limit: Option<u64>,
     /// Last seen modification time of every `.wgsl` file loaded by the script (hot reload).
     shader_mtimes: HashMap<PathBuf, Option<SystemTime>>,
+    /// Where the search for changed pictures goes on.
+    next_picture: usize,
     /// Compile error of a hot-reloaded shader (the old version keeps running).
     shader_error: Option<String>,
     /// Files loaded with `require` by the current run (hot reload).
@@ -198,6 +234,8 @@ pub struct ScriptGame {
     log_dir: Option<PathBuf>,
     /// Scripts attached to objects (see `object_scripts.rs`); replaced on every (re)load.
     objects: object_scripts::SharedObjects,
+    /// Breakpoints and stepping, when somebody may want them (see [`ScriptGame::set_debug_host`]).
+    debugger: Option<Rc<debugger::Debugger>>,
 }
 
 /// The seed as Luau's `math.randomseed` takes it (a 32-bit integer): `low ^ high` of the 64 bits.
@@ -221,6 +259,7 @@ struct TestRun {
 impl ScriptGame {
     pub fn new(path: impl Into<PathBuf>) -> Self {
         Self {
+            source: None,
             path: path.into(),
             shared: Rc::new(RefCell::new(World::new())),
             lua: None,
@@ -242,6 +281,7 @@ impl ScriptGame {
             application: application::Settings::default(),
             asset_memory_limit: None,
             shader_mtimes: HashMap::new(),
+            next_picture: 0,
             shader_error: None,
             modules: None,
             timeout: std::time::Duration::from_secs(5),
@@ -256,6 +296,27 @@ impl ScriptGame {
             seed: None,
             log_dir: None,
             objects: Rc::new(RefCell::new(object_scripts::ObjectScripts::new(Rc::default(), Duration::from_secs(5), false))),
+            debugger: None,
+        }
+    }
+
+    /// Lets a script debugger take part: `host` leads to its client. Call it before [`Game::start`]. With `wait` the scripts
+    /// are not loaded before the client attached, so that its breakpoints also stop the code that runs while loading.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn set_debug_host(&mut self, host: Rc<dyn DebugHost>, wait: bool) {
+        self.debugger = Some(debugger::Debugger::new(host, self.deadline.clone(), wait));
+    }
+
+    /// Whether a client of the debugger is attached now.
+    pub fn debugged(&self) -> bool {
+        self.debugger.as_ref().is_some_and(|d| d.attached())
+    }
+
+    /// Handles the messages of the debugger's client between two frames. While the game runs this happens by itself; a
+    /// host that runs no frames (a paused preview, a script with an error) calls it to notice a client.
+    pub fn pump_debugger(&mut self) {
+        if let Some(d) = &self.debugger {
+            d.pump(self.lua.as_ref());
         }
     }
 
@@ -297,6 +358,16 @@ impl ScriptGame {
     /// Input the test queued since the last call (apply it before the next frame).
     pub fn take_test_input(&mut self) -> Vec<testing::TestInput> {
         self.test.as_ref().and_then(|t| t.shared.try_borrow_mut().ok().map(|mut s| std::mem::take(&mut s.input))).unwrap_or_default()
+    }
+
+    /// Whether something outside the frames is under way: a file, a request, an open socket. A runner that steps frames as
+    /// fast as it can has to give it real time.
+    pub fn waits_outside(&self) -> bool {
+        #[cfg(not(target_arch = "wasm32"))]
+        let socket = self.lua.as_ref().is_some_and(http::busy);
+        #[cfg(target_arch = "wasm32")]
+        let socket = false;
+        socket || self.lua.as_ref().is_some_and(loading::busy)
     }
 
     /// Object script failures the test announced (`test.expect_script_error`).
@@ -371,7 +442,13 @@ impl ScriptGame {
 
     /// Capabilities of the hosting desktop application. Standalone interpreters keep these disabled.
     pub fn application_services(mut self, native_dialogs: bool, http_hosts: Vec<String>) -> Self {
-        self.application = application::Settings { native_dialogs, http_hosts };
+        self.application = application::Settings { native_dialogs, http_hosts, offline: false };
+        self
+    }
+
+    /// For checks and tests: requests to `http_hosts` are accepted and then fail, except to this computer.
+    pub fn offline_services(mut self, http_hosts: Vec<String>) -> Self {
+        self.application = application::Settings { native_dialogs: false, http_hosts, offline: true };
         self
     }
 
@@ -393,11 +470,6 @@ impl ScriptGame {
     pub fn log_dir(mut self, dir: Option<PathBuf>) -> Self {
         self.log_dir = dir;
         self
-    }
-
-    /// Missing translations observed in this run, as `language/key` pairs.
-    pub fn missing_translations(&self) -> Vec<String> {
-        self.lua.as_ref().map(locale::missing_keys).unwrap_or_default()
     }
 
     /// Last script error, if the script is paused because of one.
@@ -441,7 +513,9 @@ impl ScriptGame {
         };
         LOAD_TIME.with(|c| c.set(std::time::Duration::ZERO));
         object_scripts::begin_stage(&self.objects);
+        let debugged = debugger::enter(&lua, self.debugger.as_ref());
         let result = f(&lua);
+        drop(debugged);
         drop(guard);
         if let Err(e) = result {
             self.fail(e.to_string());
@@ -453,8 +527,11 @@ impl ScriptGame {
         if let Ok(mut objs) = self.objects.try_borrow_mut() {
             objs.clear();
         }
+        if let Some(d) = &self.debugger {
+            d.forget();
+        }
         if let Some(old) = self.lua.take() {
-            if let Err(e) = save::flush(&old) {
+            if let Err(e) = save::flush(&old).and_then(|()| progress::flush(&old)) {
                 log::error!("{e}");
                 if self.isolated_save {
                     self.replaced_save_error.get_or_insert_with(|| e.to_string());
@@ -478,6 +555,10 @@ impl ScriptGame {
             self.memory_checkpoint = Some(self.lua.as_ref().and_then(save::take_memory).unwrap_or_default());
         }
         self.drop_lua();
+        if let Some(d) = &self.debugger {
+            d.wait_for_client();
+            d.pump(None);
+        }
         self.error = None;
         self.error_view = None;
         self.module_error = None;
@@ -489,7 +570,7 @@ impl ScriptGame {
         world.assets.root = root.clone();
         world.assets.confine = true;
         world.assets.asset_memory_limit = self.asset_memory_limit;
-        let source = match spark_core::vfs::read_string(&self.path) {
+        let source = match self.source.clone().map_or_else(|| spark_core::vfs::read_string(&self.path), Ok) {
             Ok(s) => s,
             Err(e) => return self.fail(e),
         };
@@ -503,7 +584,8 @@ impl ScriptGame {
         }
         let deadline = self.deadline.clone();
         let limit = self.timeout;
-        lua.set_interrupt(move |_| {
+        lua.set_interrupt(move |lua| {
+            debugger::poll(lua);
             if deadline.get().is_some_and(|d| Instant::now() > d + LOAD_TIME.with(|c| c.get())) {
                 // The deadline stays set: a `pcall` around the loop cannot swallow the error, every
                 // later check fails too until the callback returns (`run` then clears it).
@@ -538,6 +620,13 @@ impl ScriptGame {
         let seed = self.seed;
         let network = self.network;
         let lab = self.lab.clone();
+        world.blocks.prefabs = Some(spark_scene::piece_prefab);
+        for read in [spark_core::surface::load(world), spark_core::audio::event::load(world)] {
+            if let Err(e) = read {
+                log::error!("{e}");
+            }
+        }
+        let debugger = self.debugger.clone();
         self.run(world, |lua| {
             api::install(lua)?;
             loading::install(lua)?;
@@ -552,12 +641,15 @@ impl ScriptGame {
             }
             // Reading a global nobody defined is a typo: fail with a suggestion instead of "attempt to index nil".
             names::strict_globals(lua)?;
+            debugger::install(lua, debugger.as_ref())?;
             // Spark's libraries (and Luau's own: math, string, ...) become read-only; the script gets a
             // private, writable globals table that falls back to them (docs/dev/adr/0002-luau-hardening.md).
             sandbox(lua)?;
             let known: std::collections::HashSet<String> =
                 lua.globals().pairs::<String, Value>().filter_map(|p| p.ok().map(|(k, _)| k)).collect();
-            chunk(lua, source.as_str()).set_name(format!("@{name}")).exec()?;
+            let main = chunk(lua, source.as_str()).set_name(format!("@{name}")).into_function()?;
+            debugger::loaded(lua, &name, &main);
+            debugger::call::<()>(lua, &main, ())?;
             if matches!(lua.globals().raw_get::<Value>("draw")?, Value::Function(_)) {
                 return Err(mlua::Error::runtime(
                     "'draw' is Spark's 2D drawing library (draw.rect, draw.text, ...). \
@@ -573,7 +665,7 @@ impl ScriptGame {
         self.start_test(world);
         if self.error.is_none() {
             self.memory_checkpoint = None;
-            log::info!("script loaded: {}", self.path.display());
+            log::info!("script loaded: {}", spark_core::vfs::shown(&self.path));
             let lines = source.lines().count();
             let split = self.modules.as_ref().is_some_and(|m| !m.borrow().files.is_empty());
             if lines > BIG_MAIN && !split && !BIG_HINT.swap(true, std::sync::atomic::Ordering::Relaxed) {
@@ -603,6 +695,7 @@ impl ScriptGame {
         let mut status = None;
         self.run(world, |lua| {
             let f = chunk(lua, source.as_str()).set_name(format!("@{name}")).into_function()?;
+            debugger::loaded(lua, &name, &f);
             status = Some(runtime::spawn_task(lua, f, MultiValue::new()).map_err(|e| e.context("in test"))?.status);
             Ok(())
         });
@@ -710,17 +803,28 @@ impl ScriptGame {
         }
         // Prefab files (a nested prefab is one): the live instances that use a changed one are rebuilt in place.
         self.run(world, scene_api::reload_prefabs);
+        self.run(world, data::reload);
+        for file in untimed(|| spark_core::blocks::build::reload(world)) {
+            log::info!("blocks reloaded: {file}");
+        }
+        for (path, result) in untimed(|| world.assets.refresh_pictures(&mut self.next_picture, PICTURES_A_POLL)) {
+            match result {
+                Ok(()) => log::info!("picture reloaded: {}", path.display()),
+                Err(e) => log::error!("{}: {e} (the previous picture stays)", path.display()),
+            }
+        }
         let files: Vec<(PathBuf, spark_core::ShaderId)> = world.assets.shader_files().map(|(p, id)| (p.to_path_buf(), id)).collect();
         for (path, id) in files {
-            let m = modified(&path);
+            // The newest of the shader and the files it includes.
+            let included = world.assets.shader(id).into_iter().flat_map(|s| &s.includes);
+            let m = included.map(|file| modified(file)).fold(modified(&path), |a, b| a.max(b));
             match self.shader_mtimes.get(&path) {
                 None => {
                     self.shader_mtimes.insert(path, m);
                 }
                 Some(old) if *old != m => {
                     self.shader_mtimes.insert(path.clone(), m);
-                    let result = spark_core::vfs::read_string(&path)
-                        .and_then(|code| world.assets.shader_mut(id).ok_or_else(|| "shader was unloaded".to_string())?.recompile(&code));
+                    let result = world.assets.reload_shader(id, &path);
                     match result {
                         Ok(()) => {
                             log::info!("shader reloaded: {}", path.display());
@@ -787,6 +891,8 @@ fn modified(path: &Path) -> Option<SystemTime> {
 
 /// How often the watched files are checked for changes (a few `stat` calls: cheap).
 const POLL_EVERY: Duration = Duration::from_millis(50);
+/// Files of textures and cubemaps looked at each time.
+const PICTURES_A_POLL: usize = 16;
 
 /// Most memory one game's Luau state may use: past it an allocation is a Lua error ("not enough memory"), not an OOM kill.
 const MEMORY_LIMIT: usize = 1 << 30;
@@ -812,14 +918,55 @@ fn sandbox(lua: &Lua) -> mlua::Result<()> {
             _ => false,
         })
         .map(|(k, _)| k)
+        // The game has its own of these (`plain_errors`); baked in, the originals would be called.
+        .chain(["pcall".to_string(), "xpcall".to_string()])
         .collect();
     let stat: std::collections::HashSet<String> =
         lua.globals().pairs::<String, Value>().filter_map(Result::ok).map(|(k, _)| k).filter(|k| !dynamic.contains(k)).collect();
-    lua.set_compiler(mlua::chunk::Compiler::new().set_mutable_globals(dynamic));
+    lua.set_compiler(debugger::compiler(lua, mlua::chunk::Compiler::new().set_mutable_globals(dynamic)));
     lua.set_app_data(ChunkNames { stat });
     lua.sandbox(true)?;
     let user = lua.globals();
-    user.raw_set("_G", user.clone())
+    user.raw_set("_G", user.clone())?;
+    plain_errors(lua, &user)
+}
+
+/// Name of the chunk around `pcall` and `xpcall`.
+const PCALL: &str = "=spark.pcall";
+
+/// An error of the engine is a value of its own kind, which `..`, `assert` and `string.find` refuse. `pcall` and `xpcall` of
+/// the game hand out its text instead, as Luau does with errors of its own. Spark's libraries keep the originals: what they
+/// pass on needs its traceback.
+fn plain_errors(lua: &Lua, user: &mlua::Table) -> mlua::Result<()> {
+    let text = lua.create_function(|_, error: Value| {
+        Ok(match error {
+            Value::Error(e) => {
+                let text = clean_error(&e.to_string());
+                let text = text.split("\nstack traceback:").next().unwrap_or_default();
+                text.strip_prefix("runtime error: ").unwrap_or(text).to_string()
+            }
+            _ => String::new(),
+        })
+    })?;
+    let (pcall, xpcall): (Function, Function) = lua
+        .load(
+            "local pcall, xpcall, typeof, text = ...\n\
+             local function given(...)\n\
+                 local ok, e = ...\n\
+                 if ok or typeof(e) ~= 'error' then return ... end\n\
+                 return false, text(e)\n\
+             end\n\
+             local function plain_pcall(...) return given(pcall(...)) end\n\
+             local function plain_xpcall(f, handler, ...)\n\
+                 if type(handler) ~= 'function' then return xpcall(f, handler, ...) end\n\
+                 return xpcall(f, function(e) return handler(if typeof(e) == 'error' then text(e) else e) end, ...)\n\
+             end\n\
+             return plain_pcall, plain_xpcall",
+        )
+        .set_name(PCALL)
+        .call((user.get::<Function>("pcall")?, user.get::<Function>("xpcall")?, user.get::<Function>("typeof")?, text))?;
+    user.raw_set("pcall", pcall)?;
+    user.raw_set("xpcall", xpcall)
 }
 
 /// Names of the read-only built-ins, for `chunk`.
@@ -884,7 +1031,7 @@ fn header_len(source: &str) -> usize {
 
 fn call_global(lua: &Lua, name: &str, dt: f32) -> mlua::Result<()> {
     if let Some(f) = lua.globals().raw_get::<Option<Function>>(name)? {
-        f.call::<()>(dt)?;
+        debugger::call::<()>(lua, &f, dt)?;
     }
     Ok(())
 }
@@ -894,7 +1041,7 @@ impl Game for ScriptGame {
         if self.isolated_save {
             // Always finish the live VM's write, even if a previous one failed before restart().
             if let Some(lua) = &self.lua {
-                save::flush(lua).map_err(|error| error.to_string())?;
+                save::flush(lua).and_then(|()| progress::flush(lua)).map_err(|error| error.to_string())?;
             }
             if let Some(error) = &self.replaced_save_error {
                 return Err(error.clone());
@@ -914,9 +1061,11 @@ impl Game for ScriptGame {
             if objects {
                 object_scripts::sync(lua)?;
             }
+            world_stream::tell_shift(lua)?;
             physics::dispatch_collisions(lua)?;
             destruction::dispatch(lua)?;
             physics::dispatch_water(lua)?;
+            physics::dispatch_breaks(lua)?;
             nav::dispatch(lua)?;
             call_global(lua, "fixed_update", dt)?;
             if objects {
@@ -934,9 +1083,11 @@ impl Game for ScriptGame {
                 object_scripts::sync(lua)?;
             }
             loading::pump(lua)?;
+            world_stream::tell_shift(lua)?;
             physics::dispatch_collisions(lua)?;
             destruction::dispatch(lua)?;
             physics::dispatch_water(lua)?;
+            physics::dispatch_breaks(lua)?;
             nav::dispatch(lua)?;
             call_global(lua, "update", dt)?;
             if objects {
@@ -985,6 +1136,9 @@ impl Game for ScriptGame {
                 ]);
                 runtime::emit(lua, &runtime::object_event("animation_event", event.object), args)?;
             }
+            sequence::dispatch(lua)?;
+            music::dispatch(lua)?;
+            middleware::dispatch(lua)?;
             video::dispatch(lua)?;
             call_global(lua, "late_update", dt)?;
             if objects {
@@ -1011,9 +1165,11 @@ impl Game for ScriptGame {
         }
         self.run(world, |lua| {
             if let Some(f) = lua.globals().raw_get::<Option<Function>>("render")? {
-                f.call::<()>(()).map_err(|e| e.context("in render()"))?;
+                debugger::call::<()>(lua, &f, ()).map_err(|e| e.context("in render()"))?;
             }
+            console::draw(lua)?;
             save::flush_frame(lua);
+            progress::flush_frame(lua);
             Ok(())
         });
         if let Some(test) = &self.test
@@ -1030,6 +1186,10 @@ impl Game for ScriptGame {
         if failed > 0 {
             error_screen::draw_object_banner(world, failed);
         }
+    }
+
+    fn as_any_mut(&mut self) -> Option<&mut dyn std::any::Any> {
+        Some(self)
     }
 
     fn error(&self) -> Option<&str> {

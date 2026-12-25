@@ -1,23 +1,25 @@
 //! Point and spot lights: `light({...})`, `spawn(..., { light = {...} })`, `obj.light.intensity = ...`.
 
 use mlua::{Lua, Table, UserData, UserDataFields, UserDataMethods, Value};
-use spark_core::{Color, Light, LightKind, ObjectId};
+use spark_core::{Color, Light, LightKind, ObjectId, World};
 
 use crate::convert::*;
-use crate::types::{Obj, apply_props};
+use crate::types::{Obj, apply_props, to_normal_map};
 
 /// Smallest light range, as declared in the registry.
 const MIN_RANGE: f32 = 0.01;
 
 /// Light-spec keys read by `to_light`; the rest of `LightSpec` (`position`, `rotation`, `parent`, `name`) are ordinary
 /// object properties handled by `apply_props`. The list is the same as the light component's fields.
-pub(crate) const LIGHT_KEYS: &[&str] = &["type", "color", "intensity", "range", "shadows", "angle", "softness"];
+pub(crate) const LIGHT_KEYS: &[&str] =
+    &["type", "color", "intensity", "range", "shadows", "layers", "cookie", "profile", "baked", "angle", "softness", "width", "height"];
 
 fn default_light(kind: &str, what: &str) -> LuaResult<Light> {
     match kind {
         "point" | "omni" => Ok(Light::point(Color::WHITE, 1.0, 10.0)),
         "spot" | "cone" | "flashlight" => Ok(Light::spot(Color::WHITE, 1.0, 15.0, 45f32.to_radians(), 0.3)),
-        other => Err(rt(format!("{what}: unknown light type '{other}' (use \"point\" or \"spot\")"))),
+        "rect" | "area" => Ok(Light::rect(Color::WHITE, 5.0, 10.0, 1.0, 1.0)),
+        other => Err(rt(format!("{what}: unknown light type '{other}' (use \"point\", \"spot\" or \"rect\")"))),
     }
 }
 
@@ -25,7 +27,35 @@ fn is_light_key(k: &str) -> bool {
     LIGHT_KEYS.contains(&k)
 }
 
-pub(crate) fn set_light_key(l: &mut Light, k: &str, v: &Value, what: &str) -> LuaResult<()> {
+/// `cookie` and `profile` may load a file, which needs the world; the other keys do not.
+fn set_light_texture(w: &mut World, l: &mut Light, k: &str, v: &Value, what: &str) -> LuaResult<()> {
+    let texture = to_normal_map(w, v, &format!("{what}.{k}"))?;
+    if k == "cookie" {
+        l.cookie = texture
+    } else {
+        l.profile = texture
+    }
+    Ok(())
+}
+
+fn is_texture_key(k: &str) -> bool {
+    matches!(k, "cookie" | "profile")
+}
+
+/// Assignment to one member of the live handle.
+pub(crate) fn assign_light_key(lua: &Lua, id: ObjectId, k: &str, v: &Value) -> LuaResult<()> {
+    if !is_texture_key(k) {
+        return with_light(lua, id, |l| set_light_key(l, k, v, "light"));
+    }
+    with(lua, |w| {
+        let mut light = w.scene.get(id).ok_or_else(dead)?.light.ok_or_else(|| rt("light was removed from this object"))?;
+        set_light_texture(w, &mut light, k, v, "light")?;
+        w.scene.get_mut(id).ok_or_else(dead)?.light = Some(light);
+        Ok(())
+    })
+}
+
+fn set_light_key(l: &mut Light, k: &str, v: &Value, what: &str) -> LuaResult<()> {
     let w = format!("{what}.{k}");
     match k {
         "type" => {
@@ -33,6 +63,10 @@ pub(crate) fn set_light_key(l: &mut Light, k: &str, v: &Value, what: &str) -> Lu
             fresh.color = l.color;
             fresh.intensity = l.intensity;
             fresh.shadows = l.shadows;
+            fresh.layers = l.layers;
+            fresh.cookie = l.cookie;
+            fresh.profile = l.profile;
+            fresh.baked = l.baked;
             *l = fresh;
         }
         "color" => l.color = to_color(v, &w)?,
@@ -45,6 +79,15 @@ pub(crate) fn set_light_key(l: &mut Light, k: &str, v: &Value, what: &str) -> Lu
             l.range = r;
         }
         "shadows" => l.shadows = to_bool(v, &w)?,
+        "layers" => l.layers = to_layers(v, &w)?,
+        "baked" => l.baked = to_bool(v, &w)?,
+        "width" | "height" => {
+            let n = in_range(to_num(v, &w)?, 0.01, 1000.0, &w, " metres")?;
+            let LightKind::Rect { width, height } = &mut l.kind else {
+                return Err(rt(format!("{w}: only rectangle lights have '{k}' (set type = \"rect\")")));
+            };
+            *(if k == "width" { width } else { height }) = n;
+        }
         "angle" | "softness" => {
             let n = to_num(v, &w)?;
             let LightKind::Spot { angle, softness } = &mut l.kind else {
@@ -62,8 +105,8 @@ pub(crate) fn set_light_key(l: &mut Light, k: &str, v: &Value, what: &str) -> Lu
     Ok(())
 }
 
-/// `true`, `"point"`, `"spot"` or `{ type, color, intensity, range, angle, softness }`.
-pub(crate) fn to_light(v: &Value, what: &str) -> LuaResult<Light> {
+/// `true`, `"point"`, `"spot"`, `"rect"` or a table with the keys of [`LIGHT_KEYS`].
+pub(crate) fn to_light(w: &mut World, v: &Value, what: &str) -> LuaResult<Light> {
     match v {
         Value::Boolean(true) => default_light("point", what),
         Value::String(s) => default_light(&s.to_string_lossy(), what),
@@ -72,13 +115,18 @@ pub(crate) fn to_light(v: &Value, what: &str) -> LuaResult<Light> {
             let mut l = default_light(kind.as_deref().unwrap_or("point"), what)?;
             for pair in t.pairs::<String, Value>() {
                 let (k, v) = pair?;
-                if k != "type" {
+                if is_texture_key(&k) {
+                    set_light_texture(w, &mut l, &k, &v, what)?;
+                } else if k != "type" {
                     set_light_key(&mut l, &k, &v, what)?;
                 }
             }
             Ok(l)
         }
-        _ => Err(rt(format!("{what}: expected \"point\", \"spot\" or a table {{ type, color, range, ... }}, got {}", v.type_name()))),
+        _ => Err(rt(format!(
+            "{what}: expected \"point\", \"spot\", \"rect\" or a table {{ type, color, range, ... }}, got {}",
+            v.type_name()
+        ))),
     }
 }
 
@@ -95,8 +143,8 @@ pub(crate) fn with_light<R>(lua: &Lua, id: ObjectId, f: impl FnOnce(&mut Light) 
 
 impl UserData for LightRef {
     fn add_fields<F: UserDataFields<Self>>(f: &mut F) {
-        // type, color, intensity, range, shadows: generated from the registry. `angle` and `softness` belong to the spot
-        // variant of the kind (not fields of the component), so they stay hand-written.
+        // type, color, intensity, range, shadows, layers, cookie, profile: generated from the registry. `angle`,
+        // `softness`, `width` and `height` belong to one variant of the kind, so they stay hand-written.
         crate::reflect_bind::add_light_fields(f);
         f.add_field_method_get("angle", |lua, this| {
             with_light(lua, this.0, |l| {
@@ -114,7 +162,13 @@ impl UserData for LightRef {
                 })
             })
         });
-        for key in ["angle", "softness"] {
+        f.add_field_method_get("width", |lua, this| {
+            with_light(lua, this.0, |l| Ok(if let LightKind::Rect { width, .. } = l.kind { Some(width) } else { None }))
+        });
+        f.add_field_method_get("height", |lua, this| {
+            with_light(lua, this.0, |l| Ok(if let LightKind::Rect { height, .. } = l.kind { Some(height) } else { None }))
+        });
+        for key in ["angle", "softness", "width", "height"] {
             f.add_field_method_set(key, move |lua, this, v: Value| with_light(lua, this.0, |l| set_light_key(l, key, &v, "light")));
         }
     }
@@ -133,8 +187,8 @@ pub(crate) fn add_object_fields<F: UserDataFields<Obj>>(f: &mut F) {
         with(lua, |w| Ok(w.scene.get(this.0).ok_or_else(dead)?.light.is_some().then_some(LightRef(this.0))))
     });
     f.add_field_method_set("light", |lua, this, v: Value| {
-        let light = if v.is_nil() || v == Value::Boolean(false) { None } else { Some(to_light(&v, "obj.light")?) };
         with(lua, |w| {
+            let light = if v.is_nil() || v == Value::Boolean(false) { None } else { Some(to_light(w, &v, "obj.light")?) };
             w.scene.get_mut(this.0).ok_or_else(dead)?.light = light;
             Ok(())
         })
@@ -153,8 +207,8 @@ pub(crate) fn install(lua: &Lua, g: &Table) -> LuaResult<()> {
                     if is_light_key(&k) { spec.set(k, v)? } else { rest.set(k, v)? }
                 }
             }
-            let light = to_light(&Value::Table(spec), "light")?;
             with(lua, |w| {
+                let light = to_light(w, &Value::Table(spec), "light")?;
                 let id = w.spawn_empty();
                 w.scene.get_mut(id).ok_or_else(dead)?.light = Some(light);
                 if let Err(e) = apply_props(w, id, Some(rest)) {

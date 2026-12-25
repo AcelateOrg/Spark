@@ -17,7 +17,7 @@ impl Lang {
         match path.extension().and_then(|e| e.to_str()).map(str::to_ascii_lowercase).as_deref() {
             Some("luau" | "lua") => Self::Luau,
             Some("wgsl") => Self::Wgsl,
-            Some("toml" | "scene" | "prefab") => Self::Toml,
+            Some("toml" | "scene" | "prefab" | "blocks") => Self::Toml,
             Some("md") => Self::Markdown,
             _ => Self::Plain,
         }

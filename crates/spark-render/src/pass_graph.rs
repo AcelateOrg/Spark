@@ -33,6 +33,10 @@ pub(crate) enum Resource {
     SunShadow,
     /// The point / spot light shadow cube array.
     LightShadow,
+    /// The light the clouds let through.
+    CloudShadow,
+    /// What rays found for the solid scene.
+    Traced,
     /// The multisampled scene depth (only when MSAA is on). Made with the scene target: an input, never a pass output.
     MsaaDepth,
     /// The single-sample scene depth the post chain and culling phase 2 read.
@@ -63,6 +67,8 @@ impl std::fmt::Display for Resource {
         match self {
             Self::SunShadow => write!(f, "sun shadow map"),
             Self::LightShadow => write!(f, "light shadow cubes"),
+            Self::CloudShadow => write!(f, "cloud shadow map"),
+            Self::Traced => write!(f, "traced light"),
             Self::MsaaDepth => write!(f, "msaa depth"),
             Self::SceneDepth => write!(f, "scene depth"),
             Self::TemporalHistory => write!(f, "previous temporal color and depth"),
@@ -78,16 +84,26 @@ impl std::fmt::Display for Resource {
 /// A 3D / scene-phase pass executed by `scene.rs`.
 #[derive(Clone, Copy, Debug)]
 pub(crate) enum ScenePassKind {
+    /// Compute: every view chooses its clusters of virtual geometry.
+    VirtualSelect,
     /// One depth-only pass per sun cascade.
     SunShadow,
     /// Six depth-only passes per light shadow cube.
     LightShadow,
+    /// The light the clouds let through, seen from above.
+    CloudShadow,
+    /// Marches through the clouds and lays them over the solid scene.
+    Clouds,
+    /// Shoots rays from the solid scene and smooths what they find, for the color pass to read.
+    Rays(crate::raytrace::Step),
     /// The main 3D color pass (sky, opaque, transparent).
     SceneColor,
     /// Copies the opaque scene color into the transmission image and builds its mip chain.
     Transmission,
     /// The transparent part of the 3D color pass (blended objects, glass refracting the opaque copy).
     SceneTransparent,
+    /// Sorts the see-through layers of every pixel and lays them over the scene.
+    Layers,
     /// Resolves the MSAA depth into the single-sample depth the post chain and culling read.
     DepthResolve,
     /// Records this frame's depth for the next frame's culling phase 2.
@@ -141,6 +157,16 @@ pub(crate) struct ScenePasses {
     pub(crate) occlusion: bool,
     /// Copy the opaque scene before the transparent phase for glass or temporal antialiasing.
     pub(crate) transmission: bool,
+    /// See-through surfaces are kept as layers and put together after them. Needs `transmission`.
+    pub(crate) layers: bool,
+    /// Something is drawn from clusters.
+    pub(crate) virtual_geometry: bool,
+    /// Clouds darken the ground.
+    pub(crate) cloud_shadow: bool,
+    /// The camera sees the clouds. The color pass splits for them like for glass.
+    pub(crate) clouds: bool,
+    /// What rays look for.
+    pub(crate) rays: crate::raytrace::Wanted,
 }
 
 /// Which pass first wrote a resource and which pass read it last (its live range in the frame).
@@ -188,13 +214,41 @@ impl FrameGraph {
     /// Declares the 3D passes of the frame, in the order they run today.
     pub(crate) fn scene(facts: ScenePasses) -> Self {
         let mut g = Self::new();
+        if facts.virtual_geometry {
+            g.push(Pass::new("virtual_geometry", PassKind::Scene(ScenePassKind::VirtualSelect), Vec::new(), Vec::new()));
+        }
         if facts.shadows {
             g.push(Pass::new("sun_shadow", PassKind::Scene(ScenePassKind::SunShadow), Vec::new(), vec![Resource::SunShadow]));
         }
         if facts.light_shadows {
             g.push(Pass::new("light_shadow", PassKind::Scene(ScenePassKind::LightShadow), Vec::new(), vec![Resource::LightShadow]));
         }
+        if facts.cloud_shadow {
+            g.push(Pass::new("cloud_shadow", PassKind::Scene(ScenePassKind::CloudShadow), Vec::new(), vec![Resource::CloudShadow]));
+        }
+        if facts.rays.any() {
+            use crate::raytrace::Step;
+            let steps = [
+                ("ray_surfaces", Step::Surface, true),
+                ("ray_scene", Step::Scene, true),
+                ("ray_shadows", Step::Shadows, facts.rays.shadows),
+                ("ray_reflections", Step::Reflections, facts.rays.reflections),
+                ("ray_light", Step::Light, facts.rays.light),
+                ("ray_smoothing", Step::Smooth, true),
+            ];
+            for (name, step, _) in steps.into_iter().filter(|s| s.2) {
+                let inputs = if facts.cloud_shadow { vec![Resource::CloudShadow] } else { Vec::new() };
+                let inputs = if step == Step::Surface { inputs } else { [inputs, vec![Resource::Traced]].concat() };
+                g.push(Pass::new(name, PassKind::Scene(ScenePassKind::Rays(step)), inputs, vec![Resource::Traced]));
+            }
+        }
         let mut inputs = Vec::new();
+        if facts.rays.any() {
+            inputs.push(Resource::Traced);
+        }
+        if facts.cloud_shadow {
+            inputs.push(Resource::CloudShadow);
+        }
         if facts.shadows {
             inputs.push(Resource::SunShadow);
         }
@@ -207,22 +261,44 @@ impl FrameGraph {
         let mut outputs = vec![Resource::SceneColor];
         outputs.push(if facts.msaa { Resource::MsaaDepth } else { Resource::SceneDepth });
         g.push(Pass::new("scene", PassKind::Scene(ScenePassKind::SceneColor), inputs, outputs));
+        let depth = if facts.msaa { Resource::MsaaDepth } else { Resource::SceneDepth };
+        if facts.clouds {
+            g.push(Pass::new(
+                "clouds",
+                PassKind::Scene(ScenePassKind::Clouds),
+                vec![Resource::SceneColor, depth],
+                vec![Resource::SceneColor],
+            ));
+        }
         // Glass refracts the opaque scene: the color pass splits, and this copy (plus its mip chain) runs after the
         // opaque objects, before any blended pixel is composited over the image.
         if facts.transmission {
-            let depth = if facts.msaa { Resource::MsaaDepth } else { Resource::SceneDepth };
             g.push(Pass::new(
                 "transmission",
                 PassKind::Scene(ScenePassKind::Transmission),
                 vec![Resource::SceneColor],
                 vec![Resource::Transmission],
             ));
+        }
+        if facts.transmission || facts.clouds {
+            let mut inputs = vec![Resource::SceneColor, depth];
+            if facts.transmission {
+                inputs.push(Resource::Transmission);
+            }
             g.push(Pass::new(
                 "scene_transparent",
                 PassKind::Scene(ScenePassKind::SceneTransparent),
-                vec![Resource::SceneColor, Resource::Transmission, depth],
+                inputs,
                 vec![Resource::SceneColor, depth],
             ));
+            if facts.layers {
+                g.push(Pass::new(
+                    "transparent_layers",
+                    PassKind::Scene(ScenePassKind::Layers),
+                    vec![Resource::SceneColor],
+                    vec![Resource::SceneColor],
+                ));
+            }
         }
         if facts.msaa && facts.depth_wanted {
             g.push(Pass::new(
@@ -385,10 +461,15 @@ pub(crate) fn stage_pass_name(stage: &Stage) -> &'static str {
         StageEntry::BloomBlur => "fx:bloom:blur",
         StageEntry::SsaoAo => "fx:ssao:ao",
         StageEntry::TaaSharpen => "fx:taa:sharpen",
+        StageEntry::FlareBright => "fx:lens_flare:bright",
+        StageEntry::FlareGhosts => "fx:lens_flare:ghosts",
+        StageEntry::UpscaleEdges => "fx:upscale:edges",
         StageEntry::Spark => match stage.shader {
             ShaderRef::Fx(PostFxKind::Bloom) => "fx:bloom:composite",
             ShaderRef::Fx(PostFxKind::Ssao) => "fx:ssao:composite",
             ShaderRef::Fx(PostFxKind::Taa) => "fx:taa:resolve",
+            ShaderRef::Fx(PostFxKind::LensFlare) => "fx:lens_flare:composite",
+            ShaderRef::Fx(PostFxKind::Upscale) => "fx:upscale:sharpen",
             ShaderRef::Fx(kind) => fx_prefix(kind),
             ShaderRef::Copy => "post:copy",
             _ => "post:shader",
@@ -412,6 +493,9 @@ pub(crate) fn fx_prefix(kind: PostFxKind) -> &'static str {
         PostFxKind::Vignette => "fx:vignette",
         PostFxKind::Taa => "fx:taa",
         PostFxKind::AutoExposure => "fx:auto_exposure",
+        PostFxKind::Lut => "fx:lut",
+        PostFxKind::LensFlare => "fx:lens_flare",
+        PostFxKind::Upscale => "fx:upscale",
     }
 }
 

@@ -205,6 +205,7 @@ impl Bench {
             "triangles": stats.triangles,
             "scene_residency": residency_json(stats.residency),
             "meshlet_lod": meshlet_json(stats.meshlets),
+            "virtual_geometry": virtual_json(stats.virtual_geometry),
             "canvas_draw_calls": stats.canvas_draw_calls,
             "canvas_quads": stats.canvas_quads,
             "update_ms": measure(&self.update[skip..]),
@@ -263,6 +264,29 @@ pub fn meshlet_json(stats: spark_render::MeshletStats) -> Value {
         "buffer_bytes": stats.buffer_bytes,
         "tile_upload_bytes": stats.tile_upload_bytes,
         "pattern_upload_bytes": stats.pattern_upload_bytes,
+    })
+}
+
+/// Virtual geometry; the counts of the GPU are a few frames old.
+pub fn virtual_json(stats: spark_render::VirtualStats) -> Value {
+    json!({
+        "meshes": stats.meshes,
+        "objects": stats.objects,
+        "full_triangles": stats.full_triangles,
+        "clusters": stats.clusters,
+        "triangles": stats.triangles,
+        "late_clusters": stats.late_clusters,
+        "shadow_clusters": stats.shadow_clusters,
+        "shadow_triangles": stats.shadow_triangles,
+        "pages": stats.pages,
+        "resident_pages": stats.resident_pages,
+        "wanted_pages": stats.wanted_pages,
+        "missing_pages": stats.missing_pages,
+        "page_bytes": stats.page_bytes,
+        "budget_bytes": stats.budget_bytes,
+        "buffer_bytes": stats.buffer_bytes,
+        "upload_bytes": stats.upload_bytes,
+        "pixel_error": round3(f64::from(stats.pixel_error)),
     })
 }
 

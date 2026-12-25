@@ -21,7 +21,20 @@ pub(super) struct Geometry {
 }
 
 pub(super) fn is_panel(tab: &Tab) -> bool {
-    matches!(tab, Tab::Explorer | Tab::History | Tab::Console | Tab::Problems | Tab::Debug | Tab::Profiler | Tab::Scene)
+    matches!(
+        tab,
+        Tab::Explorer
+            | Tab::History
+            | Tab::Console
+            | Tab::Problems
+            | Tab::Debug
+            | Tab::Debugger
+            | Tab::Git
+            | Tab::Packages
+            | Tab::Profiler
+            | Tab::Timeline
+            | Tab::Scene
+    )
 }
 
 const ROOT: NodePath = NodePath::MAIN_ROOT;
@@ -312,6 +325,7 @@ impl Workspace {
                 | Tab::SceneView
                 | Tab::MaterialPreview
                 | Tab::AnimationPreview
+                | Tab::StateGraph
                 | Tab::ParticlePreview
                 | Tab::Viewport
                 | Tab::Start
@@ -320,7 +334,9 @@ impl Workspace {
     }
 
     pub(super) fn editing_scene_visible(&self) -> bool {
-        [Tab::SceneView, Tab::MaterialPreview, Tab::AnimationPreview, Tab::ParticlePreview].iter().any(|tab| tab_visible(&self.dock, tab))
+        [Tab::SceneView, Tab::MaterialPreview, Tab::AnimationPreview, Tab::StateGraph, Tab::ParticlePreview]
+            .iter()
+            .any(|tab| tab_visible(&self.dock, tab))
     }
 
     pub(super) fn editing_tab(&self) -> Option<Tab> {
@@ -332,6 +348,7 @@ impl Workspace {
                     | Tab::SceneView
                     | Tab::MaterialPreview
                     | Tab::AnimationPreview
+                    | Tab::StateGraph
                     | Tab::ParticlePreview
                     | Tab::Start
             ) && tab_visible(&self.dock, tab)
@@ -340,10 +357,13 @@ impl Workspace {
             return Some(tab.clone());
         }
         if self.scene_focus {
-            if let Some(tab @ (Tab::MaterialPreview | Tab::AnimationPreview | Tab::ParticlePreview)) = self.focused_work() {
+            if let Some(tab @ (Tab::MaterialPreview | Tab::AnimationPreview | Tab::StateGraph | Tab::ParticlePreview)) = self.focused_work()
+            {
                 return Some(tab.clone());
             }
-            if let Some(tab) = [Tab::SceneView, Tab::MaterialPreview, Tab::AnimationPreview, Tab::ParticlePreview].into_iter().find(visible)
+            if let Some(tab) = [Tab::SceneView, Tab::MaterialPreview, Tab::AnimationPreview, Tab::StateGraph, Tab::ParticlePreview]
+                .into_iter()
+                .find(visible)
             {
                 return Some(tab);
             }

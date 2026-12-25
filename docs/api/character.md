@@ -2,7 +2,7 @@
 
 > Move a kinematic capsule like Unreal CharacterMovement: steps, slopes, platforms, pushing, jumping, crouching.
 
-Spark 1.0.1. Generated from `docs/api/_guide.md` and `docs/spark.d.luau`; do not edit this page. Change the
+Spark 1.0.2. Generated from `docs/api/_guide.md` and `docs/spark.d.luau`; do not edit this page. Change the
 source and run `SPARK_BLESS=1 cargo test -p spark-api`. Router: [SPARK_API.md](../SPARK_API.md); all names:
 [API_REFERENCE.md](../API_REFERENCE.md).
 
@@ -42,6 +42,35 @@ end
   `set_velocity(v)` replaces the velocity for a teleport or an external impulse. The object needs one capsule body (not
   a compound one); defaults come from the collider when `radius` / `height` are omitted.
 
+### Ladders, swimming, planets, steps
+
+```lua
+local ladder = group({ position = vec3(0, 2, -1), body = {
+    type = "static", shape = "box", size = vec3(1, 4, 0.2), sensor = true, climbable = true,
+} })
+
+function fixed_update(dt)
+    walker.up = -vector.normalize(physics.gravity_at(hero))   -- only for a game with planets
+    walker:move(wish, dt)
+    if walker:footstep(0.8) then
+        local ground = walker.surface and physics.surface(walker.surface)
+        sound.play(if ground then ground.step else "sounds/step.ogg")
+    end
+end
+```
+
+- `moving` is `"walking"`, `"climbing"` or `"swimming"`; `move` takes the same wish in all three.
+- **Ladders.** Walking into a body with `climbable = true` (a sensor or not) catches it. The wish towards it climbs up,
+  away from it down, aside along it; at the top the character steps over the edge. `jump()` pushes off, `let_go()` lets
+  go. It keeps to a ladder that moves. `climb_speed` is the speed, 0 turns climbing off.
+- **Swimming** starts when more than `swim_depth` of the capsule is under a water surface. There is no gravity; the wish
+  may point up and down (use the direction of the camera), the flow of the water carries along, and without a wish the
+  character floats up. `jump()` near the surface leaps out onto a shore. `in_water` is the share under water.
+- **Gravity** comes from the zones at the place. `up` can be written: the capsule turns with it.
+- **Steps.** `footstep(length)` is true once for every `length` metres walked on the ground, however fast. `ground` is the
+  object below, `surface` the name of what it is made of there.
+- `drop()` falls through a `one_way` platform.
+
 ## API reference
 
 Signatures, field names, defaults and units for the items on this page. The full declarations are in
@@ -60,10 +89,19 @@ character.velocity: vector
 character.on_platform: Object?
 character.crouching: boolean
 character.height: number
+character.moving: "walking" | "climbing" | "swimming"
+character.in_water: number
+character.ground: Object?
+character.surface: string?
+character.ladder: Object?
+character.up: vector
 character:move(direction: vector, dt: number) -> (vector, boolean)
 character:jump()
 character:crouch(on: boolean?) -> boolean
 character:set_velocity(v: vector)
+character:footstep(length: number) -> boolean
+character:drop()
+character:let_go()
 ```
 
 - `grounded`: Standing on something after the last move.
@@ -71,15 +109,24 @@ character:set_velocity(v: vector)
 - `velocity`: World velocity in m/s.
 - `on_platform`: The kinematic or dynamic body the character stands on (moves and turns with it).
 - `height`: Capsule height currently used, in meters (the standing or crouching height).
+- `moving`: How it moves now.
+- `in_water`: Share of the capsule under water, 0..1.
+- `ground`: What it stands on, whatever its body type.
+- `surface`: What the ground is made of (see `physics.surface`).
+- `ladder`: The object it climbs.
+- `up`: Its up axis. Writing turns the character: set it to the opposite of the gravity to walk around a planet.
 - `move`: Moves with `direction` (length 0..1, 1 = full speed) for `dt` seconds. Returns the actual world movement and whether the character is grounded afterwards. Call once per fixed_update with the fixed step.
 - `jump`: Remembers a jump for `jump_buffer` seconds; it fires on the next grounded (or coyote-time) move.
 - `crouch`: Crouches (default) or stands up. Returns whether the state was reached: standing up is refused under a ceiling.
 - `set_velocity`: Replaces the velocity (a teleport, an external impulse); the terminal velocity still caps the fall.
+- `footstep`: True once for every `length` metres walked on the ground: the moment to play a step.
+- `drop`: Falls through the `one_way` platform it stands on.
+- `let_go`: Lets go of a ladder.
 
 ### `CharacterOptions` (type)
 
 ```luau
-type CharacterOptions = { radius: number?, height: number?, crouch_height: number?, max_step: number?, step_width: number?, snap: number?, max_slope: number?, slide_slope: number?, speed: number?, acceleration: number?, air_acceleration: number?, air_control: number?, jump_speed: number?, gravity_scale: number?, terminal_velocity: number?, coyote_time: number?, jump_buffer: number?, push_mass: number?, push_force: number?, up: vector?, }
+type CharacterOptions = { radius: number?, height: number?, crouch_height: number?, max_step: number?, step_width: number?, snap: number?, max_slope: number?, slide_slope: number?, speed: number?, acceleration: number?, air_acceleration: number?, air_control: number?, jump_speed: number?, gravity_scale: number?, terminal_velocity: number?, coyote_time: number?, jump_buffer: number?, push_mass: number?, push_force: number?, up: vector?, climb_speed: number?, swim_speed: number?, swim_depth: number?, }
 ```
 
 - `radius`: `number?` - Capsule radius in meters. Default: the radius of the object's capsule collider.
@@ -102,4 +149,7 @@ type CharacterOptions = { radius: number?, height: number?, crouch_height: numbe
 - `push_mass`: `number?` - Dynamic bodies at or below this mass are pushed, kg. Default: 80.
 - `push_force`: `number?` - Force applied to a pushed body, in newtons. Default: 120.
 - `up`: `vector?` - Up axis of the character. Default: (0, 1, 0).
+- `climb_speed`: `number?` - Speed on ladders in m/s; 0 = does not climb. Default: 3.
+- `swim_speed`: `number?` - Speed in water in m/s. Default: 3.5.
+- `swim_depth`: `number?` - Share of the capsule under water at which it swims; above 1 = never. Default: 0.7.
 

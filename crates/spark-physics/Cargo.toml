@@ -11,6 +11,6 @@ repository.workspace = true
 
 [dependencies]
 spark-core.workspace = true
-rapier2d.workspace = true
-rapier3d = { workspace = true, features = ["debug-render"] }
+rapier2d = { workspace = true, features = ["parallel"] }
+rapier3d = { workspace = true, features = ["debug-render", "parallel"] }
 log.workspace = true

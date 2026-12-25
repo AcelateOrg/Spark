@@ -1,28 +1,29 @@
-// Sun shadow map and light shadow cubes: depth only, with an optional coverage test. Reads the same per-object instance records as the scene pass,
-// so `Object` must match ObjectUniform field for field (a shorter struct shifts every instance after the first).
-struct Object {
-    model: mat4x4<f32>,
-    normal_matrix: mat4x4<f32>,
-    color: vec4<f32>,
-    data: vec4<f32>,
-    info: vec4<f32>,
-    pbr: vec4<f32>,
-    emissive: vec4<f32>,
-    coat: vec4<f32>,
-    glass: vec4<f32>,
-    glass_tint: vec4<f32>,
-    subsurface: vec4<f32>,
-    subsurface_tint: vec4<f32>,
-    terrain: vec4<f32>,
-};
-
+// Sun shadow map and lamp shadow tiles: depth only, with an optional coverage test. The object record comes from
+// object.wgsl in spark-core, which is put in front of this file.
 @group(0) @binding(0) var<uniform> light_view_proj: mat4x4<f32>;
-@group(1) @binding(0) var<storage, read> objects: array<Object>;
-@group(1) @binding(1) var<storage, read> visible: array<u32>;
+
+// The place of a caster's vertex in the world. Its level of detail was chosen for the whole cell of copies.
+fn placed(position: vec3<f32>, uv: vec2<f32>, i: u32, vertex: u32) -> SparkImpostor {
+    let word = spark_load_object(i, vec3<f32>(0.0), false);
+    var at = SparkImpostor(spark_bend(position, vec3<f32>(0.0), vec3<f32>(0.0), vertex).position, vec3<f32>(0.0), vec3<f32>(0.0), uv);
+    if (object.extra.w > 0.0) {
+        // The third row of an orthographic view-projection points along the light.
+        let along = vec3<f32>(light_view_proj[0].z, light_view_proj[1].z, light_view_proj[2].z);
+        at = spark_impostor(position, uv, object.model[3].xyz - along * 1e6);
+    }
+    at.position = spark_sway((object.model * vec4<f32>(at.position, 1.0)).xyz);
+    return at;
+}
 
 @vertex
-fn vs_main(@location(0) position: vec3<f32>, @builtin(instance_index) i: u32) -> @builtin(position) vec4<f32> {
-    return light_view_proj * objects[visible[i]].model * vec4<f32>(position, 1.0);
+fn vs_main(@location(0) position: vec3<f32>, @builtin(vertex_index) vertex: u32, @builtin(instance_index) i: u32) -> @builtin(position) vec4<f32> {
+    return light_view_proj * vec4<f32>(placed(position, vec2<f32>(0.0), i, vertex).position, 1.0);
+}
+
+// One triangle over the viewport at the far plane.
+@vertex
+fn vs_clear(@builtin(vertex_index) i: u32) -> @builtin(position) vec4<f32> {
+    return vec4<f32>(f32(i & 1u) * 4.0 - 1.0, f32(i >> 1u) * 4.0 - 1.0, 1.0, 1.0);
 }
 
 // Use the very same sampling and coverage as the standard surface. A zero cutoff, a terrain chunk
@@ -40,13 +41,19 @@ struct ShadowVertex {
 @vertex
 fn vs_mask(
     @location(0) position: vec3<f32>, @location(2) uv: vec2<f32>, @location(4) tint: vec4<f32>,
-    @builtin(instance_index) i: u32,
+    @builtin(vertex_index) vertex: u32, @builtin(instance_index) i: u32,
 ) -> ShadowVertex {
-    let o = objects[visible[i]];
+    let at = placed(position, uv, i, vertex);
+    return shadow_vertex(at.position, at.uv, tint.a);
+}
+
+fn shadow_vertex(world: vec3<f32>, uv: vec2<f32>, tint: f32) -> ShadowVertex {
+    let o = object;
     var v: ShadowVertex;
-    v.clip = light_view_proj * o.model * vec4<f32>(position, 1.0);
-    v.uv = uv * o.info.xy;
-    v.alpha = o.color.a * tint.a;
+    v.clip = light_view_proj * vec4<f32>(world, 1.0);
+    let u = floor(o.subsurface_tint.a / 4096.0);
+    v.uv = uv * o.info.xy + vec2<f32>(u, o.subsurface_tint.a - u * 4096.0) / 4096.0;
+    v.alpha = o.color.a * tint;
     v.cutoff = o.emissive.a;
     return v;
 }

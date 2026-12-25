@@ -3,6 +3,8 @@
 //! Coordinates are virtual pixels: origin top-left, Y down, screen 720 units tall by default.
 
 use mlua::{Lua, MetaMethod, Table, UserData, UserDataMethods, Value};
+use spark_core::canvas::NineSlice;
+use spark_core::shape::{BoxLook, Gradient, Shadow, TextLook};
 use spark_core::{Align, Color, FontId, Layer, Light2d, SpriteParams, TextParams, TextureId, Vec2, World};
 
 use crate::convert::*;
@@ -36,7 +38,7 @@ fn to_vec2(v: &Value, what: &str) -> LuaResult<Vec2> {
 }
 
 /// Text accepts strings and numbers (`draw.text(score, ...)`).
-fn to_text(v: &Value, what: &str) -> LuaResult<String> {
+pub(crate) fn to_text(v: &Value, what: &str) -> LuaResult<String> {
     match v {
         Value::String(s) => Ok(s.to_string_lossy()),
         Value::Integer(i) => Ok(i.to_string()),
@@ -77,11 +79,186 @@ fn each_opt(opts: &Option<Table>, f: &mut dyn FnMut(&str, &Value) -> LuaResult<b
 
 const SHAPE_KEYS: &str = "align, line";
 const SPRITE_KEYS: &str = "w, h, scale, rotation, color, align, flip_x, flip_y, region, grid, frame, frames, fps, filter";
-const TEXT_KEYS: &str = "size, color, align, font, width, line_height, shadow";
+const TEXT_KEYS: &str = "size, color, align, font, width, line_height, shadow, outline, outline_color, glow, glow_color, smooth";
+const RECT_KEYS: &str = "align, line, radius, gradient, border, border_color, shadow, blur, texture, region, filter";
+const NINE_KEYS: &str = "border, scale, color, tile, fill, region, filter";
+
+/// Four numbers: `{ 1, 2, 3, 4 }`, or one for all.
+pub(crate) fn to_four(v: &Value, what: &str) -> LuaResult<[f32; 4]> {
+    if let Value::Table(t) = v {
+        if t.raw_len() != 4 {
+            return Err(rt(format!("{what}: expected a number or a list of four")));
+        }
+        let mut out = [0.0; 4];
+        for (i, slot) in out.iter_mut().enumerate() {
+            *slot = non_negative(to_num(&t.get::<Value>(i + 1)?, what)?, what)?;
+        }
+        return Ok(out);
+    }
+    Ok([non_negative(to_num(v, what)?, what)?; 4])
+}
+
+/// A color, or `{ to = color, angle = radians, radial = bool }`.
+pub(crate) fn to_gradient(v: &Value, what: &str) -> LuaResult<Gradient> {
+    let mut g = Gradient { to: Color::WHITE, angle: std::f32::consts::FRAC_PI_2, radial: false };
+    match v {
+        Value::Table(t) if t.contains_key("to")? => each_opt(
+            &Some(t.clone()),
+            &mut |k, v| {
+                let w = format!("{what}.{k}");
+                match k {
+                    "to" => g.to = to_color(v, &w)?,
+                    "angle" => g.angle = to_num(v, &w)?,
+                    "radial" => g.radial = to_bool(v, &w)?,
+                    _ => return Ok(false),
+                }
+                Ok(true)
+            },
+            what,
+            "to, angle, radial",
+        )?,
+        _ => g.to = to_color(v, what)?,
+    }
+    Ok(g)
+}
+
+/// `true`, a color, or `{ x, y, blur, spread, color }`.
+pub(crate) fn to_shadow(v: &Value, what: &str) -> LuaResult<Option<Shadow>> {
+    let mut s = Shadow::default();
+    match v {
+        Value::Boolean(on) => return Ok(on.then_some(s)),
+        Value::Table(t) if ["x", "y", "blur", "spread", "color"].iter().any(|k| t.contains_key(*k).unwrap_or(false)) => each_opt(
+            &Some(t.clone()),
+            &mut |k, v| {
+                let w = format!("{what}.{k}");
+                match k {
+                    "x" => s.offset.x = to_num(v, &w)?,
+                    "y" => s.offset.y = to_num(v, &w)?,
+                    "blur" => s.blur = non_negative(to_num(v, &w)?, &w)?,
+                    "spread" => s.spread = to_num(v, &w)?,
+                    "color" => s.color = to_color(v, &w)?,
+                    _ => return Ok(false),
+                }
+                Ok(true)
+            },
+            what,
+            "x, y, blur, spread, color",
+        )?,
+        _ => s.color = to_color(v, what)?,
+    }
+    Ok(Some(s))
+}
+
+fn to_region(v: &Value, what: &str) -> LuaResult<[f32; 4]> {
+    let Value::Table(t) = v else { return Err(rt(format!("{what}: expected {{x, y, w, h}} in texture pixels"))) };
+    let get = |a: &str, i: i64| -> LuaResult<f32> {
+        let v: Value = t.get(a)?;
+        let v = if v.is_nil() { t.get(i)? } else { v };
+        to_num(&v, &format!("{what}.{a}"))
+    };
+    Ok([get("x", 1)?, get("y", 2)?, get("w", 3)?, get("h", 4)?])
+}
+
+fn is_nearest(v: &Value, what: &str) -> LuaResult<bool> {
+    Ok(to_filter(v, what)? == spark_core::TextureFilter::Nearest)
+}
+
+/// `draw.rect`: a plain, rounded, bordered, shaded or textured box.
+fn rect(lua: &Lua, (x, y, w, h, color, opts): (Num, Num, Num, Num, Value, Option<Table>)) -> LuaResult<()> {
+    let what = "draw.rect";
+    let mut color = color_or_white(&color, "draw.rect color")?;
+    let (mut align, mut line) = (Align::TOP_LEFT, None);
+    let mut look = BoxLook::default();
+    let (mut border, mut border_color) = (None, None);
+    let (mut texture, mut region, mut nearest) = (None, None, None);
+    each_opt(
+        &opts,
+        &mut |k, v| {
+            let w = format!("{what} option '{k}'");
+            match k {
+                "align" => align = to_align(v, &w)?,
+                "line" => line = Some(to_num(v, &w)?),
+                "radius" => look.radius = to_four(v, &w)?,
+                "gradient" => look.gradient = Some(to_gradient(v, &w)?),
+                "border" => border = Some(non_negative(to_num(v, &w)?, &w)?),
+                "border_color" => border_color = Some(to_color(v, &w)?),
+                "shadow" => look.shadow = to_shadow(v, &w)?,
+                "blur" => look.blur = non_negative(to_num(v, &w)?, &w)?,
+                "texture" => texture = Some(v.clone()),
+                "region" => region = Some(to_region(v, &w)?),
+                "filter" => nearest = Some(is_nearest(v, &w)?),
+                _ => return Ok(false),
+            }
+            Ok(true)
+        },
+        what,
+        RECT_KEYS,
+    )?;
+    with(lua, |world| {
+        let (pos, size) = (Vec2::new(x.0, y.0), Vec2::new(w.0, h.0));
+        if border.is_some() || border_color.is_some() {
+            look.border = Some((border.unwrap_or(1.0), border_color.unwrap_or(Color::BLACK)));
+        }
+        if let Some(width) = line {
+            if look.is_plain() {
+                world.canvas.rect_line(pos, size, width, color, align);
+                return Ok(());
+            }
+            // Only the outline, in the color of the box.
+            look.border = Some((width, color));
+            color = Color::rgba(color.r, color.g, color.b, 0.0);
+        }
+        let texture = match texture {
+            Some(t) => {
+                let id = texture_of(world, &t, what)?;
+                let (tw, th) = world.assets.texture(id).map_or((1.0, 1.0), |t| (t.width.max(1) as f32, t.height.max(1) as f32));
+                let area = region.map_or([0.0, 0.0, 1.0, 1.0], |[x, y, w, h]| [x / tw, y / th, w / tw, h / th]);
+                Some((id, area, nearest.unwrap_or(world.canvas.nearest)))
+            }
+            None => None,
+        };
+        world.canvas.shaped_rect(pos, size, color, align, &look, texture);
+        Ok(())
+    })
+}
+
+/// `draw.nine`: a frame picture stretched over a box.
+fn nine(lua: &Lua, (texture, x, y, w, h, opts): (Value, Num, Num, Num, Num, Option<Table>)) -> LuaResult<()> {
+    let what = "draw.nine";
+    let mut p = NineSlice::default();
+    each_opt(
+        &opts,
+        &mut |k, v| {
+            let w = format!("{what} option '{k}'");
+            match k {
+                "border" => p.border = to_four(v, &w)?,
+                "scale" => p.scale = positive(to_num(v, &w)?, &w)?,
+                "color" => p.color = to_color(v, &w)?,
+                "tile" => p.tile = to_bool(v, &w)?,
+                "fill" => p.fill = to_bool(v, &w)?,
+                "region" => p.region = Some(to_region(v, &w)?),
+                "filter" => p.nearest = Some(is_nearest(v, &w)?),
+                _ => return Ok(false),
+            }
+            Ok(true)
+        },
+        what,
+        NINE_KEYS,
+    )?;
+    with(lua, |world| {
+        let id = texture_of(world, &texture, what)?;
+        let size = world.assets.texture(id).map_or((1, 1), |t| (t.width, t.height));
+        world.canvas.nine_slice(id, size, Vec2::new(x.0, y.0), Vec2::new(w.0, h.0), &p);
+        Ok(())
+    })
+}
 
 fn text_params(opts: &Option<Table>, what: &str) -> LuaResult<(TextParams, Option<Color>)> {
     let mut p = TextParams::default();
     let mut shadow = None;
+    let (mut outline, mut outline_color) = (None, None);
+    let (mut glow, mut glow_color) = (None, None);
+    let mut smooth = false;
     each_opt(
         opts,
         &mut |k, v| {
@@ -103,6 +280,11 @@ fn text_params(opts: &Option<Table>, what: &str) -> LuaResult<(TextParams, Optio
                         _ => Some(to_color(v, &w)?),
                     }
                 }
+                "outline" => outline = Some(non_negative(to_num(v, &w)?, &w)?),
+                "outline_color" => outline_color = Some(to_color(v, &w)?),
+                "glow" => glow = Some(non_negative(to_num(v, &w)?, &w)?),
+                "glow_color" => glow_color = Some(to_color(v, &w)?),
+                "smooth" => smooth = to_bool(v, &w)?,
                 _ => return Ok(false),
             }
             Ok(true)
@@ -113,6 +295,12 @@ fn text_params(opts: &Option<Table>, what: &str) -> LuaResult<(TextParams, Optio
     if p.size <= 0.0 {
         return Err(rt(format!("{what}: size must be > 0")));
     }
+    p.look = TextLook {
+        outline: (outline.is_some() || outline_color.is_some())
+            .then(|| (outline.unwrap_or(p.size / 12.0), outline_color.unwrap_or(Color::BLACK))),
+        glow: (glow.is_some() || glow_color.is_some()).then(|| (glow.unwrap_or(p.size / 6.0), glow_color.unwrap_or(p.color))),
+        smooth,
+    };
     Ok((p, shadow))
 }
 
@@ -159,16 +347,8 @@ fn sprite(lua: &Lua, (tex, x, y, opts): (Value, Value, Value, Option<Table>)) ->
                     "align" => p.align = to_align(v, &wh)?,
                     "flip_x" => p.flip_x = to_bool(v, &wh)?,
                     "flip_y" => p.flip_y = to_bool(v, &wh)?,
-                    "filter" => p.nearest = Some(to_filter(v, &wh)? == spark_core::TextureFilter::Nearest),
-                    "region" => {
-                        let Value::Table(t) = v else { return Err(rt(format!("{wh}: expected {{x, y, w, h}} in texture pixels"))) };
-                        let get = |a: &str, i: i64| -> LuaResult<f32> {
-                            let v: Value = t.get(a)?;
-                            let v = if v.is_nil() { t.get(i)? } else { v };
-                            to_num(&v, &format!("{wh}.{a}"))
-                        };
-                        p.region = Some([get("x", 1)?, get("y", 2)?, get("w", 3)?, get("h", 4)?]);
-                    }
+                    "filter" => p.nearest = Some(is_nearest(v, &wh)?),
+                    "region" => p.region = Some(to_region(v, &wh)?),
                     "grid" => {
                         let g = to_vec2(v, &wh)?;
                         if g.x < 1.0 || g.y < 1.0 {
@@ -239,6 +419,10 @@ fn body_occluders(w: &World) -> Vec<[Vec2; 2]> {
         for (shape, offset, angle) in shapes {
             let at = |local: Vec2| position + turn.rotate(offset + Vec2::from_angle(angle).rotate(local));
             match shape {
+                spark_core::Shape2d::Polygon { points } => {
+                    let corners: Vec<Vec2> = points.points().iter().map(|&p| at(p)).collect();
+                    out.extend((0..corners.len()).map(|i| [corners[i], corners[(i + 1) % corners.len()]]));
+                }
                 spark_core::Shape2d::Box { size } => {
                     let half = size * 0.5;
                     let corners = [at(-half), at(Vec2::new(half.x, -half.y)), at(half), at(Vec2::new(-half.x, half.y))];
@@ -274,7 +458,8 @@ fn install_screen(lua: &Lua, g: &Table) -> LuaResult<()> {
         "mouse",
         lua.create_function(|lua, ()| {
             with(lua, |w| {
-                let p = w.canvas.to_virtual(w.input.mouse_position);
+                // On a picture in the world: where the player points at it.
+                let p = if w.canvas.in_surface() { w.ui.mouse_pos } else { w.canvas.to_virtual(w.input.mouse_position) };
                 Ok((p.x, p.y))
             })
         })?,
@@ -300,10 +485,11 @@ fn install_screen(lua: &Lua, g: &Table) -> LuaResult<()> {
                     "scale" => Value::Number(c.scale() as f64),
                     "ambient" => Value::UserData(lua.create_userdata(LuaColor(c.ambient()))?),
                     "pixel_width" => Value::Number(c.output_size().0 as f64),
+                    "headroom" => Value::Number(f64::from(w.window.headroom)),
                     "pixel_height" => Value::Number(c.output_size().1 as f64),
                     _ => {
                         return Err(rt(format!(
-                            "screen.{k} does not exist (use screen.width, screen.height, screen.scale, screen.ambient, screen.pixel_width, screen.pixel_height, screen.mouse(), screen.center())"
+                            "screen.{k} does not exist (use screen.width, screen.height, screen.scale, screen.ambient, screen.pixel_width, screen.pixel_height, screen.headroom, screen.mouse(), screen.center())"
                         )));
                     }
                 })
@@ -341,19 +527,18 @@ fn install_screen(lua: &Lua, g: &Table) -> LuaResult<()> {
 
 pub(crate) fn install(lua: &Lua, g: &Table) -> LuaResult<()> {
     let draw = lua.create_table()?;
+    draw.set("rect", lua.create_function(rect)?)?;
+    draw.set("nine", lua.create_function(nine)?)?;
     draw.set(
-        "rect",
-        lua.create_function(|lua, (Num(x), Num(y), Num(ww), Num(h), color, opts): (Num, Num, Num, Num, Value, Option<Table>)| {
-            let c = color_or_white(&color, "draw.rect color")?;
-            let (align, line) = shape_opts(&opts, "draw.rect", Align::TOP_LEFT)?;
+        "on_top",
+        lua.create_function(|lua, body: mlua::Function| {
+            let before = with(lua, |w| Ok(w.canvas.set_on_top(true)))?;
+            let drawn = crate::debugger::call::<()>(lua, &body, ());
             with(lua, |w| {
-                let (pos, size) = (Vec2::new(x, y), Vec2::new(ww, h));
-                match line {
-                    Some(t) => w.canvas.rect_line(pos, size, t, c, align),
-                    None => w.canvas.rect(pos, size, c, align),
-                }
+                w.canvas.set_on_top(before);
                 Ok(())
-            })
+            })?;
+            drawn
         })?,
     )?;
     draw.set(
@@ -645,6 +830,16 @@ pub(crate) fn install(lua: &Lua, g: &Table) -> LuaResult<()> {
                 w.canvas.fonts.set_fallbacks(list);
                 Ok(())
             })
+        })?,
+    )?;
+    font.set(
+        "emoji",
+        lua.create_function(|lua, ()| {
+            // Checks and tests look the same on every computer.
+            if lua.app_data_ref::<crate::application::Settings>().is_none_or(|s| s.offline) {
+                return Ok(None);
+            }
+            with(lua, |w| Ok(crate::untimed(|| w.canvas.fonts.load_system_emoji()).map(LuaFont)))
         })?,
     )?;
     g.set("Font", font)?;

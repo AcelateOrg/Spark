@@ -12,6 +12,7 @@ use std::path::{Path, PathBuf};
 
 use engine::doc::{Environment, FileKind, FileNode, PrefabInstance, SceneFile, capture, instantiate};
 use engine::file_tx::{self, Revision};
+use engine::solid::{Solid, SolidShape};
 use engine::{
     Applied, CameraNode, Color, Command, ComponentState, History, Light, MeshDoc, MeshSource, MeshState, NodeDoc, NodeId, ObjectId, Quat,
     SceneDoc, Vec3, World,
@@ -33,6 +34,8 @@ pub enum NewNode {
     Empty,
     /// A generated shape.
     Mesh(MeshSource),
+    /// A box of flat faces for shaping a level.
+    Solid,
     PointLight,
     SpotLight,
     Camera,
@@ -71,6 +74,7 @@ impl NewNode {
             NewNode::Mesh(MeshSource::Plane { .. }) => "Plane",
             NewNode::Mesh(MeshSource::Quad { .. }) => "Quad",
             NewNode::Mesh(_) => "Mesh",
+            NewNode::Solid => "Block",
             NewNode::PointLight => "Point Light",
             NewNode::SpotLight => "Spot Light",
             NewNode::Camera => "Camera",
@@ -87,7 +91,7 @@ impl NewNode {
             NewNode::Mesh(MeshSource::Sphere { radius, .. }) => *radius,
             NewNode::Mesh(MeshSource::Cylinder { height, .. }) => height * 0.5,
             NewNode::Mesh(MeshSource::Quad { height, .. }) => height * 0.5,
-            NewNode::Mesh(_) => 0.0,
+            NewNode::Mesh(_) | NewNode::Solid => 0.0,
             NewNode::PointLight | NewNode::SpotLight => 3.0,
             NewNode::Camera => 1.5,
         }
@@ -99,6 +103,12 @@ impl NewNode {
         match self {
             NewNode::Empty => {}
             NewNode::Mesh(source) => n.mesh = Some(MeshState { mesh: MeshDoc::from_source(source.clone()), lod: Vec::new() }),
+            NewNode::Solid => {
+                if let Ok(shape) = SolidShape::cuboid(Vec3::splat(2.0)) {
+                    n.solid = Some(Solid { shape: shape.into(), ..Solid::default() });
+                }
+                n.body = Some(engine::Body::fixed());
+            }
             NewNode::PointLight => n.light = Some(Light::point(Color::WHITE, 1.0, 10.0)),
             NewNode::SpotLight => {
                 n.light = Some(Light::spot(Color::WHITE, 1.0, 10.0, 45f32.to_radians(), 0.3));
@@ -139,6 +149,8 @@ pub enum DiskChange {
     Reload,
     /// Its own file changed under edits: the user chooses.
     Conflict,
+    /// Its own file is gone: what is open is the only copy.
+    Removed,
 }
 
 /// The history step of a prefab made from a node: it owns the prefab file as well as the world state.
@@ -212,6 +224,10 @@ pub struct SceneDocument {
     disk: Option<Revision>,
     /// The file changed on disk and the user has not decided yet which version to keep.
     pub conflict: bool,
+    /// Another program deleted the file: unsaved until it is written again.
+    removed: bool,
+    /// The moment of a sequence the scene view shows instead of the scene as it is.
+    pub(crate) moment: Option<crate::workspace::Moment>,
     /// Members of prefab instances -> their root, for the revision it was built at ([`SceneDocument::prefab_role`]).
     member_of: std::cell::RefCell<(Option<u64>, HashMap<NodeId, NodeId>)>,
     creation_names: CreationNames,
@@ -240,6 +256,15 @@ pub struct SceneDocument {
     /// The commands applied to the world since the last [`SceneDocument::take_applied`], in order (an undo is its
     /// inverse command): what a running game needs to follow the editor.
     applied: Vec<Command>,
+    /// The call of an extension that is running: see [`SceneDocument::begin_script`].
+    script: Option<Script>,
+}
+
+/// The label of the undo step a script makes, the state it started from and whether it has changed anything.
+struct Script {
+    label: String,
+    state: u64,
+    open: bool,
 }
 
 fn game_path(root: &Path, path: &Path) -> String {
@@ -266,6 +291,8 @@ impl SceneDocument {
             saved_state: 0,
             disk: None,
             conflict: false,
+            removed: false,
+            moment: None,
             member_of: Default::default(),
             creation_names: Default::default(),
             selection: Vec::new(),
@@ -282,6 +309,7 @@ impl SceneDocument {
             revision: 0,
             warnings: Vec::new(),
             applied: Vec::new(),
+            script: None,
         }
     }
 
@@ -356,11 +384,17 @@ impl SceneDocument {
 
     /// [`SceneDocument::open`] for text already in memory (also used to restore an autosave).
     pub fn from_text(root: &Path, path: &Path, text: &str) -> Result<Self, String> {
-        let loaded = spark_scene::parse(text).map_err(|e| format!("{}: {e}", game_path(root, path)))?;
+        let loaded = spark_scene::parse(text).map_err(|e| {
+            // The markers of git are no TOML: say what happened instead of what the parser makes of them.
+            let merging = text.lines().any(|line| line.starts_with("<<<<<<< ")) && text.lines().any(|line| line.starts_with(">>>>>>> "));
+            let name = game_path(root, path);
+            if merging { crate::i18n::tf("scene.merging", &[("name", &name)]) } else { format!("{name}: {e}") }
+        })?;
         let file = loaded.file;
         let mut doc = Self::empty(root, path, file.kind);
         doc.name = file.name.clone();
         doc.comment = file.comment.clone();
+        doc.world.blocks.prefabs = Some(spark_scene::piece_prefab);
         let mut loader = FsLoader::new(root, true);
         match file.kind {
             FileKind::Scene => {
@@ -424,13 +458,24 @@ impl SceneDocument {
         }
         match file_tx::read_revision(&self.path) {
             Ok(revision) if revision == self.disk => DiskChange::Nothing,
-            _ if self.is_dirty() => DiskChange::Conflict,
-            Ok(None) => DiskChange::Nothing, // a removed document stays open and can be saved again
+            Ok(None) => DiskChange::Removed,
+            _ if self.is_edited() => DiskChange::Conflict,
             _ => DiskChange::Reload,
         }
     }
 
+    /// The file was deleted: nothing on the disk is left to choose from, so the next save simply writes it again.
+    pub fn file_removed(&mut self) {
+        self.disk = None;
+        self.conflict = false;
+        self.removed = true;
+        self.revision += 1; // the drafts keep a copy of it now
+    }
+
     pub fn refresh_render_assets(&mut self, changes: &HashSet<PathBuf>) -> Vec<String> {
+        if changes.iter().any(|p| p.extension().is_some_and(|e| e == engine::blocks::palette::EXTENSION || e == "prefab")) {
+            engine::blocks::build::reload(&mut self.world);
+        }
         let (meshes, errors) = self.world.assets.refresh_document_files(changes);
         if !meshes.is_empty() {
             let affected: Vec<_> =
@@ -483,6 +528,10 @@ impl SceneDocument {
 
     /// The document differs from the file on disk.
     pub fn is_dirty(&self) -> bool {
+        self.removed || self.is_edited()
+    }
+
+    fn is_edited(&self) -> bool {
         self.history.state_id() != self.saved_state
     }
 
@@ -531,6 +580,7 @@ impl SceneDocument {
         };
         self.disk = Some(revision);
         self.conflict = false;
+        self.removed = false;
         self.warnings = warnings;
         // A later assistant command must not merge across this saved state.
         self.end_group();
@@ -605,7 +655,7 @@ impl SceneDocument {
 
     /// Applies one edit as its own undo step. Returns the nodes that changed (created ones first for a spawn).
     pub fn apply(&mut self, cmd: Command) -> Result<Vec<NodeId>, String> {
-        self.end_group();
+        self.next_step();
         self.apply_discrete(cmd)
     }
 
@@ -619,8 +669,43 @@ impl SceneDocument {
     /// Applies one step of a continuous edit (a gizmo drag, a value being dragged or typed): steps that set the same
     /// properties of the same nodes are one undo step until [`SceneDocument::end_interaction`].
     pub fn apply_continuous(&mut self, cmd: Command) -> Result<Vec<NodeId>, String> {
-        self.end_group();
+        self.next_step();
         self.run(cmd)
+    }
+
+    /// A new edit is a step of its own, except inside a script, whose edits fold into one.
+    fn next_step(&mut self) {
+        match &mut self.script {
+            Some(script) if script.open => {}
+            Some(script) => {
+                script.open = true;
+                self.history.begin_group(script.label.clone());
+            }
+            None => self.end_group(),
+        }
+    }
+
+    /// Until [`SceneDocument::end_script`] every edit belongs to one undo step called `label`. Inside another script
+    /// the outer one goes on, and `false` tells the caller not to end it; its step takes the label if it is still
+    /// empty.
+    pub fn begin_script(&mut self, label: &str) -> bool {
+        if let Some(outer) = &mut self.script {
+            if !outer.open {
+                outer.label = label.to_owned();
+            }
+            return false;
+        }
+        self.script = Some(Script { label: label.to_owned(), state: self.history.state_id(), open: false });
+        true
+    }
+
+    /// Ends the step; `true` = the script changed the scene.
+    pub fn end_script(&mut self) -> bool {
+        let Some(script) = self.script.take() else { return false };
+        if script.open {
+            self.end_group();
+        }
+        self.history.state_id() != script.state
     }
 
     /// Group consecutive assistant commands, never a user's edit between tool calls. After an interruption,
@@ -862,7 +947,7 @@ impl SceneDocument {
     }
 
     /// A name no node of the scene has yet: `base`, else `base 2`, `base 3`, ...
-    fn unique_name(&mut self, base: &str) -> String {
+    pub(crate) fn unique_name(&mut self, base: &str) -> String {
         let names = &mut self.creation_names;
         let revision = (self.revision, self.world.scene.revision());
         if names.revision != Some(revision) {
@@ -889,8 +974,9 @@ impl SceneDocument {
     /// Import static geometry as authored nodes. Construct the complete subtree before
     /// spawning so a failed load cannot leave a partial model in the document.
     pub(crate) fn place_asset(&mut self, path: &str, position: Vec3, model: bool) -> Result<NodeId, String> {
-        let file = super::inspector::checked_file(self.root(), path, &["glb", "gltf", "fbx", "png", "jpg", "jpeg", "webp"])
-            .ok_or_else(|| crate::i18n::t("studio.drop_file").to_owned())?;
+        let file =
+            super::inspector::checked_file(self.root(), path, &["glb", "gltf", "fbx", "blend", "png", "jpg", "jpeg", "webp", "hdr", "exr"])
+                .ok_or_else(|| crate::i18n::t("studio.drop_file").to_owned())?;
         let stem = Path::new(&file).file_stem().and_then(|n| n.to_str()).unwrap_or("Asset");
         let name = self.unique_name(stem);
         let mut root = NodeDoc::named(&name);
@@ -963,8 +1049,8 @@ impl SceneDocument {
     fn member_error(&self, id: &NodeId, what: &str) -> Option<String> {
         match self.prefab_role(id) {
             Some(PrefabRole::Member(root)) => Some(format!(
-                "'{}' is part of the prefab instance '{}': a scene file cannot {what} a prefab's node (prefab format v1). \
-                 Change its properties instead, or edit the prefab file",
+                "'{}' is part of the prefab instance '{}': a scene file cannot {what} a prefab's node this way. \
+                 Keep it inside the instance, or edit the prefab file",
                 self.display_name(id),
                 self.display_name(&root)
             )),
@@ -995,9 +1081,6 @@ impl SceneDocument {
         let tops = self.top_level(ids);
         if tops.is_empty() {
             return Ok(0);
-        }
-        if let Some(e) = tops.iter().find_map(|id| self.member_error(id, "remove")) {
-            return Err(e);
         }
         let cmds: Vec<Command> = tops.iter().map(|n| Command::Delete { node: n.clone() }).collect();
         let first = self.display_name(&tops[0]);
@@ -1159,13 +1242,6 @@ impl SceneDocument {
 
     pub fn remove_component(&mut self, ids: &[NodeId], component: &str) -> Result<(), String> {
         let info = engine::registry::registry().component(component).ok_or_else(|| format!("unknown component '{component}'"))?;
-        if let Some(id) = self.inherited_owner(ids, component)? {
-            return Err(format!(
-                "'{}' has its '{component}' from a prefab: a scene file cannot remove a prefab's component. \
-                 Change its properties instead, or edit the prefab file",
-                self.display_name(&id)
-            ));
-        }
         let cmds: Vec<Command> = ids
             .iter()
             .filter(|id| self.object(id).is_some_and(|o| (info.get)(&self.world.scene[o]).is_some()))

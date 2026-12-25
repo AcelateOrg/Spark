@@ -30,11 +30,14 @@ use spark_reflect::{FieldFlags, FieldInfo, FieldType, Reflect, ReflectError, Typ
 
 use crate::anim_graph::AnimMachine;
 use crate::assets::MeshId;
+use crate::audio::SoundEmitter;
+use crate::blocks::Blocks;
 use crate::camera::CameraNode;
 use crate::camera_rig::CameraRigComponent;
 use crate::cloth::{Cloth, ClothMeta};
 use crate::decal::DecalComponent;
 use crate::destruction::DestructibleOptions;
+use crate::hair::HairComponent;
 use crate::material::Material;
 use crate::mesh::Aabb;
 use crate::nav::{NavAgent, NavObstacle};
@@ -43,6 +46,10 @@ use crate::physics::Body;
 use crate::physics2d::Body2d;
 use crate::reflection_probe::ReflectionProbeComponent;
 use crate::scene::{Light, Object, ScriptComponent, Transform};
+use crate::scenery::{FoliageComponent, WaterComponent};
+use crate::sequence::Sequence;
+use crate::soft::SoftBody;
+use crate::solid::Solid;
 use crate::spline::Spline;
 use crate::terrain::TerrainComponent;
 use crate::trail::TrailSpec;
@@ -120,10 +127,18 @@ pub fn registry() -> &'static Registry {
             component::<ScriptComponent>(),
             component::<DecalComponent>(),
             component::<ReflectionProbeComponent>(),
+            component::<WaterComponent>(),
+            component::<FoliageComponent>(),
+            component::<HairComponent>(),
+            component::<Blocks>(),
+            component::<Solid>(),
             component::<CameraRigComponent>(),
             component::<DestructibleOptions>(),
             component::<TerrainComponent>(),
             component::<NavAgent>(),
+            component::<Sequence>(),
+            component::<SoundEmitter>(),
+            component::<SoftBody>(),
             component::<NavObstacle>(),
         ],
     };
@@ -309,10 +324,18 @@ pub const OBJECT_FIELDS: &[(&str, FieldDecision)] = &[
     ("animator", FieldDecision::Component("animator")),
     ("decal", FieldDecision::Component("decal")),
     ("reflection_probe", FieldDecision::Component("reflection_probe")),
+    ("water", FieldDecision::Component("water")),
+    ("foliage", FieldDecision::Component("foliage")),
+    ("hair", FieldDecision::Component("hair")),
     ("camera_rig", FieldDecision::Component("camera_rig")),
     ("destructible", FieldDecision::Component("destructible")),
     ("terrain_spec", FieldDecision::Component("terrain")),
     ("nav_agent", FieldDecision::Component("nav_agent")),
+    ("sequence", FieldDecision::Component("sequence")),
+    ("sound", FieldDecision::Component("sound")),
+    ("soft_body", FieldDecision::Component("soft_body")),
+    ("blocks", FieldDecision::Component("blocks")),
+    ("solid", FieldDecision::Component("solid")),
     ("nav_obstacle", FieldDecision::Component("nav_obstacle")),
     ("tags", FieldDecision::Free("tags")),
     ("parent", FieldDecision::Hierarchy),
@@ -627,7 +650,7 @@ impl Component for ParticleSpec {
     // Scripts reach it through `obj:particles()`, whose handle has `rate`, `count`, `emitting`, `burst` and `remove`.
     const LUA: LuaScope = LuaScope::Handle("particles");
     fn load(o: &Object) -> Option<Self> {
-        o.emitter
+        o.emitter.clone()
     }
     fn store(self, o: &mut Object) {
         o.emitter = Some(self);
@@ -645,6 +668,7 @@ impl Component for ParticleSpec {
                 max: crate::particles::MAX_PARTICLES as f64,
             });
         }
+        self.check().map_err(|(path, expected)| ReflectError::WrongType { path, expected, got: "something else" })?;
         Ok(())
     }
     fn create() -> Option<Self> {
@@ -694,6 +718,100 @@ impl Component for TrailSpec {
     }
     fn clear(o: &mut Object) -> bool {
         o.trail.take().is_some()
+    }
+    fn create() -> Option<Self> {
+        Some(Self::default())
+    }
+}
+
+impl Component for Solid {
+    const NAME: &'static str = "solid";
+    const REQUIRED: bool = false;
+    const LUA: LuaScope = LuaScope::Handle("solid");
+    fn load(o: &Object) -> Option<Self> {
+        o.solid.clone()
+    }
+    fn store(self, o: &mut Object) {
+        o.solid = Some(self);
+    }
+    fn clear(o: &mut Object) -> bool {
+        o.solid.take().is_some()
+    }
+    fn create() -> Option<Self> {
+        Some(Self::default())
+    }
+}
+
+impl Component for Blocks {
+    const NAME: &'static str = "blocks";
+    const REQUIRED: bool = false;
+    const LUA: LuaScope = LuaScope::Handle("blocks");
+    fn load(o: &Object) -> Option<Self> {
+        o.blocks.clone()
+    }
+    fn store(self, o: &mut Object) {
+        o.blocks = Some(self);
+    }
+    fn clear(o: &mut Object) -> bool {
+        o.blocks.take().is_some()
+    }
+    fn create() -> Option<Self> {
+        Some(Self::default())
+    }
+}
+
+impl Component for SoundEmitter {
+    const NAME: &'static str = "sound";
+    const REQUIRED: bool = false;
+    const LUA: LuaScope = LuaScope::Handle("sound");
+    fn load(o: &Object) -> Option<Self> {
+        o.sound.clone()
+    }
+    fn store(self, o: &mut Object) {
+        o.sound = Some(self);
+    }
+    fn clear(o: &mut Object) -> bool {
+        o.sound.take().is_some()
+    }
+    fn create() -> Option<Self> {
+        Some(Self::default())
+    }
+}
+
+impl Component for SoftBody {
+    const NAME: &'static str = "soft_body";
+    const REQUIRED: bool = false;
+    const LUA: LuaScope = LuaScope::Handle("soft");
+    fn load(o: &Object) -> Option<Self> {
+        o.soft_body.clone()
+    }
+    fn store(self, o: &mut Object) {
+        o.soft_body = Some(self);
+    }
+    fn clear(o: &mut Object) -> bool {
+        o.soft_body.take().is_some()
+    }
+    fn create() -> Option<Self> {
+        Some(Self::default())
+    }
+}
+
+impl Component for Sequence {
+    const NAME: &'static str = "sequence";
+    const REQUIRED: bool = false;
+    // Scripts reach it through `obj:sequence()`, whose handle plays it.
+    const LUA: LuaScope = LuaScope::Handle("sequence");
+    fn load(o: &Object) -> Option<Self> {
+        o.sequence.clone()
+    }
+    fn store(self, o: &mut Object) {
+        o.sequence = Some(self);
+    }
+    fn clear(o: &mut Object) -> bool {
+        o.sequence.take().is_some()
+    }
+    fn validate(&self, _: &Object) -> Result<(), ReflectError> {
+        self.check().map_err(|(path, expected)| ReflectError::WrongType { path, expected, got: "something else" })
     }
     fn create() -> Option<Self> {
         Some(Self::default())
@@ -899,6 +1017,27 @@ macro_rules! impl_optional_component {
 
 impl_optional_component!(DecalComponent, "decal", decal);
 impl_optional_component!(ReflectionProbeComponent, "reflection_probe", reflection_probe);
+impl_optional_component!(WaterComponent, "water", water);
+impl_optional_component!(FoliageComponent, "foliage", foliage);
+impl Component for HairComponent {
+    const NAME: &'static str = "hair";
+    const REQUIRED: bool = false;
+    // Scripts reach it through `hair.grow`, whose handle edits the component.
+    const LUA: LuaScope = LuaScope::Handle("hair");
+    fn load(o: &Object) -> Option<Self> {
+        o.hair.as_deref().cloned()
+    }
+    fn store(self, o: &mut Object) {
+        o.hair = Some(Box::new(self));
+    }
+    fn clear(o: &mut Object) -> bool {
+        o.hair.take().is_some()
+    }
+    fn create() -> Option<Self> {
+        Some(Self::default())
+    }
+}
+
 impl_optional_component!(CameraRigComponent, "camera_rig", camera_rig);
 impl_optional_component!(DestructibleOptions, "destructible", destructible);
 impl_optional_component!(TerrainComponent, "terrain", terrain_spec);

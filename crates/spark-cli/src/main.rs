@@ -27,7 +27,10 @@ mod api_cmd;
 mod archive;
 mod assets_cmd;
 mod bake_gi;
+mod bake_light;
+mod blends;
 mod check;
+mod debug_cmd;
 mod dist;
 mod doctor;
 mod editor;
@@ -40,14 +43,21 @@ mod map_cmd;
 mod mcp;
 mod mcp_lock;
 mod mcp_scene;
+mod merge_cmd;
 mod migrate;
 mod names_check;
+mod native_cmd;
 mod new;
+mod pack_cmd;
 mod packages;
+mod platform;
 mod profile;
+mod relay_cmd;
 mod replay;
 mod report;
 mod schema_cmd;
+mod scores_cmd;
+mod sign;
 mod state_diff;
 mod test;
 mod update;
@@ -77,6 +87,7 @@ const USAGE: &str = "Usage:
   spark new --list-templates              print the available names, one per line
   spark docs path/to/game                 write the API docs + AGENTS.md (for AI agents) into a game
   spark bake-gi path/to/game --out assets/name.sparkgi [--room 1..4] [--frames N] [--json]
+  spark bake-light path/to/game --out assets/name.sparklight [--texels N] [--rays N] [--bounces N] [--frames N] [--json]
                            trace fixed GI volumes on the CPU after start() (default 0 frames); output relative to the game
   spark profile path/to/game [--frames N] [--json]   per-system CPU time of a headless run (default 60 frames)
   spark report path/to/game [--frames N] [--size WxH] [--seed N] [--input FILE] [--json]
@@ -103,12 +114,18 @@ const USAGE: &str = "Usage:
                           [--replay FILE]  use the frames, viewport, seed and input of a recorded replay file
   spark diagnose path/to/game             explain why objects are invisible, still or broken (stable SPK- codes)
                           [--frames N] [--seed N] [--input FILE] [--size WxH] [--object NAME] [--json]
+  spark scores file.json --board NAME[:low] ...   a small server for leaderboard.online [--listen ADDRESS] [--port N]
+  spark relay                             a meeting server: brings players behind routers together, for net.host { server = } and
+                          for editing together  [--port N] [--listen ADDRESS] [--password TEXT] [--rooms N] [--rate KB] [--no-relay]
   spark logs path/to/game                 what the last run wrote: error.log and other *.log files, newest first
                           [--tail N]      the last N lines (default 100)   [--json]
   spark bench path/to/game                frame times over many frames, p50 / p95 / p99 / max [--frames N] [--size WxH] [--json]
   spark golden path/to/game               compare a render with tests/golden.png
                           [--update] [--frames N] [--size WxH] [--tolerance T] [--max-bad F] [--golden FILE] [--json]
   spark diff a.png b.png                  compare two images [--tolerance T] [--out diff.png] [--json]
+  spark diff a.scene b.scene              what changed between two scenes or prefabs, node by node [--json]
+  spark merge BASE OURS THEIRS            merge two versions of a .scene or .prefab file [--out FILE] [--side ours|theirs] [--json]
+                          --install [DIR]  let Git do that for a repository
   spark state-diff a.json b.json          what changed between two `spark inspect --json` reports
                           [--json]        added / removed / changed fields; exit 1 when they differ
   spark replay record path/to/game --out FILE   record a headless run: seed, input, viewport, frames + the hashes it made
@@ -122,9 +139,13 @@ const USAGE: &str = "Usage:
   spark import [path/to/game]             offline texture and glTF preparation [--asset PATH] [--bc3 | --bc7] [--bc5 | --no-bc5] [--lod] [--force | --check] [--json]
   spark migrate <path>...                 bring .scene / .prefab files (or a folder of them) to the current format
                 [--check]                 write nothing; exit 1 when a file needs migration   [--json]
+  spark native new|build|trust|list       modules of the game in C, C++ or Rust (`spark native` for more)
+  spark pack <folder> [--out FILE] [--json]  pack a mod (a folder with mod.toml) into one .sparkmod file
   spark world split <scene>               split a scene into streamed cells + world.toml around a streamed world
                 [--cell METERS]           side of one cell (default 64)   [--out DIR] (default: <scene dir>/world)   [--json]
   spark serve <path> [--port N] [--public] [--input FILE] run the game as a dedicated server (no window or GPU)
+  spark debug [path/to/game] [--port N]   script debugger for VS Code and others (Debug Adapter Protocol, docs/DEBUGGING.md)
+                          stdin and stdout, or 127.0.0.1:N; more flags go to the game (--headless --frames 600)
   spark add <name>[@version]              add a package from the registry (game.toml registry = \"url\")
   spark add <name> --path DIR | --git URL add a package from a folder or git URL to packages/; require(\"@pkg/<name>\")
   spark remove <name>                     remove a package
@@ -141,20 +162,23 @@ const USAGE: &str = "Usage:
                            [--loose]      exe + game files in a folder instead
                            [--no-zip]     [--json] (the artifacts that were made, and the validation report)
                            [--app]        macOS: also wrap it in a <Name>.app bundle
+                           [--for OS]     windows, linux or macos (default: this one). Another system needs its Spark archive
+                           [--sign ID]    sign it: certificate name, thumbprint or .pfx file (Windows), identity (macOS)
+                           [--notarize PROFILE] macOS: have Apple check the signed .app
                            [--skip-check] package without validating
                            [--allow-broken] package even if validation fails (reported as a warning)
                            [--check-frames N] validate by running N frames of the game (default 0: start only)
-  spark build --web path/to/game [--out DIR]   experimental WebGPU export: a folder served over HTTP
-                           [--json]       one machine-readable object: the folder, file count, wasm size
+  spark build --web path/to/game [--out DIR]   a game for the browser (WebGPU): a folder to put on a site
+                           [--json]       one machine-readable object: the folder, file count, size of the engine
                            [--skip-check] export without running `spark check` first
-                           needs the Spark sources, an Emscripten SDK (SPARK_EMSDK) and wasm-bindgen 0.2.129
-                           (SPARK_WASM_BINDGEN); `python -m http.server 8791 --directory <folder>` then open it in Chrome";
+  spark web path/to/game [--port N] [--no-open]  export the game for the browser and run it there, on this computer";
 
 fn is_self_update(args: &[String]) -> bool {
     args.iter().any(|arg| arg == "--self" || manifest::parse_version(arg).is_some() && (arg.starts_with('v') || arg.contains('.')))
 }
 
 fn main() {
+    engine::show_crash_report();
     // A player build: the game is packed inside this executable.
     if let Some(pack) = engine::vfs::Pack::embedded() {
         run_packed(pack);
@@ -167,7 +191,9 @@ fn main() {
             println!("{USAGE}\n\n{HELP}");
             return;
         }
-        Some(cmd @ ("new" | "docs" | "api" | "migrate" | "update" | "bake-gi")) if rest.iter().any(|a| a == "--help" || a == "-h") => {
+        Some(cmd @ ("new" | "docs" | "api" | "migrate" | "update" | "bake-gi" | "bake-light"))
+            if rest.iter().any(|a| a == "--help" || a == "-h") =>
+        {
             // Their usage is a block of the overview: the line of the command and the indented lines after it.
             println!("{}", command_help(cmd));
             return;
@@ -193,11 +219,13 @@ fn main() {
             std::process::exit(util::envelope(cmd, &args, serde_json::json!({ "path": path })));
         }
         Some("build") => std::process::exit(dist::run(&raw[1..])),
+        Some("web") => std::process::exit(web::serve::run(&rest)),
         Some("editor") => std::process::exit(editor::run(&raw[1..])),
         Some("new") => std::process::exit(new::run(&raw[1..])),
         Some("docs") => std::process::exit(new::run_docs(&raw[1..])),
         Some("check") => std::process::exit(check::run(&raw[1..])),
         Some("bake-gi") => std::process::exit(bake_gi::run(rest)),
+        Some("bake-light") => std::process::exit(bake_light::run(rest)),
         Some("lint") => std::process::exit(lint::run(&rest)),
         Some("profile") => std::process::exit(profile::run(&raw[1..])),
         Some("report") => std::process::exit(report::run(&raw[1..])),
@@ -213,10 +241,13 @@ fn main() {
             return;
         }
         Some("migrate") => std::process::exit(migrate::run(rest)),
+        Some("native") => std::process::exit(native_cmd::run(&rest)),
+        Some("pack") => std::process::exit(pack_cmd::run(&rest)),
         Some("world") => std::process::exit(world_cmd::run(rest)),
         Some("assets") => std::process::exit(assets_cmd::run(rest)),
         Some("import") => std::process::exit(import_cmd::run(rest)),
         Some("serve") => std::process::exit(serve(&rest)),
+        Some("debug") => std::process::exit(debug_cmd::run(rest)),
         Some("add") => std::process::exit(packages::add(rest)),
         Some("remove") => std::process::exit(packages::remove(rest)),
         Some("install") => std::process::exit(packages::install(rest)),
@@ -227,8 +258,11 @@ fn main() {
         Some("screenshot") => std::process::exit(visual::screenshot(rest)),
         Some("inspect") => std::process::exit(visual::inspect(rest)),
         Some("diagnose") => std::process::exit(visual::diagnose(rest)),
+        Some("relay") => std::process::exit(relay_cmd::run(rest)),
+        Some("scores") => std::process::exit(scores_cmd::run(rest)),
         Some("logs") => std::process::exit(logs_cmd::run(rest)),
         Some("diff") => std::process::exit(visual::diff(rest)),
+        Some("merge") => std::process::exit(merge_cmd::run(rest)),
         Some("state-diff") => std::process::exit(state_diff::run(rest)),
         Some("replay") => std::process::exit(replay::run(&rest)),
         Some("bench") => std::process::exit(visual::bench(rest)),
@@ -364,6 +398,12 @@ fn run(app: App, path: PathBuf, dir: PathBuf, packed: bool) {
         }
     }
     let game_name = manifest.save_name.as_deref().unwrap_or(&title).to_string();
+    if manifest.mods {
+        let own = engine::mods::folder(&game_name).filter(|_| !headless);
+        let choice = own.as_ref().map(|d| d.with_file_name("mods-off.txt"));
+        let folders: Vec<PathBuf> = [Some(dir.join("mods")), own].into_iter().flatten().collect();
+        engine::mods::mount(&dir, &folders, choice);
+    }
     let game = ScriptGame::new(path);
     let game = if let Some(file) = &app.args().save_file {
         game.isolated_save_path(file.clone())
@@ -377,11 +417,12 @@ fn run(app: App, path: PathBuf, dir: PathBuf, packed: bool) {
     let seed = app.args().effective_seed();
     // Headless runs exit on the main script's first error. A diagnostic run (scene dump, screenshot, bench) keeps going
     // past a broken object script, so it still reports the scene and lists the failure.
+    let debugged = app.args().debug;
     let diagnostic = headless && app.args().diagnostic_output();
     app.run(
         game.strict(headless)
             .strict_objects(!diagnostic)
-            .hot_reload(!headless && !packed)
+            .hot_reload((!headless || debugged) && !packed)
             .asset_memory_limit(manifest.asset_memory_limit_bytes())
             .application_services(!headless, manifest.http_hosts)
             .seed(seed)

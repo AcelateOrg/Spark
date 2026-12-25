@@ -20,12 +20,14 @@ use std::path::{Path, PathBuf};
 
 use engine::sha256::{Sha256, hex};
 use engine::vfs::{PackWriter, strip_pack};
+
+use crate::platform::Platform;
 use spark_project::assets::validate;
 
 use crate::manifest::Manifest;
 
 /// Third-party license notices written next to the executable (the licenses require shipping them with the binary).
-const NOTICE_FILE: &str = "THIRD_PARTY_LICENSES.txt";
+pub const NOTICE_FILE: &str = "THIRD_PARTY_LICENSES.txt";
 
 /// Never a game resource: collect skips dotfiles. Each kind of output has a distinct, versioned tag.
 pub(crate) const OWNER_FILE: &str = ".spark-build-owner";
@@ -138,7 +140,7 @@ const ASSET_DETAIL_MAX: usize = 10;
 
 /// Never copied into a build.
 const SKIP_DIRS: &[&str] = &["tools", "dist", "screenshots", "target", ".git", ".vscode", ".idea"];
-const SKIP_EXT: &[&str] = &["log", "tmp", "bak", "blend", "blend1", "psd", "kra", "xcf"];
+const SKIP_EXT: &[&str] = &["log", "tmp", "bak", "blend1", "spblend", "psd", "kra", "xcf"];
 
 /// A finished file or folder of a build.
 #[derive(Debug, PartialEq)]
@@ -162,6 +164,7 @@ struct Log {
 
 impl Log {
     fn say(&mut self, line: String) {
+        let line = crate::util::plain_text(&line);
         if self.keep {
             self.out.push(line);
         } else {
@@ -170,6 +173,7 @@ impl Log {
     }
 
     fn warn(&mut self, line: String) {
+        let line = crate::util::plain_text(&line);
         if !self.keep {
             eprintln!("spark build: warning: {line}");
         }
@@ -185,7 +189,7 @@ pub fn run(args: &[String]) -> i32 {
     match build(args, &mut Log::default()) {
         Ok(_) => 0,
         Err(e) => {
-            eprintln!("spark build: {e}");
+            eprintln!("spark build: {}", crate::util::plain_text(&e));
             1
         }
     }
@@ -225,7 +229,7 @@ pub fn run_json(args: &[String]) -> i32 {
         "artifacts": artifacts,
         "warnings": log.warnings,
         "stdout": log.out.join("\n"),
-        "stderr": error.unwrap_or_default(),
+        "stderr": crate::util::plain_text(error.unwrap_or_default()),
     }));
     code
 }
@@ -544,14 +548,16 @@ impl<'a> ExportPackages<'a> {
         Ok(Self { access: package_access, required: installed.required_files })
     }
 
-    pub(crate) fn files(&self, dir: &Path, m: &Manifest, out_real: &Path) -> Result<(Vec<PathBuf>, Vec<PathBuf>), String> {
+    /// `system` is what [`engine::native::left_out`] takes.
+    pub(crate) fn files(&self, dir: &Path, m: &Manifest, out_real: &Path, system: &str) -> Result<(Vec<PathBuf>, Vec<PathBuf>), String> {
         if !self.required.is_empty() && out_real.starts_with(dir.join(spark_project::packages::DIR)) {
             return Err("build output cannot go inside locked packages/; choose another folder with --out".into());
         }
         let mut files = Vec::new();
         let mut links = Vec::new();
         // The output folder may lie inside the game (`--out builds`): an earlier build is never packed into the next one.
-        collect(dir, dir, m, out_real, &mut files, &mut links)?;
+        collect(dir, dir, (m, system), out_real, &mut files, &mut links)?;
+        crate::blends::keep_used(dir, &mut files);
         prepare_game_files(&mut files)?;
         if !self.required.is_empty() {
             let selected: std::collections::BTreeSet<_> = files.iter().collect();
@@ -576,9 +582,11 @@ fn build(args: &[String], log: &mut Log) -> Result<Vec<Artifact>, String> {
     let mut zip = true;
     let mut loose = false;
     let mut app = false;
+    let mut platform = Platform::current();
     let mut skip_check = false;
     let mut allow_broken = false;
     let mut check_frames = 0u32;
+    let (mut sign, mut notarize) = (None, None);
     let mut it = args.iter();
     while let Some(a) = it.next() {
         match a.as_str() {
@@ -586,6 +594,9 @@ fn build(args: &[String], log: &mut Log) -> Result<Vec<Artifact>, String> {
             "--no-zip" => zip = false,
             "--loose" => loose = true,
             "--app" => app = true,
+            "--for" => platform = Platform::named(it.next().ok_or("--for needs windows, linux or macos")?)?,
+            "--sign" => sign = Some(it.next().ok_or("--sign needs a certificate")?.clone()),
+            "--notarize" => notarize = Some(it.next().ok_or("--notarize needs a keychain profile")?.clone()),
             "--skip-check" => skip_check = true,
             "--allow-broken" => allow_broken = true,
             "--check-frames" => {
@@ -596,9 +607,15 @@ fn build(args: &[String], log: &mut Log) -> Result<Vec<Artifact>, String> {
             _ => return Err(format!("unexpected argument '{a}'\n{}", crate::USAGE)),
         }
     }
-    if app && !cfg!(target_os = "macos") {
-        log.warn("--app makes a macOS .app bundle; ignored on this OS".into());
+    if app && platform != Platform::MacOs {
+        log.warn(format!("--app makes a macOS .app bundle; ignored for {}", platform.label()));
         app = false;
+    }
+    // A Mac runs only programs whose signature fits. The one of `spark` does as long as nothing is packed behind it.
+    app |= platform == Platform::MacOs && platform != Platform::current();
+    let signing = crate::sign::Signing::new(sign, notarize, platform)?;
+    if signing.is_some() && platform == Platform::MacOs && !app {
+        return Err("--sign needs --app on macOS: a program with the game packed at its end cannot be signed".into());
     }
     let game = game.unwrap_or_else(|| PathBuf::from("."));
     let dir = if game.is_file() { game.parent().map(Path::to_path_buf).unwrap_or_default() } else { game.clone() };
@@ -649,7 +666,9 @@ fn build(args: &[String], log: &mut Log) -> Result<Vec<Artifact>, String> {
     if dir == out_real {
         return Err("the game folder cannot be its own export directory; choose --out dist".into());
     }
-    let exe_name = if cfg!(windows) { format!("{name}.exe") } else { name.clone() };
+    let exe_name = platform.exe_name(&name);
+    // Early: the check of the game takes longer than finding out that a program is missing.
+    let raw = platform.player()?;
 
     // Everything this build will put into the output folder.
     let main = if app {
@@ -659,8 +678,7 @@ fn build(args: &[String], log: &mut Log) -> Result<Vec<Artifact>, String> {
     } else {
         exe_name.clone()
     };
-    let linux = !cfg!(any(windows, target_os = "macos"));
-    let archive = if linux { format!("{name}.tar.gz") } else { format!("{name}.zip") };
+    let archive = platform.archive_name(&name);
     let mut names = vec![main.clone()];
     if !loose {
         names.push(NOTICE_FILE.to_string());
@@ -671,17 +689,20 @@ fn build(args: &[String], log: &mut Log) -> Result<Vec<Artifact>, String> {
     let requested_archive = zip.then_some(archive.as_str());
     check_targets(&dir, &out_real, &names, requested_archive)?;
 
-    let (files, links) = packages.files(&dir, &m, &out_real)?;
+    let (files, links) = packages.files(&dir, &m, &out_real, platform.system())?;
+    if let Some(problem) = middleware_problem(&m, &files, platform.system()) {
+        log.warn(problem);
+    }
     if let Some((mut assets, dependencies)) = pending_assets {
         dependencies.check(&files, &mut assets);
         report_assets(log, assets, allow_broken)?;
     }
 
-    // The player executable: this binary without any old pack, console hidden.
-    let me = std::env::current_exe().map_err(|e| format!("cannot find the spark executable: {e}"))?;
-    let raw = std::fs::read(&me).map_err(|e| format!("cannot read '{}': {e}", me.display()))?;
+    // The player executable: the program without any old pack, console hidden.
+    let mut raw = raw;
+    engine::vfs::strip_signature(&mut raw);
     let mut exe = strip_pack(&raw).to_vec();
-    if cfg!(windows) && !set_gui_subsystem(&mut exe) {
+    if platform == Platform::Windows && !set_gui_subsystem(&mut exe) {
         log.warn("could not hide the console window (unknown exe format)".into());
     }
     // game.toml `icon`: also the icon of the exe file (Windows) / the .app (macOS).
@@ -692,7 +713,7 @@ fn build(args: &[String], log: &mut Log) -> Result<Vec<Artifact>, String> {
             None
         }
     });
-    if cfg!(windows)
+    if platform == Platform::Windows
         && let Some(img) = &icon
     {
         match crate::icon::set_exe_icon(&exe, img) {
@@ -718,7 +739,7 @@ fn build(args: &[String], log: &mut Log) -> Result<Vec<Artifact>, String> {
             if let Some(parent) = dest.parent() {
                 std::fs::create_dir_all(parent).map_err(|e| format!("cannot create '{}': {e}", parent.display()))?;
             }
-            bytes += std::fs::copy(dir.join(rel), &dest).map_err(|e| format!("cannot copy '{}': {e}", rel.display()))?;
+            bytes += crate::blends::copy(&dir.join(rel), &dest).map_err(|e| format!("cannot copy '{}': {e}", rel.display()))?;
             if let Some(scripts) = &checked_scripts {
                 scripts.verify_copy(rel, &dest)?;
             }
@@ -739,7 +760,11 @@ fn build(args: &[String], log: &mut Log) -> Result<Vec<Artifact>, String> {
                     engine::vfs::MAX_FILE_BYTES >> 20
                 ));
             }
-            let bytes = std::fs::read(&full).map_err(|e| format!("cannot read '{}': {e}", rel.display()))?;
+            let bytes = if crate::blends::is_blend(rel) {
+                engine::blend::read(&full)?
+            } else {
+                std::fs::read(&full).map_err(|e| format!("cannot read '{}': {e}", rel.display()))?
+            };
             if let Some(scripts) = &checked_scripts {
                 scripts.verify_bytes(rel, &bytes)?;
             }
@@ -762,6 +787,16 @@ fn build(args: &[String], log: &mut Log) -> Result<Vec<Artifact>, String> {
     verify_pinned_assets(&profile, &stage.dir.join(&first), &files)?;
     if app {
         make_app_bundle(&stage.dir, &name, Path::new(&first), &title, loose, icon.as_ref())?;
+        // Part of the bundle, so it has to be there before the signature.
+        mark_output(&stage.dir.join(&main).join("Contents/Resources"), APP_OWNER)?;
+    }
+    if let Some(signing) = &signing {
+        let target = if app || !loose { stage.dir.join(&main) } else { stage.dir.join(&main).join(&exe_name) };
+        signing.sign(&target)?;
+        log.say("signed".into());
+        if app && signing.notarize(&target)? {
+            log.say("checked by Apple".into());
+        }
     }
 
     let mut published = names.clone();
@@ -770,7 +805,12 @@ fn build(args: &[String], log: &mut Log) -> Result<Vec<Artifact>, String> {
         if !loose {
             entries.push(NOTICE_FILE);
         }
-        crate::archive::write(&stage.dir, &archive, &entries, linux)
+        let program = match (app, loose) {
+            (true, _) => Path::new(&main).join("Contents/MacOS").join(&exe_name),
+            (false, true) => Path::new(&main).join(&exe_name),
+            (false, false) => PathBuf::from(&exe_name),
+        };
+        crate::archive::write(&stage.dir, &archive, &entries, &program)
             .map_err(|why| format!("could not create {archive}: {why}. Nothing was replaced; build without an archive with --no-zip"))?;
         let marker = archive_marker_name(&archive);
         write_marker(&stage.dir.join(&marker), &archive_receipt(&stage.dir, &archive)?)?;
@@ -778,11 +818,7 @@ fn build(args: &[String], log: &mut Log) -> Result<Vec<Artifact>, String> {
     }
 
     // Keep ownership metadata out of the game resources and the distributable archive.
-    if app {
-        let resources = stage.dir.join(&main).join("Contents/Resources");
-        std::fs::create_dir_all(&resources).map_err(|e| format!("cannot create '{}': {e}", resources.display()))?;
-        mark_output(&resources, APP_OWNER)?;
-    } else if loose {
+    if loose && !app {
         mark_output(&stage.dir.join(&main), LOOSE_OWNER)?;
     }
     packages.verify()?;
@@ -850,7 +886,9 @@ fn make_app_bundle(
     let bundle = out_root.join(format!("{name}.app"));
     std::fs::create_dir(&bundle).map_err(|e| format!("cannot create '{}': {e}", bundle.display()))?;
     let macos = bundle.join("Contents/MacOS");
-    std::fs::create_dir_all(&macos).map_err(|e| format!("cannot create '{}': {e}", macos.display()))?;
+    for dir in [&macos, &bundle.join("Contents/Resources")] {
+        std::fs::create_dir_all(dir).map_err(|e| format!("cannot create '{}': {e}", dir.display()))?;
+    }
     let src = out_root.join(shipped);
     if loose {
         // The whole folder (exe + game files) lives in Contents/MacOS.
@@ -860,12 +898,15 @@ fn make_app_bundle(
         }
         let _ = std::fs::remove_dir(&src);
     } else {
-        std::fs::rename(&src, macos.join(name)).map_err(|e| format!("cannot move into the bundle: {e}"))?;
+        let full = std::fs::read(&src).map_err(|e| format!("cannot read '{}': {e}", src.display()))?;
+        let exe = strip_pack(&full);
+        write_exe(&macos.join(name), exe)?;
+        write_file(&bundle.join("Contents").join(engine::vfs::BUNDLED), &engine::vfs::detach_pack(&full))?;
+        std::fs::remove_file(&src).map_err(|e| format!("cannot remove '{}': {e}", src.display()))?;
     }
     let has_icon = match icon.map(crate::icon::icns) {
         Some(Ok(data)) => {
             let res = bundle.join("Contents/Resources");
-            std::fs::create_dir_all(&res).map_err(|e| format!("cannot create '{}': {e}", res.display()))?;
             write_file(&res.join("icon.icns"), &data)?;
             true
         }
@@ -880,8 +921,13 @@ fn make_app_bundle(
 }
 
 fn info_plist(name: &str, title: &str, icon: bool) -> String {
-    let esc = |s: &str| s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;");
-    let id: String = name.chars().map(|c| if c.is_ascii_alphanumeric() { c.to_ascii_lowercase() } else { '-' }).collect();
+    let esc = |s: &str| s.replace(char::is_control, " ").replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;");
+    let mut id: String = name.chars().map(|c| if c.is_ascii_alphanumeric() { c.to_ascii_lowercase() } else { '-' }).collect();
+    if !name.is_ascii() {
+        // Only ASCII is allowed here: without a mark of the whole name "Мир" and "Дом" would be one app for macOS.
+        let mark = name.bytes().fold(0xcbf2_9ce4_8422_2325_u64, |hash, byte| (hash ^ u64::from(byte)).wrapping_mul(0x100_0000_01b3));
+        id = format!("{}-{mark:016x}", id.trim_matches('-')).trim_start_matches('-').to_owned();
+    }
     format!(
         r#"<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -895,6 +941,7 @@ fn info_plist(name: &str, title: &str, icon: bool) -> String {
   <key>CFBundleShortVersionString</key><string>1.0</string>
   <key>CFBundleVersion</key><string>1</string>
   <key>NSHighResolutionCapable</key><true/>
+  <key>NSMicrophoneUsageDescription</key><string>{title} uses the microphone when you talk to other players.</string>
   <key>LSMinimumSystemVersion</key><string>11.0</string>{icon}
 </dict>
 </plist>
@@ -909,12 +956,27 @@ fn write_file(path: &Path, bytes: &[u8]) -> Result<(), String> {
     std::fs::write(path, bytes).map_err(|e| format!("cannot write '{}': {e}", path.display()))
 }
 
-/// A safe file name from a title (keeps Unicode letters).
+/// Longest file name made from a title: room for `.app`, `-linux.tar.gz` and the folders before it.
+const MAX_NAME: usize = 80;
+
+/// A safe file name from a title (keeps Unicode letters). Windows drops a dot or space at the end and cannot open a
+/// file named like a device.
 pub(crate) fn file_name(title: &str) -> String {
     let s: String =
         title.chars().map(|c| if c.is_alphanumeric() || matches!(c, ' ' | '-' | '_' | '.' | '(' | ')') { c } else { '_' }).collect();
-    let s = s.trim().trim_matches('.').to_string();
-    if s.is_empty() { "game".into() } else { s }
+    let edge = |c: char| c.is_whitespace() || c == '.';
+    let s: String = s.trim_matches(edge).chars().take(MAX_NAME).collect();
+    let s = s.trim_end_matches(edge);
+    let stem = s.split('.').next().unwrap_or(s).trim_end().to_ascii_uppercase();
+    let device = matches!(stem.as_str(), "CON" | "PRN" | "AUX" | "NUL")
+        || stem.strip_prefix("COM").or_else(|| stem.strip_prefix("LPT")).is_some_and(|n| matches!(n.as_bytes(), [b'1'..=b'9']));
+    if s.is_empty() {
+        "game".into()
+    } else if device {
+        format!("_{s}")
+    } else {
+        s.to_owned()
+    }
 }
 
 pub(crate) fn prepare_game_files(files: &mut Vec<PathBuf>) -> Result<(), String> {
@@ -925,7 +987,7 @@ pub(crate) fn prepare_game_files(files: &mut Vec<PathBuf>) -> Result<(), String>
     files.retain(|path| {
         let Ok(cache) = path.strip_prefix("spark-import") else { return true };
         match cache.extension().and_then(|ext| ext.to_str()) {
-            Some("sptex" | "spmdl") => shipped.contains(&cache.with_extension("")),
+            Some("sptex" | "spmdl" | "spvgm") => shipped.contains(&cache.with_extension("")),
             _ => true,
         }
     });
@@ -972,22 +1034,48 @@ pub(crate) fn verify_pinned_assets(
         let path = Path::new(name);
         let cache = model_import::cache_path(Path::new(""), path).ok_or_else(|| format!("{FILE}: invalid asset path '{name}'"))?;
         let problem = |why: String| {
-            format!("{FILE}: '{name}' requires a current .spmdl (lod={}). {why}. Run 'spark import . --asset {name:?}'", rule.lod)
+            format!(
+                "{FILE}: '{name}' requires a current .spmdl (lod={}, virtual={}). {why}. Run 'spark import . --asset {name:?}'",
+                rule.lod, rule.clusters
+            )
         };
         let source = read(name).map_err(problem)?;
         let bytes = read(&cache.to_string_lossy().replace('\\', "/")).map_err(problem)?;
         // Resolve external glTF buffers and images in the same stage, never against the source tree or the host's cwd.
         let mut missing = None;
-        if !model_import::is_current_with(path, &source, &bytes, rule.lod, |dependency| {
+        let options = model_import::ImportOptions { lod: rule.lod, clusters: rule.clusters };
+        if !model_import::is_current_with(path, &source, &bytes, options, |dependency| {
             read(&dependency.to_string_lossy().replace('\\', "/")).map_err(|why| missing = Some(why)).ok()
         }) {
             return Err(problem(missing.unwrap_or_else(|| "Stale or invalid model cache, dependency or LOD setting".to_owned())));
+        }
+        if rule.clusters {
+            let pages = model_import::clusters::file_of(&cache).to_string_lossy().replace('\\', "/");
+            if !model_import::clusters::belongs(&read(&pages).map_err(problem)?, &bytes) {
+                return Err(problem("The clusters belong to another import".to_owned()));
+            }
         }
     }
     Ok(())
 }
 
-fn skipped(rel: &Path, is_dir: bool, m: &Manifest) -> bool {
+/// What of FMOD or Wwise would be missing in a build.
+fn middleware_problem(m: &Manifest, files: &[PathBuf], system: &str) -> Option<String> {
+    let settings = m.middleware.as_ref()?;
+    let there = |name: &str| {
+        files
+            .iter()
+            .any(|f| f.starts_with("native/bin") && f.file_stem().is_some_and(|s| s.to_string_lossy().trim_start_matches("lib") == name))
+    };
+    let engine = settings.engine.code();
+    if let Some(name) = spark_middleware::libraries(settings.engine).iter().find(|n| !there(n)) {
+        return Some(format!("[middleware]: no {engine} library '{name}' in native/bin/{system}-*/: the built game cannot start {engine}"));
+    }
+    let banks = files.iter().any(|f| f.starts_with(&settings.banks));
+    (!banks).then(|| format!("[middleware]: no banks of {engine} in '{}/'", settings.banks))
+}
+
+fn skipped(rel: &Path, is_dir: bool, m: &Manifest, system: &str) -> bool {
     if rel == Path::new(spark_project::import_profile::FILE) {
         return true;
     }
@@ -995,12 +1083,18 @@ fn skipped(rel: &Path, is_dir: bool, m: &Manifest) -> bool {
     if name.starts_with('.') {
         return true;
     }
+    if is_dir && m.mods && rel == Path::new("mods") {
+        return true;
+    }
+    if engine::native::left_out(&rel.to_string_lossy().replace('\\', "/"), is_dir, system) {
+        return true;
+    }
     if is_dir && rel.components().count() == 1 && SKIP_DIRS.contains(&name.as_str()) {
         return true;
     }
     if !is_dir {
         let ext = rel.extension().map(|e| e.to_string_lossy().to_ascii_lowercase()).unwrap_or_default();
-        if SKIP_EXT.contains(&ext.as_str()) || name == "error.log" {
+        if SKIP_EXT.contains(&ext.as_str()) || name == "error.log" || name.to_ascii_lowercase().ends_with(spark_project::EDITOR_SCRIPT) {
             return true;
         }
     }
@@ -1019,7 +1113,7 @@ fn skipped(rel: &Path, is_dir: bool, m: &Manifest) -> bool {
 pub(crate) fn collect(
     root: &Path,
     dir: &Path,
-    m: &Manifest,
+    (m, system): (&Manifest, &str),
     out_dir: &Path,
     out: &mut Vec<PathBuf>,
     links: &mut Vec<PathBuf>,
@@ -1033,20 +1127,20 @@ pub(crate) fn collect(
         // `DirEntry::file_type` does not follow links
         let kind = entry.file_type().map_err(|e| format!("cannot inspect '{}': {e}", path.display()))?;
         if kind.is_symlink() {
-            if !skipped(&rel, kind.is_dir(), m) {
+            if !skipped(&rel, kind.is_dir(), m, system) {
                 links.push(rel);
             }
             continue;
         }
         let is_dir = kind.is_dir();
-        if skipped(&rel, is_dir, m) {
+        if skipped(&rel, is_dir, m, system) {
             continue;
         }
         if is_dir && path == out_dir && path != root {
             continue;
         }
         if is_dir {
-            collect(root, &path, m, out_dir, out, links)?;
+            collect(root, &path, (m, system), out_dir, out, links)?;
         } else if kind.is_file() {
             out.push(rel);
         }

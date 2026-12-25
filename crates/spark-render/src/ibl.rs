@@ -49,6 +49,8 @@ const LUT_SAMPLES: usize = 64;
 /// Cubemap sky faces are downsampled to at most this size before prefiltering: the maps are tiny,
 /// and this keeps the transient CPU copy of a 1k photo sky cheap.
 const MAX_CUBE_SOURCE: u32 = 128;
+/// Brightest light of an HDR sky the maps take in.
+const HDR_SKY_LIMIT: f32 = 60.0;
 
 /// What the current IBL maps were made from. `None` = no sky (or none generated yet).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -135,7 +137,7 @@ impl Renderer {
                 self.ibl.key = None;
                 self.ibl.enabled = false;
                 self.ibl.generation = self.ibl.generation.wrapping_add(1);
-                self.frame_group_stale = true;
+                self.frame_group_epoch += 1;
             }
             return;
         };
@@ -159,7 +161,7 @@ impl Renderer {
             if was_enabled {
                 // The frame bind group was built from the enabled maps.
                 self.ibl.generation = self.ibl.generation.wrapping_add(1);
-                self.frame_group_stale = true;
+                self.frame_group_epoch += 1;
             }
             return;
         }
@@ -184,7 +186,7 @@ impl Renderer {
         self.ibl.enabled = true;
         self.ibl.generation = self.ibl.generation.wrapping_add(1);
         // The bind group holds the old views.
-        self.frame_group_stale = true;
+        self.frame_group_epoch += 1;
     }
 }
 
@@ -250,7 +252,7 @@ impl CubeSource {
 
     fn new(faces: &[ImageData; 6]) -> Option<Self> {
         let side = faces[0].width;
-        if side == 0 || faces.iter().any(|f| f.width != side || f.height != side || f.pixels.len() < (side * side * 4) as usize) {
+        if side == 0 || faces.iter().any(|f| f.width != side || f.height != side || f.validate().is_err()) {
             return None;
         }
         let step = side.div_ceil(MAX_CUBE_SOURCE).max(1);
@@ -265,6 +267,13 @@ impl CubeSource {
                         for sx in 0..step {
                             let px = (x * step + sx).min(side - 1) as usize;
                             let py = (y * step + sy).min(side - 1) as usize;
+                            if face.is_hdr() {
+                                // The sun of a photographed sky: capped, or the few samples of the prefilter that hit
+                                // it would show as bright spots.
+                                let c = face.linear(px as u32, py as u32);
+                                rgb.iter_mut().zip(c).for_each(|(sum, v)| *sum += v.min(HDR_SKY_LIMIT));
+                                continue;
+                            }
                             let at = (py * side as usize + px) * 4;
                             rgb[0] += srgb8_to_linear(face.pixels[at]);
                             rgb[1] += srgb8_to_linear(face.pixels[at + 1]);

@@ -1,0 +1,25 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+{{ICON}}
+<title>{{TITLE}}</title>
+<style>
+  html, body { margin: 0; height: 100%; background: #101014; overflow: hidden; }
+  canvas { display: block; outline: none; touch-action: none; }
+  #spark-status { position: fixed; inset: auto 0 12% 0; margin: 0 auto; padding: 10px 16px; max-width: 40rem;
+    box-sizing: border-box; font: 14px/1.5 system-ui, sans-serif; color: #cfcfd6; text-align: center; white-space: pre-wrap; }
+  body.running #spark-status { display: none; }
+  body.failed #spark-status { background: #2a1418f2; border-radius: 8px; color: #ffd9d9; text-align: left; user-select: text; }
+  #spark-bar { position: fixed; inset: auto 0 10% 0; margin: 0 auto; width: 240px; height: 3px; background: #ffffff1f; }
+  #spark-bar div { height: 100%; width: 0; background: #cfcfd6; }
+  body.running #spark-bar, body.failed #spark-bar { display: none; }
+</style>
+</head>
+<body>
+<p id="spark-status" role="status">Loading…</p>
+<div id="spark-bar"><div></div></div>
+<script type="module" src="./bootstrap.js"></script>
+</body>
+</html>

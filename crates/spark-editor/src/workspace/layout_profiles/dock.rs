@@ -22,13 +22,21 @@ const PANELS: &[(&str, Tab)] = &[
     ("history", Tab::History),
     ("problems", Tab::Problems),
     ("debug", Tab::Debug),
+    ("debugger", Tab::Debugger),
+    ("git", Tab::Git),
+    ("packages", Tab::Packages),
     ("profiler", Tab::Profiler),
+    ("timeline", Tab::Timeline),
     ("live", Tab::Scene),
     ("material", Tab::MaterialPreview),
     ("animation", Tab::AnimationPreview),
+    ("states", Tab::StateGraph),
     ("particles", Tab::ParticlePreview),
     ("assistant", Tab::Assistant),
 ];
+
+/// A panel of an extension keeps its place, whether the extension runs next time or not.
+const EXTENSION: &str = "extension:";
 
 fn file(tab: &Tab) -> bool {
     matches!(tab, Tab::Doc(_) | Tab::Asset(_))
@@ -37,6 +45,9 @@ fn file(tab: &Tab) -> bool {
 fn slot(tab: &Tab) -> Option<String> {
     if file(tab) {
         return Some("document".into());
+    }
+    if let Tab::Extension(key) = tab {
+        return Some(format!("{EXTENSION}{key}"));
     }
     PANELS.iter().find(|(_, panel)| panel == tab).map(|(key, _)| (*key).to_owned())
 }
@@ -180,7 +191,10 @@ impl Board {
                             let Some(tab) = files.pop_front() else { continue };
                             tab
                         } else {
-                            let tab = PANELS.iter().find(|(name, _)| *name == key)?.1.clone();
+                            let tab = match key.strip_prefix(EXTENSION) {
+                                Some(panel) => Tab::Extension(panel.to_owned()),
+                                None => PANELS.iter().find(|(name, _)| *name == key)?.1.clone(),
+                            };
                             if !seen.insert(tab.clone()) {
                                 return None;
                             }

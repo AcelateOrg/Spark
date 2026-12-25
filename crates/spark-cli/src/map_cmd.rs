@@ -54,7 +54,7 @@ use engine::{Game, Rect, Vec3, World, run_frame};
 use serde_json::{Number, Value, json};
 use spark_devtools::command_json::value_to_json;
 
-use crate::util::{EXIT_FAILED, EXIT_OK, EXIT_USAGE, json_error, plain_path, print_json};
+use crate::util::{EXIT_FAILED, EXIT_OK, EXIT_USAGE, json_error, plain_path, print_json, shell_path};
 
 const USAGE: &str = "usage: spark map path/to/game [--frames N] [--summary] [--json]   (default 60 frames, seed 0)";
 const DEFAULT_FRAMES: u32 = 60;
@@ -412,11 +412,13 @@ fn map_game(path: &Path, frames: u32, summary_only: bool) -> Result<MapReport, S
     let dir = dir.canonicalize().map_err(|e| format!("SPK-1403: game folder not found: '{}': {e}", dir.display()))?;
     let main = dir.join(main.file_name().unwrap_or_default());
     if !main.is_file() {
-        return Err(format!("SPK-1403: no main.luau in '{}' (create a game with: spark new {})", plain_path(&dir), path.display()));
+        return Err(format!("SPK-1403: no main.luau in '{}' (create a game with: spark new {})", plain_path(&dir), shell_path(path)));
     }
 
-    let asset_memory_limit = crate::command_manifest(&dir)?.asset_memory_limit_bytes();
-    let mut game = ScriptGame::new(main).hot_reload(false).asset_memory_limit(asset_memory_limit).seed(Some(0));
+    let manifest = crate::command_manifest(&dir)?;
+    let asset_memory_limit = manifest.asset_memory_limit_bytes();
+    let mut game =
+        ScriptGame::new(main).hot_reload(false).asset_memory_limit(asset_memory_limit).offline_services(manifest.http_hosts).seed(Some(0));
     let mut world = World::new();
     engine::physics::install(&mut world);
     engine::audio::install(&mut world);

@@ -72,6 +72,20 @@ pub struct WhyError {
     pub message: String,
 }
 
+impl WhyError {
+    pub fn missing(want: &str) -> Self {
+        Self { code: "SPK-DIAG-UNKNOWN-OBJECT", message: format!("no object named '{want}' in the scene dump") }
+    }
+}
+
+/// An object or a failed script of the dump has `want` in its name.
+pub fn named(dump: &Value, want: &str) -> bool {
+    let want = want.to_lowercase();
+    let failed = dump.pointer("/sim/script_failures").and_then(Value::as_array).into_iter().flatten();
+    let failed = failed.filter_map(|f| f.get("object").and_then(Value::as_str));
+    objects(dump).iter().map(name).chain(failed).any(|n| n.to_lowercase().contains(&want))
+}
+
 /// Longest string a verdict keeps. A dump field can hold a whole error message; a report stays bounded.
 const MAX_STRING: usize = 240;
 
@@ -125,19 +139,19 @@ pub fn ancestry<'a>(dump: &'a Value, object: &'a Value) -> Vec<&'a Value> {
 
 /// The object named `want`: an exact name wins, then a single partial match. Anything else is a coded error.
 fn find<'a>(dump: &'a Value, want: &str) -> Result<&'a Value, WhyError> {
-    let want = want.trim().to_ascii_lowercase();
+    let want = want.trim().to_lowercase();
     if want.is_empty() {
         // An empty name is a miss, not a wildcard: a substring test would match the first object.
         return Err(WhyError { code: "SPK-DIAG-UNKNOWN-OBJECT", message: "--object is empty: pass one object name".into() });
     }
-    let named: Vec<&Value> = objects(dump).iter().filter(|o| name(o).to_ascii_lowercase() == want).collect();
+    let named: Vec<&Value> = objects(dump).iter().filter(|o| name(o).to_lowercase() == want).collect();
     if named.len() == 1 {
         return Ok(named[0]);
     }
-    let partial: Vec<&Value> = objects(dump).iter().filter(|o| name(o).to_ascii_lowercase().contains(&want)).collect();
+    let partial: Vec<&Value> = objects(dump).iter().filter(|o| name(o).to_lowercase().contains(&want)).collect();
     match partial.len() {
         1 => Ok(partial[0]),
-        0 => Err(WhyError { code: "SPK-DIAG-UNKNOWN-OBJECT", message: format!("no object named '{want}' in the scene dump") }),
+        0 => Err(WhyError::missing(&want)),
         n => Err(WhyError {
             code: "SPK-DIAG-UNKNOWN-OBJECT",
             message: format!("{n} objects match '{want}'; --object takes exact names (the dump has {})", objects(dump).len()),

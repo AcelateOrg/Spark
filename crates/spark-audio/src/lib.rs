@@ -15,19 +15,27 @@
 //! ```
 #![forbid(unsafe_code)]
 
+#[cfg_attr(target_arch = "wasm32", path = "capture_web.rs")]
+mod capture;
 mod delay;
 mod device;
+mod effects;
+mod feed;
 mod hrtf;
+mod resample;
+pub mod tap;
 
 pub use device::{
     CpalHost, DeviceHost, DeviceProbe, GAVE_UP_PROBE_MS, MAX_BACKOFF_MS, MAX_RECOVERY_ATTEMPTS, NoDevice, RECOVERY_BACKOFF_MS,
     SilentBackend, SilentControl, SilentDevice, SilentSettings,
 };
 
+use spark_core::clock::Instant;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
+use kira::clock::{ClockHandle, ClockSpeed, ClockTime};
 use kira::effect::compressor::{CompressorBuilder, CompressorHandle};
 use kira::effect::eq_filter::{EqFilterBuilder, EqFilterHandle, EqFilterKind};
 use kira::effect::filter::{FilterBuilder, FilterHandle};
@@ -39,7 +47,7 @@ use kira::sound::static_sound::{StaticSoundData, StaticSoundHandle};
 #[cfg(not(target_arch = "wasm32"))]
 use kira::sound::streaming::{StreamingSoundData, StreamingSoundHandle};
 use kira::track::{TrackBuilder, TrackHandle};
-use kira::{AudioManager, Decibels, Mix, Panning, PlaybackRate, Tween};
+use kira::{AudioManager, Decibels, Mix, Panning, PlaybackRate, StartTime, Tween};
 use spark_core::audio::{BackendReport, DeviceEvent, DeviceStatus, MAX_GAP_MS};
 use spark_core::{AudioBackend, AudioCommand, BusEffects, BusId, PlayParams, SoundId};
 
@@ -59,6 +67,15 @@ fn streams(len: u64) -> bool {
 /// length of its tracks.
 pub fn install(world: &mut spark_core::World) {
     world.audio_mut().set_track_length(track_length);
+    world.speakers.set_decoder(samples_of);
+    world.audio_mut().hearing.set_device(Box::new(capture::Capture::default()));
+}
+
+/// A sound file as one channel.
+fn samples_of(path: &Path) -> Option<(Vec<f32>, u32)> {
+    let bytes = spark_core::vfs::read(path).ok()?;
+    let sound = StaticSoundData::from_cursor(std::io::Cursor::new(bytes)).ok()?;
+    Some((sound.frames.iter().map(|f| (f.left + f.right) * 0.5).collect(), sound.sample_rate))
 }
 
 /// Seconds of a sound file (`None` when it cannot be read as one).
@@ -91,6 +108,7 @@ fn occlusion_cutoff(open: f32) -> f32 {
 
 /// A playing sound, decoded whole or streamed.
 enum Handle {
+    Feed(feed::FeedHandle),
     Static(StaticSoundHandle),
     #[cfg(not(target_arch = "wasm32"))]
     Streaming(StreamingSoundHandle<FromFileError>),
@@ -99,6 +117,7 @@ enum Handle {
 impl Handle {
     fn position(&self) -> f64 {
         match self {
+            Self::Feed(h) => h.position(),
             Self::Static(h) => h.position(),
             #[cfg(not(target_arch = "wasm32"))]
             Self::Streaming(h) => h.position(),
@@ -106,6 +125,7 @@ impl Handle {
     }
     fn state(&self) -> PlaybackState {
         match self {
+            Self::Feed(h) => h.state(),
             Self::Static(h) => h.state(),
             #[cfg(not(target_arch = "wasm32"))]
             Self::Streaming(h) => h.state(),
@@ -113,6 +133,7 @@ impl Handle {
     }
     fn stop(&mut self, t: Tween) {
         match self {
+            Self::Feed(h) => h.stop(seconds(&t)),
             Self::Static(h) => h.stop(t),
             #[cfg(not(target_arch = "wasm32"))]
             Self::Streaming(h) => h.stop(t),
@@ -120,6 +141,7 @@ impl Handle {
     }
     fn pause(&mut self, t: Tween) {
         match self {
+            Self::Feed(h) => h.hold(true, seconds(&t)),
             Self::Static(h) => h.pause(t),
             #[cfg(not(target_arch = "wasm32"))]
             Self::Streaming(h) => h.pause(t),
@@ -127,13 +149,15 @@ impl Handle {
     }
     fn resume(&mut self, t: Tween) {
         match self {
-            Self::Static(h) => h.resume(t),
+            Self::Feed(h) => h.hold(false, seconds(&t)),
+            Self::Static(h) => h.resume_at(t.start_time, Tween { start_time: StartTime::Immediate, ..t }),
             #[cfg(not(target_arch = "wasm32"))]
-            Self::Streaming(h) => h.resume(t),
+            Self::Streaming(h) => h.resume_at(t.start_time, Tween { start_time: StartTime::Immediate, ..t }),
         }
     }
     fn set_volume(&mut self, v: Decibels, t: Tween) {
         match self {
+            Self::Feed(h) => h.set_volume(v.as_amplitude(), seconds(&t)),
             Self::Static(h) => h.set_volume(v, t),
             #[cfg(not(target_arch = "wasm32"))]
             Self::Streaming(h) => h.set_volume(v, t),
@@ -141,6 +165,7 @@ impl Handle {
     }
     fn set_playback_rate(&mut self, r: PlaybackRate, t: Tween) {
         match self {
+            Self::Feed(h) => h.set_pitch(r.0 as f32, seconds(&t)),
             Self::Static(h) => h.set_playback_rate(r, t),
             #[cfg(not(target_arch = "wasm32"))]
             Self::Streaming(h) => h.set_playback_rate(r, t),
@@ -148,6 +173,7 @@ impl Handle {
     }
     fn set_panning(&mut self, p: Panning, t: Tween) {
         match self {
+            Self::Feed(h) => h.set_pan(p.0),
             Self::Static(h) => h.set_panning(p, t),
             #[cfg(not(target_arch = "wasm32"))]
             Self::Streaming(h) => h.set_panning(p, t),
@@ -155,11 +181,16 @@ impl Handle {
     }
     fn seek_to(&mut self, position: f64) {
         match self {
+            Self::Feed(_) => {}
             Self::Static(h) => h.seek_to(position),
             #[cfg(not(target_arch = "wasm32"))]
             Self::Streaming(h) => h.seek_to(position),
         }
     }
+}
+
+fn seconds(t: &Tween) -> f32 {
+    t.duration.as_secs_f32()
 }
 
 /// Linear volume (0..) to decibels.
@@ -171,9 +202,22 @@ fn db(volume: f32) -> Decibels {
 const MAX_FADE: f32 = 3600.0;
 
 fn tween(seconds: f32) -> Tween {
+    tween_at(seconds, StartTime::Immediate)
+}
+
+fn tween_at(seconds: f32, start_time: StartTime) -> Tween {
     // NaN and negative values are no fade, anything huge is the longest one.
     let s = if seconds > 0.0 { seconds.min(MAX_FADE) } else { 0.0 };
-    Tween { duration: Duration::from_secs_f32(s), ..Default::default() }
+    Tween { duration: Duration::from_secs_f32(s), start_time, ..Default::default() }
+}
+
+/// Where a loop of a sound turns back.
+fn loop_of(p: &PlayParams, duration: f64) -> Option<kira::sound::Region> {
+    let end = p.loop_end.filter(|end| *end > 0.0 && *end < duration);
+    p.looped.then(|| kira::sound::Region {
+        start: 0.0.into(),
+        end: end.map_or(kira::sound::EndPosition::EndOfAudio, |e| kira::sound::EndPosition::Custom(e.into())),
+    })
 }
 
 /// A bus: its track and the handles of its effects.
@@ -188,6 +232,11 @@ struct Bus {
     eq_mid: EqFilterHandle,
     eq_high: EqFilterHandle,
     delay: delay::DelayHandle,
+    distortion: effects::EffectHandle<2>,
+    pitch: effects::EffectHandle<2>,
+    chorus: effects::EffectHandle<3>,
+    phaser: effects::EffectHandle<3>,
+    limiter: effects::EffectHandle<2>,
 }
 
 /// A sound that needs its own sub-track for a per-sound effect (binaural and/or occlusion).
@@ -290,7 +339,7 @@ pub struct KiraBackend<H: DeviceHost = CpalHost> {
     /// Earliest instant of the next reopen attempt.
     retry_at: Option<Instant>,
     /// Decoded sounds by path, with the file's modification time when decoded.
-    cache: HashMap<PathBuf, (Option<std::time::SystemTime>, Option<StaticSoundData>)>,
+    cache: HashMap<PathBuf, (Option<spark_core::clock::SystemTime>, Option<StaticSoundData>)>,
     sounds: HashMap<SoundId, (Handle, Option<BusId>)>,
     /// Per-sound sub-tracks: binaural and/or occluded sounds.
     custom: HashMap<SoundId, CustomTrack>,
@@ -301,6 +350,12 @@ pub struct KiraBackend<H: DeviceHost = CpalHost> {
     world: Option<WorldTrack>,
     /// The reverb zones last received from the world, applied to new tracks too.
     zone_reverb: ZoneReverb,
+    /// Counts the seconds of the open device.
+    clock: Option<ClockHandle>,
+    /// When the sounds of the command at hand start.
+    at: StartTime,
+    /// Sounds that a halt has paused, see [`AudioBackend::set_halted`].
+    halted: Vec<SoundId>,
 }
 
 impl KiraBackend<CpalHost> {
@@ -345,6 +400,9 @@ impl<H: DeviceHost> KiraBackend<H> {
             buses: HashMap::new(),
             world: None,
             zone_reverb: ZoneReverb::default(),
+            clock: None,
+            at: StartTime::Immediate,
+            halted: Vec::new(),
         };
         backend.adopt(manager, false);
         backend
@@ -356,6 +414,10 @@ impl<H: DeviceHost> KiraBackend<H> {
         let mut manager = manager;
         // An open stream can have no OS description. Never attribute it to the previous device.
         self.device = manager.backend_mut().device_name();
+        self.clock = manager.add_clock(ClockSpeed::SecondsPerTick(1.0)).ok();
+        if let Some(clock) = &mut self.clock {
+            clock.start();
+        }
         self.manager = Some(manager);
         self.attempts = 0;
         self.retry_at = None;
@@ -380,6 +442,7 @@ impl<H: DeviceHost> KiraBackend<H> {
     /// episode. The decoded cache is memory, not stream state, and survives.
     fn lose_stream(&mut self, error: &str) {
         self.manager = None;
+        self.clock = None;
         self.sounds.clear();
         self.custom.clear();
         self.buses.clear();
@@ -470,7 +533,7 @@ impl<H: DeviceHost> KiraBackend<H> {
 
     fn load(&mut self, path: &Path) -> Option<StaticSoundData> {
         // A changed file (edited while the game runs) is decoded again; packed games have no mtime.
-        let mtime = std::fs::metadata(path).and_then(|m| m.modified()).ok();
+        let mtime = spark_core::vfs::modified(path);
         if let Some((t, data)) = self.cache.get(path)
             && *t == mtime
         {
@@ -581,12 +644,9 @@ impl<H: DeviceHost> KiraBackend<H> {
     ) -> Option<(Result<Handle, String>, f64)> {
         let data = Self::stream(path)?;
         let duration = data.duration().as_secs_f64();
-        let mut data = data.volume(db(p.volume)).playback_rate(rate).panning(pan);
-        if p.looped {
-            data = data.loop_region(..);
-        }
+        let mut data = data.volume(db(p.volume)).playback_rate(rate).panning(pan).start_time(self.at).loop_region(loop_of(p, duration));
         if p.fade_in > 0.0 {
-            data = data.fade_in_tween(tween(p.fade_in));
+            data = data.fade_in_tween(tween_at(p.fade_in, self.at));
         }
         Some((self.play_streaming(data, p, custom), duration))
     }
@@ -631,12 +691,10 @@ impl<H: DeviceHost> KiraBackend<H> {
         } else {
             let Some(data) = self.load(path) else { return };
             duration = data.duration().as_secs_f64();
-            let mut data = data.volume(db(p.volume)).playback_rate(rate).panning(pan);
-            if p.looped {
-                data = data.loop_region(..);
-            }
+            let mut data =
+                data.volume(db(p.volume)).playback_rate(rate).panning(pan).start_time(self.at).loop_region(loop_of(&p, duration));
             if p.fade_in > 0.0 {
-                data = data.fade_in_tween(tween(p.fade_in));
+                data = data.fade_in_tween(tween_at(p.fade_in, self.at));
             }
             self.play_static(data, &p, &mut custom)
         };
@@ -697,10 +755,7 @@ impl<H: DeviceHost> KiraBackend<H> {
         } else {
             None
         };
-        let mut data = data.volume(db(p.volume)).playback_rate(rate).panning(pan);
-        if p.looped {
-            data = data.loop_region(..);
-        }
+        let mut data = data.volume(db(p.volume)).playback_rate(rate).panning(pan).loop_region(loop_of(&p, duration));
         if p.fade_in > 0.0 {
             data = data.fade_in_tween(tween(p.fade_in));
         }
@@ -716,6 +771,30 @@ impl<H: DeviceHost> KiraBackend<H> {
         }
     }
 
+    fn play_feed(&mut self, id: SoundId, feed: &spark_core::audio::Feed, p: PlayParams) {
+        let Some(source) = feed.take().filter(|_| self.manager.is_some()) else { return };
+        let data = feed::FeedData { source, params: p };
+        let played = if p.hrtf || p.occlusion {
+            self.custom_track(&p).and_then(|mut custom| {
+                let handle = custom.track.play(data).map_err(|e| e.to_string());
+                self.custom.insert(id, custom);
+                handle
+            })
+        } else {
+            let track = match p.bus {
+                Some(bus) => self.track(bus).map(|b| &mut b.track),
+                None => self.world_track().map(|w| &mut w.track),
+            };
+            track.ok_or_else(|| NO_DEVICE.to_string()).and_then(|t| t.play(data).map_err(|e| e.to_string()))
+        };
+        match played {
+            Ok(handle) => {
+                self.sounds.insert(id, (Handle::Feed(handle), p.bus));
+            }
+            Err(e) => log::error!("can't play a made sound: {e}"),
+        }
+    }
+
     fn track(&mut self, bus: BusId) -> Option<&mut Bus> {
         if !self.buses.contains_key(&bus) {
             let off = BusEffects::default();
@@ -728,14 +807,36 @@ impl<H: DeviceHost> KiraBackend<H> {
             let eq_high =
                 builder.add_effect(EqFilterBuilder::new(EqFilterKind::HighShelf, f64::from(off.eq_high_frequency), Decibels(0.0), 0.707));
             let compressor = builder.add_effect(CompressorBuilder::new().threshold(f64::from(off.compressor_threshold)).ratio(1.0));
+            use effects::{Build, Chorus, Distortion, Limiter, Phaser, PitchShift};
+            let distortion = builder.add_effect(Build::<Distortion, 2>::new([0.0, 1.0]));
+            let pitch = builder.add_effect(Build::<PitchShift, 2>::new([0.0, 1.0]));
+            let chorus = builder.add_effect(Build::<Chorus, 3>::new([0.0, off.chorus_rate, off.chorus_depth]));
+            let phaser = builder.add_effect(Build::<Phaser, 3>::new([0.0, off.phaser_rate, off.phaser_feedback]));
             let delay = builder.add_effect(delay::DelayBuilder);
             let reverb = builder.add_effect(ReverbBuilder::new().feedback(f64::from(off.room)).mix(Mix::DRY));
             let zone_reverb = builder
                 .add_effect(ReverbBuilder::new().feedback(f64::from(zone.feedback)).damping(f64::from(zone.damping)).mix(Mix(zone.mix)));
+            let limiter = builder.add_effect(Build::<Limiter, 2>::new([0.0, 1.0]));
             let created = self.manager.as_mut()?.add_sub_track(builder);
             match created {
                 Ok(track) => {
-                    self.buses.insert(bus, Bus { track, lowpass, reverb, zone_reverb, compressor, eq_low, eq_mid, eq_high, delay });
+                    let made = Bus {
+                        track,
+                        lowpass,
+                        reverb,
+                        zone_reverb,
+                        compressor,
+                        eq_low,
+                        eq_mid,
+                        eq_high,
+                        delay,
+                        distortion,
+                        pitch,
+                        chorus,
+                        phaser,
+                        limiter,
+                    };
+                    self.buses.insert(bus, made);
                 }
                 Err(e) => {
                     log::error!("can't create audio bus: {e}");
@@ -744,6 +845,124 @@ impl<H: DeviceHost> KiraBackend<H> {
             }
         }
         self.buses.get_mut(&bus)
+    }
+
+    fn run(&mut self, command: AudioCommand) {
+        match command {
+            AudioCommand::Sync { at, commands } => {
+                self.at = match &self.clock {
+                    Some(clock) => StartTime::ClockTime(ClockTime::from_ticks_f64(clock, at.max(0.0))),
+                    None => StartTime::Immediate,
+                };
+                for command in commands {
+                    self.run(command);
+                }
+                self.at = StartTime::Immediate;
+            }
+            AudioCommand::Play { id, path, params } => self.play(id, &path, params),
+            AudioCommand::PlayFeed { id, feed, params } => self.play_feed(id, &feed, params),
+            AudioCommand::PlayBytes { id, bytes, params } => self.play_bytes(id, bytes, params),
+            AudioCommand::Stop { id, fade } => {
+                if let Some((h, _)) = self.sounds.get_mut(&id) {
+                    h.stop(tween_at(fade, self.at));
+                }
+            }
+            AudioCommand::Pause { id, paused, fade } => {
+                if let Some((h, _)) = self.sounds.get_mut(&id) {
+                    if paused {
+                        h.pause(tween_at(fade, self.at));
+                    } else {
+                        h.resume(tween_at(fade, self.at));
+                    }
+                }
+            }
+            AudioCommand::SetVolume { id, volume, fade } => {
+                if let Some((h, _)) = self.sounds.get_mut(&id) {
+                    h.set_volume(db(volume), tween_at(fade, self.at));
+                }
+            }
+            AudioCommand::SetPitch { id, pitch, fade } => {
+                if let Some((h, _)) = self.sounds.get_mut(&id) {
+                    h.set_playback_rate(PlaybackRate(pitch.max(0.01) as f64), tween(fade));
+                }
+            }
+            AudioCommand::SetPan { id, pan } => {
+                if let Some((h, _)) = self.sounds.get_mut(&id) {
+                    h.set_panning(Panning(pan.clamp(-1.0, 1.0)), tween(0.0));
+                }
+            }
+            AudioCommand::Seek { id, position } => {
+                if let Some((h, _)) = self.sounds.get_mut(&id) {
+                    h.seek_to(f64::from(position.max(0.0)));
+                }
+            }
+            AudioCommand::SetDirection { id, direction } => {
+                if let Some(effect) = self.custom.get(&id).and_then(|custom| custom.hrtf.as_ref()) {
+                    effect.set(direction.x, direction.y, direction.z);
+                }
+            }
+            AudioCommand::Reverb { mix, feedback, damping, fade } => {
+                self.set_zone_reverb(ZoneReverb { mix, feedback, damping }, fade);
+            }
+            AudioCommand::SetOcclusion { id, open, fade } => self.set_occlusion(id, open, fade),
+            AudioCommand::StopAll { fade } => {
+                for (h, _) in self.sounds.values_mut() {
+                    h.stop(tween(fade));
+                }
+            }
+            AudioCommand::BusVolume { bus, volume, fade } => {
+                if let Some(t) = self.track(bus) {
+                    t.track.set_volume(db(volume), tween(fade));
+                }
+            }
+            AudioCommand::BusEffects { bus, effects, fade } => {
+                if let Some(b) = self.track(bus) {
+                    b.lowpass.set_cutoff(f64::from(effects.lowpass), tween(fade));
+                    // The filter lets nothing through unchanged: without a cutoff it is out of the mix.
+                    b.lowpass.set_mix(if effects.lowpass >= 20_000.0 { Mix::DRY } else { Mix::WET }, tween(fade));
+                    b.reverb.set_feedback(f64::from(effects.room) * 0.95, tween(fade));
+                    b.reverb.set_mix(Mix(effects.reverb), tween(fade));
+                    b.compressor.set_threshold(f64::from(effects.compressor_threshold), tween(fade));
+                    b.compressor.set_ratio(f64::from(effects.compressor_ratio), tween(fade));
+                    b.compressor.set_attack_duration(Duration::from_secs_f32(effects.compressor_attack), tween(fade));
+                    b.compressor.set_release_duration(Duration::from_secs_f32(effects.compressor_release), tween(fade));
+                    b.compressor.set_makeup_gain(Decibels(effects.compressor_makeup), tween(fade));
+                    b.eq_low.set_frequency(f64::from(effects.eq_low_frequency), tween(fade));
+                    b.eq_mid.set_frequency(f64::from(effects.eq_mid_frequency), tween(fade));
+                    b.eq_high.set_frequency(f64::from(effects.eq_high_frequency), tween(fade));
+                    b.eq_low.set_gain(Decibels(effects.eq_low), tween(fade));
+                    b.eq_mid.set_gain(Decibels(effects.eq_mid), tween(fade));
+                    b.eq_high.set_gain(Decibels(effects.eq_high), tween(fade));
+                    b.eq_mid.set_q(f64::from(effects.eq_mid_q), tween(fade));
+                    b.delay.set(effects.delay_time, effects.delay_feedback, effects.delay_mix, fade);
+                    let on = |v: bool| if v { 1.0 } else { 0.0 };
+                    let factor = |db: f32| 10f32.powf(db / 20.0);
+                    b.distortion.set([effects.distortion_mix, factor(effects.distortion_drive)], fade);
+                    b.pitch.set([on(effects.pitch_shift != 0.0), 2f32.powf(effects.pitch_shift / 12.0)], fade);
+                    b.chorus.set([effects.chorus_mix, effects.chorus_rate, effects.chorus_depth], fade);
+                    b.phaser.set([effects.phaser_mix, effects.phaser_rate, effects.phaser_feedback], fade);
+                    b.limiter.set([on(effects.limiter < 0.0), factor(effects.limiter)], fade);
+                }
+            }
+            AudioCommand::StopBus { bus, fade } => {
+                for (h, b) in self.sounds.values_mut() {
+                    if *b == Some(bus) {
+                        h.stop(tween(fade));
+                    }
+                }
+            }
+            AudioCommand::PauseBus { bus, paused, fade } => {
+                if let Some(t) = self.track(bus) {
+                    if paused { t.track.pause(tween(fade)) } else { t.track.resume(tween(fade)) }
+                }
+            }
+            AudioCommand::ClearCache => self.cache.clear(),
+            AudioCommand::MasterVolume { volume } => {
+                if let Some(manager) = self.manager.as_mut() {
+                    manager.main_track().set_volume(db(volume), tween(0.0));
+                }
+            }
+        }
     }
 
     /// Reverb zones changed: apply them to the world track and every bus (and remember them for later tracks).
@@ -810,103 +1029,7 @@ where
             return;
         }
         for command in commands {
-            match command {
-                AudioCommand::Play { id, path, params } => self.play(id, &path, params),
-                AudioCommand::PlayBytes { id, bytes, params } => self.play_bytes(id, bytes, params),
-                AudioCommand::Stop { id, fade } => {
-                    if let Some((h, _)) = self.sounds.get_mut(&id) {
-                        h.stop(tween(fade));
-                    }
-                }
-                AudioCommand::Pause { id, paused, fade } => {
-                    if let Some((h, _)) = self.sounds.get_mut(&id) {
-                        if paused {
-                            h.pause(tween(fade));
-                        } else {
-                            h.resume(tween(fade));
-                        }
-                    }
-                }
-                AudioCommand::SetVolume { id, volume, fade } => {
-                    if let Some((h, _)) = self.sounds.get_mut(&id) {
-                        h.set_volume(db(volume), tween(fade));
-                    }
-                }
-                AudioCommand::SetPitch { id, pitch, fade } => {
-                    if let Some((h, _)) = self.sounds.get_mut(&id) {
-                        h.set_playback_rate(PlaybackRate(pitch.max(0.01) as f64), tween(fade));
-                    }
-                }
-                AudioCommand::SetPan { id, pan } => {
-                    if let Some((h, _)) = self.sounds.get_mut(&id) {
-                        h.set_panning(Panning(pan.clamp(-1.0, 1.0)), tween(0.0));
-                    }
-                }
-                AudioCommand::Seek { id, position } => {
-                    if let Some((h, _)) = self.sounds.get_mut(&id) {
-                        h.seek_to(f64::from(position.max(0.0)));
-                    }
-                }
-                AudioCommand::SetDirection { id, direction } => {
-                    if let Some(effect) = self.custom.get(&id).and_then(|custom| custom.hrtf.as_ref()) {
-                        effect.set(direction.x, direction.y, direction.z);
-                    }
-                }
-                AudioCommand::Reverb { mix, feedback, damping, fade } => {
-                    self.set_zone_reverb(ZoneReverb { mix, feedback, damping }, fade);
-                }
-                AudioCommand::SetOcclusion { id, open, fade } => self.set_occlusion(id, open, fade),
-                AudioCommand::StopAll { fade } => {
-                    for (h, _) in self.sounds.values_mut() {
-                        h.stop(tween(fade));
-                    }
-                }
-                AudioCommand::BusVolume { bus, volume, fade } => {
-                    if let Some(t) = self.track(bus) {
-                        t.track.set_volume(db(volume), tween(fade));
-                    }
-                }
-                AudioCommand::BusEffects { bus, effects, fade } => {
-                    if let Some(b) = self.track(bus) {
-                        b.lowpass.set_cutoff(f64::from(effects.lowpass), tween(fade));
-                        // The filter lets nothing through unchanged: without a cutoff it is out of the mix.
-                        b.lowpass.set_mix(if effects.lowpass >= 20_000.0 { Mix::DRY } else { Mix::WET }, tween(fade));
-                        b.reverb.set_feedback(f64::from(effects.room) * 0.95, tween(fade));
-                        b.reverb.set_mix(Mix(effects.reverb), tween(fade));
-                        b.compressor.set_threshold(f64::from(effects.compressor_threshold), tween(fade));
-                        b.compressor.set_ratio(f64::from(effects.compressor_ratio), tween(fade));
-                        b.compressor.set_attack_duration(Duration::from_secs_f32(effects.compressor_attack), tween(fade));
-                        b.compressor.set_release_duration(Duration::from_secs_f32(effects.compressor_release), tween(fade));
-                        b.compressor.set_makeup_gain(Decibels(effects.compressor_makeup), tween(fade));
-                        b.eq_low.set_frequency(f64::from(effects.eq_low_frequency), tween(fade));
-                        b.eq_mid.set_frequency(f64::from(effects.eq_mid_frequency), tween(fade));
-                        b.eq_high.set_frequency(f64::from(effects.eq_high_frequency), tween(fade));
-                        b.eq_low.set_gain(Decibels(effects.eq_low), tween(fade));
-                        b.eq_mid.set_gain(Decibels(effects.eq_mid), tween(fade));
-                        b.eq_high.set_gain(Decibels(effects.eq_high), tween(fade));
-                        b.eq_mid.set_q(f64::from(effects.eq_mid_q), tween(fade));
-                        b.delay.set(effects.delay_time, effects.delay_feedback, effects.delay_mix, fade);
-                    }
-                }
-                AudioCommand::StopBus { bus, fade } => {
-                    for (h, b) in self.sounds.values_mut() {
-                        if *b == Some(bus) {
-                            h.stop(tween(fade));
-                        }
-                    }
-                }
-                AudioCommand::PauseBus { bus, paused, fade } => {
-                    if let Some(t) = self.track(bus) {
-                        if paused { t.track.pause(tween(fade)) } else { t.track.resume(tween(fade)) }
-                    }
-                }
-                AudioCommand::ClearCache => self.cache.clear(),
-                AudioCommand::MasterVolume { volume } => {
-                    if let Some(manager) = self.manager.as_mut() {
-                        manager.main_track().set_volume(db(volume), tween(0.0));
-                    }
-                }
-            }
+            self.run(command);
         }
     }
 
@@ -921,6 +1044,11 @@ where
     fn progress(&self, id: SoundId) -> Option<(f64, f64)> {
         let duration = *self.durations.get(&id)?;
         Some((self.sounds.get(&id).map_or(duration, |sound| sound.0.position()), duration))
+    }
+
+    fn clock(&self) -> Option<f64> {
+        let now = self.clock.as_ref()?.time();
+        Some(now.ticks as f64 + now.fraction)
     }
 
     fn report(&self) -> Option<BackendReport> {
@@ -938,6 +1066,29 @@ where
 
     fn device_epoch(&self) -> u64 {
         self.epoch
+    }
+
+    fn set_halted(&mut self, halted: bool) {
+        // Long enough not to click.
+        let fade = tween(0.02);
+        if halted {
+            for (id, (handle, _)) in &mut self.sounds {
+                // What the game itself has paused stays paused afterwards.
+                if matches!(handle.state(), PlaybackState::Playing | PlaybackState::Resuming | PlaybackState::WaitingToResume) {
+                    handle.pause(fade);
+                    self.halted.push(*id);
+                }
+            }
+        } else {
+            for id in self.halted.drain(..) {
+                if let Some((handle, _)) = self.sounds.get_mut(&id) {
+                    handle.resume(fade);
+                }
+            }
+        }
+        if let Some(clock) = &mut self.clock {
+            if halted { clock.pause() } else { clock.start() }
+        }
     }
 
     fn is_device_ready(&self) -> bool {

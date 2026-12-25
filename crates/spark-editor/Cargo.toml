@@ -46,6 +46,8 @@ dirs = "7"
 toml = "1"
 sys-locale = "0.3"
 serde.workspace = true
+# Extensions of the editor are Luau scripts, run by the same interpreter as games.
+mlua = { workspace = true, features = ["luau-jit"] }
 serde_json = { workspace = true, features = ["raw_value"] }
 log.workspace = true
 env_logger.workspace = true

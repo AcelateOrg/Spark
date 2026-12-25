@@ -3,7 +3,7 @@
 //!
 //! - Textures: a worker thread reads and decodes the file; the frame thread only uploads the finished image.
 //! - Models: a worker reads and decodes the model; the frame thread publishes at most one prepared model per frame.
-//! - At most [`MAX_WORKERS`] workers run at the same time; the rest wait in order.
+//! - At most [`max_workers`] workers run at the same time; the rest wait in order.
 //! - `cancel()` stops a job that has not finished (a worker already reading finishes quietly and its result is dropped).
 
 use std::cell::RefCell;
@@ -13,16 +13,20 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, mpsc};
 
 use mlua::{Lua, UserData, UserDataFields, UserDataMethods, Value};
-use spark_core::assets::PreparedModelWithStreams;
+use spark_core::assets::{ClusterJob, FinishedClusters, PreparedModelWithStreams};
 use spark_core::texture_import::{self, TextureMips};
-use spark_core::{ImageData, ModelId, TextureId};
+use spark_core::{ImageData, MeshId, ModelId, TextureId};
 
 use crate::convert::*;
 use crate::model::LuaModel;
 use crate::types::LuaTexture;
 
 /// Worker threads that decode at the same time.
-pub const MAX_WORKERS: usize = 4;
+pub fn max_workers() -> usize {
+    static COUNT: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
+    // One core stays with the frame. Four at least: most jobs wait for the disk or the network.
+    *COUNT.get_or_init(|| std::thread::available_parallelism().map_or(4, |n| n.get().saturating_sub(1)).clamp(4, 32))
+}
 const MAX_PENDING: usize = 256;
 
 #[derive(Clone, Copy, PartialEq)]
@@ -31,6 +35,8 @@ enum Kind {
     Model,
     /// A UTF-8 text file (`jobs.read_text`).
     Text,
+    /// Virtual geometry for a mesh (`mesh:virtualize()`).
+    Clusters,
     #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
     Service(&'static str),
 }
@@ -48,6 +54,7 @@ struct JobState {
     texture: Option<TextureId>,
     model: Option<ModelId>,
     text: Option<String>,
+    mesh: Option<MeshId>,
     service: Option<serde_json::Value>,
 }
 
@@ -60,6 +67,7 @@ enum Msg {
     Text(String),
     Service(serde_json::Value),
     Model(Box<PreparedModelWithStreams>),
+    Clusters(Box<FinishedClusters>),
     Failed(String),
 }
 
@@ -71,6 +79,8 @@ struct Job {
     full: PathBuf,
     root: PathBuf,
     service: Option<Service>,
+    clusters: Option<ClusterJob>,
+    built: Option<Box<FinishedClusters>>,
     started: bool,
     finished_thread: bool,
     rx: Option<mpsc::Receiver<Msg>>,
@@ -131,6 +141,7 @@ impl UserData for LuaLoading {
                 Kind::Texture => "texture",
                 Kind::Model => "model",
                 Kind::Text => "text",
+                Kind::Clusters => "virtual mesh",
                 Kind::Service(name) => name,
             })
         });
@@ -162,6 +173,9 @@ impl UserData for LuaLoading {
             }
             if let Some(result) = &s.service {
                 return crate::save::json_to_lua(lua, result);
+            }
+            if let Some(mesh) = s.mesh {
+                return lua.create_userdata(crate::types::LuaMesh::new(mesh)).map(Value::UserData);
             }
             match (s.texture, s.model, &s.text) {
                 (Some(t), _, _) => lua.create_userdata(LuaTexture(t)).map(Value::UserData),
@@ -204,6 +218,47 @@ pub(crate) fn service(
     queue(lua, Kind::Service(name), name.into(), PathBuf::new(), PathBuf::new(), Some(Box::new(action)))
 }
 
+/// Builds the clusters of a mesh on a worker; the mesh changes over between two frames.
+pub(crate) fn virtualize(lua: &Lua, clusters: ClusterJob, name: String) -> mlua::Result<LuaLoading> {
+    if !ClusterJob::is_possible() {
+        // The same game goes on with the mesh as it is.
+        log::info!("{name}: virtual geometry cannot be made here, the mesh is drawn as it is");
+        let state = JobState { progress: 1.0, done: true, mesh: Some(clusters.mesh()), ..JobState::default() };
+        return Ok(LuaLoading { state: Rc::new(RefCell::new(state)), kind: Kind::Clusters, path: name, cancel: Arc::default() });
+    }
+    let loading = queue(lua, Kind::Clusters, name, PathBuf::new(), PathBuf::new(), None)?;
+    let loader = lua.app_data_ref::<SharedLoader>().ok_or_else(|| rt("virtualize: not available here"))?;
+    if let Some(job) = crate::convert::try_mut(&loader, "loader")?.jobs.last_mut() {
+        job.clusters = Some(clusters);
+    }
+    Ok(loading)
+}
+
+/// Where the answer of an [`awaited`] job goes. Without an answer the job fails.
+#[cfg(target_arch = "wasm32")]
+pub(crate) struct Answer(mpsc::Sender<Msg>);
+
+#[cfg(target_arch = "wasm32")]
+impl Answer {
+    pub(crate) fn give(self, result: Result<serde_json::Value, String>) {
+        let _ = self.0.send(result.map_or_else(Msg::Failed, Msg::Service));
+    }
+}
+
+/// A job the browser works on: `begin` starts it and the answer comes whenever it is ready.
+#[cfg(target_arch = "wasm32")]
+pub(crate) fn awaited(lua: &Lua, name: &'static str, begin: impl FnOnce(Answer, Arc<AtomicBool>)) -> mlua::Result<LuaLoading> {
+    let loading = queue(lua, Kind::Service(name), name.into(), PathBuf::new(), PathBuf::new(), None)?;
+    let loader = lua.app_data_ref::<SharedLoader>().ok_or_else(|| rt("load_async: not available here"))?;
+    if let Some(job) = crate::convert::try_mut(&loader, "loader")?.jobs.last_mut() {
+        let (answer, rx) = mpsc::channel();
+        job.rx = Some(rx);
+        job.started = true;
+        begin(Answer(answer), job.cancel.clone());
+    }
+    Ok(loading)
+}
+
 fn queue(lua: &Lua, kind: Kind, path: String, full: PathBuf, root: PathBuf, service: Option<Service>) -> mlua::Result<LuaLoading> {
     let state: Shared = Rc::default();
     let cancel = Arc::new(AtomicBool::new(false));
@@ -214,6 +269,8 @@ fn queue(lua: &Lua, kind: Kind, path: String, full: PathBuf, root: PathBuf, serv
         full,
         root,
         service,
+        clusters: None,
+        built: None,
         started: false,
         finished_thread: false,
         rx: None,
@@ -246,7 +303,7 @@ pub(crate) fn install(lua: &Lua) -> mlua::Result<()> {
 fn spawn_worker(job: &mut Job) -> bool {
     let mut active = ACTIVE_WORKERS.load(Ordering::Acquire);
     loop {
-        if active >= MAX_WORKERS {
+        if active >= max_workers() {
             return false;
         }
         match ACTIVE_WORKERS.compare_exchange_weak(active, active + 1, Ordering::AcqRel, Ordering::Acquire) {
@@ -261,9 +318,18 @@ fn spawn_worker(job: &mut Job) -> bool {
     let (full, cancel, kind) = (job.full.clone(), job.cancel.clone(), job.kind);
     let root = job.root.clone();
     let service = job.service.take();
+    let clusters = job.clusters.take();
     let task = move || {
         let _permit = permit;
         if cancel.load(Ordering::Relaxed) {
+            return;
+        }
+        if let Some(clusters) = clusters {
+            let _ = tx.send(Msg::Read);
+            let _ = tx.send(match clusters.run(&|| cancel.load(Ordering::Relaxed)) {
+                Ok(built) => Msg::Clusters(Box::new(built)),
+                Err(error) => Msg::Failed(error),
+            });
             return;
         }
         if let Some(action) = service {
@@ -317,7 +383,7 @@ fn spawn_worker(job: &mut Job) -> bool {
                     Err(_) => Msg::Failed(format!("'{}' is not UTF-8 text", full.display())),
                 });
             }
-            Kind::Service(_) => {}
+            Kind::Service(_) | Kind::Clusters => {}
         }
     };
     // The browser has one thread: run the job at once, the result is waiting for `pump`.
@@ -336,6 +402,11 @@ fn spawn_worker(job: &mut Job) -> bool {
 
 /// Once per frame on the frame thread: starts queued workers, takes what they finished, uploads textures and builds at
 /// most one model.
+/// Whether a job (a file, a request, a calculation) is not finished.
+pub(crate) fn busy(lua: &Lua) -> bool {
+    lua.app_data_ref::<SharedLoader>().is_some_and(|l| l.try_borrow().is_ok_and(|l| !l.jobs.is_empty()))
+}
+
 pub(crate) fn pump(lua: &Lua) -> mlua::Result<()> {
     let Some(loader) = lua.app_data_ref::<SharedLoader>() else { return Ok(()) };
     let mut loader = crate::convert::try_mut(&loader, "loader")?;
@@ -352,7 +423,7 @@ pub(crate) fn pump(lua: &Lua) -> mlua::Result<()> {
     });
     let mut running = loader.jobs.iter().filter(|j| j.started && (!j.finished_thread || j.prepared.is_some())).count();
     for job in loader.jobs.iter_mut() {
-        if !job.started && running < MAX_WORKERS {
+        if !job.started && running < max_workers() {
             if !spawn_worker(job) {
                 break;
             }
@@ -406,6 +477,11 @@ pub(crate) fn pump(lua: &Lua) -> mlua::Result<()> {
                         job.prepared = Some(model);
                         job.finished_thread = true;
                     }
+                    Msg::Clusters(built) => {
+                        s.progress = s.progress.max(0.9);
+                        job.built = Some(built);
+                        job.finished_thread = true;
+                    }
                     Msg::Failed(e) => {
                         s.error = Some(e);
                         s.done = true;
@@ -428,6 +504,17 @@ pub(crate) fn pump(lua: &Lua) -> mlua::Result<()> {
             match id {
                 Ok(t) => {
                     s.texture = Some(t);
+                    s.progress = 1.0;
+                }
+                Err(e) => s.error = Some(e.to_string()),
+            }
+            s.done = true;
+        } else if let Some(built) = job.built.take() {
+            let id = with(lua, |w| w.assets.insert_clusters(*built).map_err(rt));
+            let mut s = crate::convert::try_mut(&job.state, "load job")?;
+            match id {
+                Ok(mesh) => {
+                    s.mesh = Some(mesh);
                     s.progress = 1.0;
                 }
                 Err(e) => s.error = Some(e.to_string()),

@@ -2,7 +2,7 @@
 
 > Create, run, check and build a game; conventions; script callbacks; a complete example.
 
-Spark 1.0.1. Generated from `docs/api/_guide.md` and `docs/spark.d.luau`; do not edit this page. Change the
+Spark 1.0.2. Generated from `docs/api/_guide.md` and `docs/spark.d.luau`; do not edit this page. Change the
 source and run `SPARK_BLESS=1 cargo test -p spark-api`. Router: [SPARK_API.md](../SPARK_API.md); all names:
 [API_REFERENCE.md](../API_REFERENCE.md).
 
@@ -69,10 +69,14 @@ show_fps = false         # fps in the title bar (default: only when there is no 
 save_name = "MyGame"     # folder for save data (default: title)
 build_name = "MyGame"    # exe / folder / zip name of `spark build` (default: title)
 exclude = ["notes"]      # extra files / folders `spark build` leaves out
+mods = false             # players may add mods (see "Mods")
 splash = false           # show the "POWERED BY SPARK" splash before start() (default: off)
 
-[dependencies]           # packages (see "Packages"); the only table of game.toml
+[dependencies]           # packages (see "Packages")
 ui-kit = { path = "../shared/ui-kit" }
+
+[middleware]             # FMOD Studio or Wwise (see "FMOD and Wwise")
+engine = "fmod"
 ```
 
 Unknown keys are errors (typos do not pass silently).
@@ -96,6 +100,23 @@ Files next to the exe are still found when the pack doesn't have them (e.g. mods
 A build is put together next to its target and swapped in at the end: when anything fails (a file cannot be written, `tar`
 is missing) the previous build stays. Only what an earlier `spark build` made is replaced; the game's own folder and other
 files under the same name are refused. `--json` lists the `artifacts` (`kind`, `path`, `bytes`) that were made.
+**Other systems.** `--for windows`, `--for linux` and `--for macos` make the build for that system on any other; nothing is
+compiled. A build is the `spark` program with the game behind it, so Spark needs the program of that system: download its
+archive (`spark-windows-x64.zip`, `spark-linux-x64.tar.gz`, `spark-macos-arm64.tar.gz`) from the release of the same version
+and put it, as it is, into a `players` folder next to `spark`, into `Spark/players/<version>` of the user's data folder, or
+name a folder in `SPARK_PLAYERS`. Without it the build stops with `SPK-1409` and lists the places. For a Mac the result is
+always an `.app` in a `.zip`; sign it on a Mac before you give it to others, or they have to allow it in the settings. Only
+Windows can put an icon into a Windows program. For browsers see "Web".
+
+**Signing.** `--sign ID` signs the game, so players see your name instead of a warning about an unknown publisher. You need a
+certificate for signing programs.
+- Windows: `ID` is the name or the thumbprint of a certificate in the Windows store, or a `.pfx` file (its password goes into
+  the environment variable `SPARK_SIGN_PASSWORD`). Needs `signtool` from the Windows SDK.
+- macOS: `ID` is the identity in the keychain (`"Developer ID Application: Name (TEAM)"`), together with `--app`. `--notarize
+  PROFILE` then has Apple check the game and attaches the answer; make the profile once with `xcrun notarytool store-credentials`.
+- Anything else (a signing service, a hardware key): set `SPARK_SIGN_COMMAND` to a program that signs the file, such as
+  `mytool sign --key {id} {file}`. Spark never stores certificates or passwords.
+
 A build runs `spark check` and `spark assets --validate`, then compares known loads with its selected game files.
 A missing export dependency (`SPK-1606`) stops the build before publication. Native `--allow-broken` packages it anyway and
 says so (`--json` carries the findings as `asset_validation`), `--skip-check` packages without validating, and
@@ -107,13 +128,37 @@ Save your changes, then rebuild. This also applies to `--loose` and `--web`. It 
 
 Left out: `tools/`, `dist/`, `screenshots/`, hidden files, `*.log`, `*.blend`, `*.psd`, ... and everything in
 `exclude`. Executables use the static C runtime (no VC++ redistributable needed). Packing is not protection:
-the files can be extracted from the exe.
+the files can be extracted from the exe. Your `tests/` are shipped too, since a game may load modules from there: add
+`exclude = ["tests"]` when it does not.
 
 ### Errors
 
 A script error pauses the game and shows a red error screen with the message and line (also written to
 `error.log` next to `main.luau`); save the file to reload. Engine crashes write `spark-crash.log` next to the
-executable and show a message box when there is no console.
+executable.
+
+When a game in a window crashes, Spark's own crash window opens: the error, the call stack, the system and the log, with
+buttons to copy the report, show its file, close, or restart the game as it was started. It speaks English or Russian,
+after the language of the system. It is a program of its own, so it also opens when the game died inside a graphics
+driver. Runs without a window, servers and runs with `--frames` or `--timeout` never open it, and a script error stays on
+the red error screen.
+
+The crash also leaves a report for the next start of the game, in the player's `logs` folder: the message, the
+call stack, the system, the graphics card and driver, the last 200 lines of the log and the notes of the game. The home
+folder is cut out of the paths. Nothing leaves the computer by itself; the game asks the player and sends it where the
+studio collects such reports (the host must be in `http_hosts`):
+
+```lua
+crashes.note("level", "harbour") -- what the report should know, up to 64 notes
+local report = crashes.last()
+if report then
+    -- ask the player first
+    http.post("https://api.example.com/crashes", { time = report.time, text = report.text })
+    crashes.clear()
+end
+```
+
+The ten newest reports are kept. Checks and tests never see any.
 
 Splash (opt-in: `splash = true` in game.toml or `--splash`): "POWERED BY SPARK" on a dark screen (~4 s; any key / click
 after the logo has faded in skips the pause), then `start()`. `--no-splash` turns it off for one run.
@@ -178,7 +223,7 @@ same text is the error the game prints, the error the editor shows in place of t
 
 | Code | Meaning |
 | --- | --- |
-| `SPK-1501` | The 3D pass needs 3 storage buffers per shader stage, a 1,797,152-byte storage binding and 19 sampled textures per stage. The current wgpu OpenGL backend exposes only 16 textures. Clear `WGPU_BACKEND`, update the graphics driver and run `spark doctor`. Use Vulkan on Linux, DirectX 12 or Vulkan on Windows. A host opening its own device must request sufficient limits. |
+| `SPK-1501` | The 3D pass needs 6 storage buffers per shader stage, a 1,797,152-byte storage binding and 26 sampled textures per stage. The current wgpu OpenGL backend exposes only 16 textures. Clear `WGPU_BACKEND`, update the graphics driver and run `spark doctor`. Use Vulkan on Linux, DirectX 12 or Vulkan on Windows. A host opening its own device must request sufficient limits. |
 | `SPK-1502` | one frame needs more instance records than the single instance storage binding holds (color, shadow cascade and light-cube passes share one buffer). Fix: fewer visible objects or shadow casters (fewer cascades or light shadows, a shorter shadow distance) |
 
 ## Conventions

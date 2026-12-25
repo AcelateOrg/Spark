@@ -1,0 +1,15 @@
+[package]
+name = "spark-middleware"
+description = "Spark Engine: FMOD Studio and Wwise from the user's own libraries, loaded while the game runs."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+homepage.workspace = true
+repository.workspace = true
+
+[dependencies]
+libloading = "0.8.9"
+log.workspace = true
+spark-core.workspace = true

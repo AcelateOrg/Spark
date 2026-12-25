@@ -1,8 +1,8 @@
 # Streamed worlds
 
-> A folder of `.scene` cells loaded around the camera: split a level, budget loading, cell events and stats.
+> A folder of `.scene` cells loaded around the camera: split a level, budget loading, cell events, stats and a moving origin for huge maps.
 
-Spark 1.0.1. Generated from `docs/api/_guide.md` and `docs/spark.d.luau`; do not edit this page. Change the
+Spark 1.0.2. Generated from `docs/api/_guide.md` and `docs/spark.d.luau`; do not edit this page. Change the
 source and run `SPARK_BLESS=1 cargo test -p spark-api`. Router: [SPARK_API.md](../SPARK_API.md); all names:
 [API_REFERENCE.md](../API_REFERENCE.md).
 
@@ -53,6 +53,14 @@ local stats = world.stats()   -- same numbers as the `stream` member of spark be
   so priorities, `owner` and `once` work like every other `on`.
 - `world.cells()` lists the loaded cells in X then Z order; `world.stats()` returns the counters
   (`cells_loaded`, `cells_loading`, `cells_pending`, `loads`, `unloads`, `errors`, `max_cells_per_frame`).
+- Far from the origin positions lose precision: at 10 km they move in steps of 1 mm, at 100 km of 8 mm, and things shake.
+  `world.auto_shift(4096)` moves the origin to the camera whenever it is farther away than that; `world.shift(offset)` does it
+  at a moment the game picks. The origin moves in whole steps of 1024 m at the start of the next frame, and everything the
+  engine knows moves with it: objects, bodies and joints, particles, water, navigation, sounds, tweens. Nothing jumps on screen.
+- What a script remembers is its own business: `world.on("origin_shifted", function(by) spawn_point += by end)`.
+  `world.origin()` is where the origin is now, so `position + world.origin()` is the place on the map. Scene files, saves of
+  a scene and `net.replicate` use places on the map; positions in your own messages and saves need `world.origin()` added.
+  `world.offset(obj)` is the same for the `position` of one object: zero when a parent carries it.
 - `world.stop()` unloads every cell (objects of `persistent.scene` stay) and clears the stream.
 - Desktop players can stream directly from a packed executable. Include the world folder in the build. Missing
   cells, the optional manifest and the persistent scene are not borrowed from loose files beside the executable.
@@ -75,14 +83,22 @@ world.stream(options: WorldStreamOptions?)
 world.stop()
 world.cells() -> { WorldCell }
 world.stats() -> WorldStreamStats
-world.on(event: string, fn: (cell: WorldCell) -> (), opts: ListenerOptions?) -> Listener
+world.shift(to: vector) -> vector
+world.auto_shift(distance: number?)
+world.origin() -> vector
+world.offset(obj: Object | Camera) -> vector
+world.on(event: string, fn: ((cell: WorldCell) -> ()) | ((by: vector) -> ()), opts: ListenerOptions?) -> Listener
 ```
 
 - `stream`: Loads cells within `radius` of the camera (or `target`) and unloads them beyond radius + 1. Loading happens on a background thread; a frame instantiates at most `budget` cells. Calling it again with the same folder and cell size only changes the options. Desktop players read cells directly from the packed game; Web has no cell worker.
 - `stop`: Stops the stream, unloads every cell and clears the stats. Objects of `persistent.scene` stay.
 - `cells`: The loaded cells, in X then Z order.
 - `stats`: The counters of the stream now.
-- `on`: Listens for "cell_loaded" / "cell_unloaded"; the handler gets a WorldCell. Other names are an error.
+- `shift`: Asks to move the origin of the world to `to` (a position of today). It moves at the start of the next frame, in whole steps of 1024 m; the answer is how far it will move.
+- `auto_shift`: Moves the origin to the camera whenever it is farther away than `distance` metres (at least 1024). nil or 0 = off.
+- `origin`: Where the origin is on the map: add it to a position to get a place that never changes.
+- `offset`: What to add to `obj.position` to get its place on the map; zero for an object that its parent carries.
+- `on`: Listens for "cell_loaded" / "cell_unloaded" (the handler gets a WorldCell) or "origin_shifted" (it gets the vector to add to every position the script remembers). Other names are an error.
 
 ### `WorldCell` (type)
 

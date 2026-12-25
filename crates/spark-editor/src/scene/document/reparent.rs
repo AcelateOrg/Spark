@@ -5,7 +5,7 @@ use engine::{Command, EulerRot, Mat4, NodeId, Quat};
 use spark_reflect::Value;
 use std::collections::HashSet;
 
-use super::SceneDocument;
+use super::{PrefabRole, SceneDocument};
 use crate::i18n::{t, tf};
 
 /// Check the basis before asking glam for a quaternion. Inverting a rotated,
@@ -81,7 +81,13 @@ impl SceneDocument {
         if moving.len() != tops.len() {
             return Err(t("hierarchy.selection_changed").into());
         }
-        if let Some(e) = tops.iter().find_map(|id| self.member_error(id, "move")) {
+        // A node of a prefab may move inside its instance; outside of it a scene file cannot name it.
+        let inside = |id: &&NodeId| match (self.prefab_role(id), parent.and_then(|p| self.prefab_role(p).map(|role| (p, role)))) {
+            (Some(PrefabRole::Member(root)), Some((p, PrefabRole::Root(_)))) => root == *p,
+            (Some(PrefabRole::Member(root)), Some((_, PrefabRole::Member(other)))) => root == other,
+            _ => false,
+        };
+        if let Some(e) = tops.iter().filter(|id| !inside(id)).find_map(|id| self.member_error(id, "move")) {
             return Err(e);
         }
         let mut ancestor = parent.cloned();

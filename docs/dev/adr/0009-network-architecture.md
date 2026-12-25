@@ -54,6 +54,7 @@ pub enum Channel { Reliable, Unreliable, Sequenced }        // sequenced = unrel
 - **TCP goes.** It stalls every message behind a lost packet (head-of-line blocking): fine for chat, wrong for movement.
   The ADR 0008 API is unchanged; its tests run on the new transport.
 - **WebSocket** for the web build (browsers have no UDP); **WebRTC data channels** later for browser peer-to-peer.
+- **Hosts behind routers:** UPnP, hole punching and a relay, inside the UDP transport (ADR 0020).
 - **Loopback** in one process, with the link conditioner.
 - **`spark-steam`** (optional crate, off by default, not shipped in the default build): Steam Networking Sockets as a
   transport (NAT traversal and relay through Valve) plus the Steam backend of layer 5. Built only by games that ship on Steam,

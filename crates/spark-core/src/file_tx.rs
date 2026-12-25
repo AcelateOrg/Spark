@@ -126,6 +126,9 @@ fn regular_file(path: &Path) -> io::Result<bool> {
 
 /// An absent file is a valid baseline; an unreadable file or a link is not.
 pub fn read_optional(path: &Path) -> io::Result<Option<Vec<u8>>> {
+    if cfg!(target_arch = "wasm32") {
+        return Ok(crate::web_disk::read(path));
+    }
     if !regular_file(path)? {
         return Ok(None);
     }
@@ -173,6 +176,15 @@ impl DirectoryGuard {
 /// Reading the current bytes, comparing and replacing all take place under the same cross-process lock.
 pub fn save(path: &Path, expected: Option<Revision>, bytes: &[u8]) -> Result<Revision, SaveError> {
     let next = Revision::of(bytes);
+    if cfg!(target_arch = "wasm32") {
+        // One page, one thread: nobody else writes between the look and the write.
+        let current = read_revision(path).ok().flatten();
+        if current != expected {
+            return Err(SaveError::Conflict { path: path.to_path_buf(), expected, current });
+        }
+        crate::web_disk::write(path, bytes);
+        return Ok(next);
+    }
     let io = |operation, source| SaveError::Io { path: path.to_path_buf(), operation, source };
     let dir = parent(path);
     if expected.is_none() {
@@ -198,6 +210,10 @@ pub fn save(path: &Path, expected: Option<Revision>, bytes: &[u8]) -> Result<Rev
 pub fn write_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
     if path.file_name().and_then(|n| n.to_str()).is_some_and(is_guard_name) {
         return Err(io::Error::new(io::ErrorKind::InvalidInput, "the Spark write guard cannot be replaced"));
+    }
+    if cfg!(target_arch = "wasm32") {
+        crate::web_disk::write(path, bytes);
+        return Ok(());
     }
     // A rename would unlink a symlink rather than update the file we read.
     // Keep unchecked (save game / checkpoint) writes consistent with revision-checked saves.

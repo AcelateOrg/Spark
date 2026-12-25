@@ -3,7 +3,7 @@ resolver = "3"
 members = ["crates/*", "tools/licenses"]
 
 [workspace.package]
-version = "1.0.1"
+version = "1.0.2"
 edition = "2024"
 rust-version = "1.89"
 license = "MPL-2.0"
@@ -21,6 +21,7 @@ spark-types = { path = "crates/spark-types" }
 spark-ui = { path = "crates/spark-ui" }
 spark-import = { path = "crates/spark-import" }
 spark-nav = { path = "crates/spark-nav" }
+spark-clusters = { path = "crates/spark-clusters" }
 spark-anim = { path = "crates/spark-anim" }
 spark-core = { path = "crates/spark-core" }
 spark-window = { path = "crates/spark-window" }
@@ -29,6 +30,7 @@ spark-audio = { path = "crates/spark-audio" }
 spark-video = { path = "crates/spark-video" }
 spark-physics = { path = "crates/spark-physics" }
 spark-script = { path = "crates/spark-script" }
+spark-luau-debug = { path = "crates/spark-luau-debug" }
 spark-discord = { path = "crates/spark-discord" }
 spark-devtools = { path = "crates/spark-devtools" }
 spark-project = { path = "crates/spark-project" }
@@ -37,6 +39,9 @@ spark-reflect = { path = "crates/spark-reflect" }
 spark-reflect-derive = { path = "crates/spark-reflect-derive" }
 spark-scene = { path = "crates/spark-scene" }
 spark-net = { path = "crates/spark-net" }
+spark-native = { path = "crates/spark-native" }
+spark-middleware = { path = "crates/spark-middleware" }
+spark-rayquery = { path = "crates/spark-rayquery" }
 spark-web = { path = "crates/spark-web" }
 
 glam = { version = "0.34", features = ["bytemuck", "serde"] }
@@ -48,12 +53,15 @@ env_logger = "0.11"
 wgpu = "30"
 winit = "0.30"
 pollster = "1"
-image = { version = "0.25", default-features = false, features = ["png", "jpeg", "bmp", "webp"] }
-mlua = { version = "0.12", features = ["luau"] }
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "bmp", "webp", "hdr", "exr"] }
+mlua = "0.12.3"
 rapier2d = "0.36"
 rapier3d = "0.36"
 kira = "0.12"
+rayon = "1"
 gilrs = "0.11"
+# Motion sensors of gamepads. No C code on Windows and Linux; on macOS it must not take the pad away from gilrs.
+hidapi = { version = "2.6", default-features = false, features = ["windows-native", "linux-native-basic-udev", "macos-shared-device"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 # Proc-macro stack for spark-reflect-derive (syn 2.x is already in Cargo.lock via serde_derive).
@@ -79,3 +87,10 @@ debug = false
 [profile.release]
 lto = "thin"
 codegen-units = 1
+
+# The engine of `spark build --web`: players download it. `wasm-opt` takes the names of functions out; a full `strip`
+# would also take the list of features that `wasm-bindgen` reads.
+[profile.web]
+inherits = "release"
+opt-level = 2
+strip = "debuginfo"

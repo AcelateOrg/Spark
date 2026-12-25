@@ -49,24 +49,22 @@ fn tonemap_hejl(c: vec3<f32>) -> vec3<f32> {
     return (x * (6.2 * x + 0.5)) / (x * (6.2 * x + 1.7) + 0.06);
 }
 
+fn curve(c: vec3<f32>) -> vec3<f32> {
+    switch params.mode {
+        case 1u: { return tonemap_reinhard(c); }
+        case 2u: { return tonemap_hejl(c); }
+        default: { return tonemap_aces(c); }
+    }
+}
+
 fn post(p: PostInput) -> vec4<f32> {
     let color = input_color(p.uv);
-    var mapped = vec3<f32>(0.0);
-
-    switch params.mode {
-        case 0u: { // ACES fitted
-            mapped = tonemap_aces(color.rgb);
-        }
-        case 1u: { // Reinhard
-            mapped = tonemap_reinhard(color.rgb);
-        }
-        case 2u: { // Hejl
-            mapped = tonemap_hejl(color.rgb);
-        }
-        default: {
-            mapped = tonemap_aces(color.rgb);
-        }
+    var mapped = curve(color.rgb);
+    let room = headroom();
+    if (room > 1.0) {
+        // The same curve stretched to the brightest value of the screen. Dark and middle tones keep the plain curve,
+        // so the picture looks the same except that highlights have somewhere to go.
+        mapped = max(mapped, curve(color.rgb / room) * room);
     }
-
     return vec4<f32>(mapped, color.a);
 }

@@ -1,6 +1,6 @@
 # Spark game API guide
 
-Spark 1.0.1. This is the router, not the guide: open the page for the system you need. Every page is under
+Spark 1.0.2. This is the router, not the guide: open the page for the system you need. Every page is under
 `docs/api/`. `spark api search <word>` finds a name; `spark api show <name>` prints its signature, field
 defaults and units. `spark check . --json` after an edit, `spark test . --json` for a scenario. Start with the
 [short game guide](AI_GUIDE.md); the [API index](API_REFERENCE.md) lists every global, table, class and type.
@@ -31,6 +31,8 @@ defaults and units. `spark check . --json` after an edit, `spark test . --json` 
 - [Terrain](api/terrain.md) - Scene heightmaps and `terrain.create`: chunked LOD, height sampling, sculpting and collision.
 - [Vehicles](api/vehicles.md) - Raycast-wheel cars: wheels and springs, engine and gearbox, tyres, grip and per-wheel telemetry.
 - [Cloth](api/cloth.md) - Deterministic Verlet flags, capes and curtains: pins, wind, gusts, sphere colliders and particle readback.
+- [Hair and fur](api/hair.md) - Strands that grow on a mesh or come from a file: simulated guides, wind, curls, fur, colors and highlights.
+- [Soft bodies](api/soft-bodies.md) - Jelly, rubber, clay and balloons: meshes that bend, squash and spring back, with pins, pushes and pressure.
 - [Trails, lines and splines](api/trails.md) - Camera-facing and ground ribbons, standalone polylines, smooth splines, path following and extruded meshes.
 - [2D physics](api/physics-2d.md) - The XY solver: Y-down gravity, bodies, joints and queries.
 - [2D drawing and pictures](api/drawing.md) - 2D drawing, Tiled tile and object layers, the virtual screen, screenshots and inspection.
@@ -40,9 +42,10 @@ defaults and units. `spark check . --json` after an edit, `spark test . --json` 
 - [Video playback](api/video.md) - Engine-native `.spv` clips with an optional soundtrack: load, draw on a material, seek, loop and end.
 - [Networking and Discord](api/networking.md) - Multiplayer join, peer identities, reconnects, messages, the dedicated server and Discord presence.
 - [Assets, scenes and localization](api/assets.md) - Asset ids, texture import profiles, scenes and prefabs, localization and loading.
-- [Streamed worlds](api/world-streaming.md) - A folder of `.scene` cells loaded around the camera: split a level, budget loading, cell events and stats.
+- [Streamed worlds](api/world-streaming.md) - A folder of `.scene` cells loaded around the camera: split a level, budget loading, cell events, stats and a moving origin for huge maps.
 - [Saving, window and platform](api/save-misc.md) - Save slots, concurrent writes, `--save-file`, platforms, the window, the debug overlay and remaining globals.
 - [Diagnosis and scenario tests](api/tooling.md) - Diagnosis codes, the scene map and headless scenario tests.
+- [Editor extensions](api/editor-extensions.md) - Scripts that extend the editor: commands, panels, inspector sections, marks and handles in the scene view.
 - [Lint (spark lint)](api/lint.md) - Static warnings for code that compiles but does nothing: key/action mix-ups, use after destroy, noisy light without TAA and more.
 - [Benchmarks and render counters](api/bench-report.md) - Frame times, resources and what the 3D pass and the 2D canvas drew.
 
@@ -184,6 +187,12 @@ A node's `animator` component: states, transitions, blend spaces, events with pa
 
 [Read Models, animation, particles and tweens](api/animation.md#particles).
 
+## Sequences
+
+`obj:sequence()`: saved tracks of properties, clips, sounds, events and cameras on one clock.
+
+[Read Models, animation, particles and tweens](api/animation.md#sequences).
+
 ## Cut-scene timeline
 
 `timeline(cues)`: camera shots, animation, audio, events and property changes in game time.
@@ -201,6 +210,18 @@ A node's `animator` component: states, transitions, blend spaces, events with pa
 Camera fields and methods, sun and ambient light, point/spot lights and shadows.
 
 [Read Meshes, materials, camera and lights](api/rendering.md#camera-lights).
+
+## Several cameras
+
+`cameras.add` draws the scene again: monitors, mirrors, minimaps and split screen.
+
+[Read Camera and camera rigs](api/camera-rigs.md#several-cameras).
+
+## Labels, sprites and outlines
+
+Text in the world, pictures that face the camera and lines around objects.
+
+[Read Meshes, materials, camera and lights](api/rendering.md#labels-sprites-and-outlines).
 
 ## Render settings and shaders
 
@@ -238,6 +259,30 @@ Load `[node.terrain]` with the scene, or use `terrain.create` for script-owned, 
 
 [Read Terrain](api/terrain.md#terrain).
 
+## Levels from pieces
+
+A `blocks` component builds a level from the pieces of a palette on a 3D grid.
+
+[Read Terrain](api/terrain.md#levels-from-pieces).
+
+## Levels from solids
+
+A `solid` component is a form of flat faces that is pulled, cut and painted.
+
+[Read Terrain](api/terrain.md#levels-from-solids).
+
+## Instances and foliage
+
+Thousands of copies in a few draw calls: placed by hand, or grass and forests grown by a rule.
+
+[Read Terrain](api/terrain.md#instances-and-foliage).
+
+## Crowds
+
+Thousands of animated people that walk past each other, bent by the graphics card.
+
+[Read Terrain](api/terrain.md#crowds).
+
 ## Vehicles
 
 `vehicle.attach` puts a raycast-wheel car on a dynamic body and reads its wheel state.
@@ -249,6 +294,24 @@ Load `[node.terrain]` with the scene, or use `terrain.create` for script-owned, 
 `cloth.attach` replaces an object's mesh with a simulated grid and returns its handle.
 
 [Read Cloth](api/cloth.md#cloth).
+
+## Clothes on a character
+
+`cloth.wear` gives weight to a cape, a skirt or a coat of a skinned model.
+
+[Read Cloth](api/cloth.md#clothes-on-a-character).
+
+## Hair and fur
+
+`hair.grow` covers a mesh with strands, `hair.fur` with a short coat.
+
+[Read Hair and fur](api/hair.md#hair-and-fur).
+
+## Soft bodies
+
+`soft.attach` makes the mesh of an object bend and spring back, and returns its handle.
+
+[Read Soft bodies](api/soft-bodies.md#soft-bodies).
 
 ## Ropes and articulations
 
@@ -364,6 +427,18 @@ Drive keyboard, mouse or gamepad; check state, drawn text and sound requests in 
 
 [Read Diagnosis and scenario tests](api/tooling.md#scenario-tests-spark-test).
 
+## Editor extensions
+
+`*.editor.luau` files with the global `editor`: change the open scene in one undo step, add windows and tools.
+
+[Read Editor extensions](api/editor-extensions.md#editor-extensions).
+
+## Merging scenes (spark merge)
+
+Git merges scenes and prefabs object by object; what is left as a conflict and how to choose.
+
+[Read Diagnosis and scenario tests](api/tooling.md#merging-scenes-spark-merge).
+
 ## Lint (spark lint)
 
 The warning-only static scan and its stable `SPK-11xx` codes, run by `spark lint` and printed by `spark check`.
@@ -382,6 +457,12 @@ Tabs, dropdowns, modals, lists, tables, trees, text fields and background jobs.
 
 [Read Assets, scenes and localization](api/assets.md#assets-and-their-ids).
 
+## Data files
+
+Weapons, items and levels as tables with typed columns: `data.load`.
+
+[Read Saving, window and platform](api/save-misc.md#data-files).
+
 ## Saving
 
 Persistent key/value storage: isolated slots, migration, backups and flushing.
@@ -390,7 +471,7 @@ Persistent key/value storage: isolated slots, migration, backups and flushing.
 
 ## Localization
 
-`locale.load` from CSV or JSON, language lookup and plural forms.
+`locale.load` from CSV or JSON, language lookup, plural forms, voice-over and subtitles.
 
 [Read Assets, scenes and localization](api/assets.md#localization).
 
@@ -412,17 +493,47 @@ The same API on Windows, Linux and macOS, and what `spark build` produces.
 
 [Read Saving, window and platform](api/save-misc.md#platforms-and-versions).
 
-## Web (experimental)
+## Web
 
-Run a game in a browser with WebGPU: what works, what does not, and how to build it.
+A game in the browser: how to build it, put it on a site, and what differs.
 
-[Read Saving, window and platform](api/save-misc.md#web-experimental).
+[Read Saving, window and platform](api/save-misc.md#web).
 
 ## Window
 
 Fullscreen, title, size, resize and minimum size.
 
 [Read Saving, window and platform](api/save-misc.md#window).
+
+## Achievements and leaderboards
+
+Goals the player reached and tables of the best results, on this computer or on a server.
+
+[Read Saving, window and platform](api/save-misc.md#achievements-and-leaderboards).
+
+## Mods
+
+What players add to a finished game: folders and `.sparkmod` files.
+
+[Read Saving, window and platform](api/save-misc.md#mods).
+
+## Native code
+
+Modules of a game in C, C++ or Rust.
+
+[Read Saving, window and platform](api/save-misc.md#native-code).
+
+## FMOD and Wwise
+
+Banks and events of FMOD Studio or Wwise, with your own libraries.
+
+[Read Saving, window and platform](api/save-misc.md#fmod-and-wwise).
+
+## Console
+
+Commands and settings to type into the running game.
+
+[Read Saving, window and platform](api/save-misc.md#console).
 
 ## Debug overlay
 

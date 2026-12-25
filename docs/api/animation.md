@@ -2,7 +2,7 @@
 
 > glTF models and clips, particles, cut-scene timelines and tweens.
 
-Spark 1.0.1. Generated from `docs/api/_guide.md` and `docs/spark.d.luau`; do not edit this page. Change the
+Spark 1.0.2. Generated from `docs/api/_guide.md` and `docs/spark.d.luau`; do not edit this page. Change the
 source and run `SPARK_BLESS=1 cargo test -p spark-api`. Router: [SPARK_API.md](../SPARK_API.md); all names:
 [API_REFERENCE.md](../API_REFERENCE.md).
 
@@ -17,15 +17,23 @@ local hand = assert(hero:find("hand.R"), "missing hand.R on this rig")
 spawn(Mesh.cube(0.1), "cyan", { parent = hand })   -- a marker follows the hand bone
 ```
 
-- Formats: `.glb` (recommended), `.gltf` (+ .bin / images next to it) and **`.fbx`** (binary or ASCII 7.x; see [FBX](fbx.md)). Export from Blender: File > Export > glTF 2.0,
+- Formats: `.glb` (recommended), `.gltf` (+ .bin / images next to it), **`.fbx`** (binary or ASCII 7.x; see [FBX](fbx.md)) and **`.blend`** (see below). Export from Blender: File > Export > glTF 2.0,
   "+Y up", forward = -Z for Spark (models face -Z like every Spark object; `obj:look_at` turns -Z to the target).
-- Supported: meshes (triangles), node hierarchy, base color factor + texture, normal map, emissive factor + texture,
+- Supported: meshes (triangles, strips and fans), node hierarchy, base color factor + texture, normal map, emissive factor + texture,
   metallic / roughness factors + texture and occlusion (packed into one ORM map; used when `pbr = true`),
-  alpha mask with its cutoff, `KHR_materials_unlit`,
-  skins (up to 4 bones per vertex, CPU or GPU skinning), morph targets and animations of translation / rotation / scale / morph
+  alpha mask with its cutoff, `KHR_materials_unlit`, `KHR_materials_emissive_strength`, `KHR_materials_anisotropy` and `KHR_materials_iridescence` (factors),
+  `KHR_mesh_quantization`, sparse accessors, `EXT_texture_webp`,
+  skins (the 4 strongest bones of every vertex, also from `JOINTS_1`; CPU or GPU skinning), morph targets and animations of translation / rotation / scale / morph
   weights (step, linear, cubic). Vertex colors (`COLOR_0`, linear RGB or RGBA) multiply the base color factor and texture;
   RGB defaults to full alpha, and a missing color to white. Masked and blended materials use the interpolated alpha.
-  Not (yet): secondary UV sets for ordinary maps, or cameras / lights in the file. See the fabric exception below.
+  A file with several scenes gives its default one. A node with a negative scale shows its front like any other.
+- Each map of a glTF material (base color, normal, metallic / roughness, occlusion, emissive) reads the UV set its
+  `texCoord` names, with its own `KHR_texture_transform` (offset, rotation, scale). The coordinates of the base color
+  become the mesh's UVs. A map that reads another set adds a second UV set to the mesh, 8 bytes per vertex; models without
+  one pay nothing. A material can use two different sets besides the fabric maps; a third falls back to the base color's
+  with a warning. A script that replaces a map keeps these coordinates. Shaders: `f.uv2`, `spark_map_uv` ([shaders](../SPARK_SHADERS.md)).
+- Not read, with a warning where it matters: points and lines, lights and cameras in the file, clamped or mirrored textures
+  outside 0..1 (they repeat). Files that require Draco, meshopt or Basis Universal compression are refused with a hint.
 - Plain models keep classic shading until you set `obj.pbr = true`. A nonzero `KHR_materials_clearcoat` or
   `KHR_materials_transmission` factor enables PBR on that part automatically. Coat roughness is independent of
   base roughness; glass preserves the glTF base roughness (default 1), including with `KHR_materials_ior` and
@@ -36,13 +44,22 @@ spawn(Mesh.cube(0.1), "cyan", { parent = hand })   -- a marker follows the hand 
   `texCoord` overrides the outer index. Rigid and skinned glTF/GLB primitives can supply separate dense
   or sparse `TEXCOORD_n` accessors in a GLB binary chunk, base64 data URI or external buffer.
   Keep external files beside or below the model in the same asset layer (loose files or pack);
-  loose paths must not use links. These two coordinates travel with the mesh; the
-  base, normal, ORM and emissive maps still use UV0. A custom shader retains its own textures and UV0.
+  loose paths must not use links. These two coordinates travel with the mesh, apart from those of the other maps.
+  A custom shader retains its own textures.
   Affected primitives stay at full detail rather than using a generated LOD with different vertex order.
-  Skinning preserves these UVs on both CPU and GPU. Morph targets still require UV0. An unsupported
+  Skinning and morph targets preserve these UVs on both CPU and GPU. An unsupported
   optional transform falls back to the outer mapping with a warning; required unsupported mappings are
   rejected on both direct and cached imports. Press F for separate and packed maps in the example.
   In the offline check kit’s `tests/fixtures/games/graphics/fabric-lab`, press Space to compare imported sheen with a matte surface.
+- **`.blend`**: `Model.load("models/tree.blend")`, `spawn`, scenes, the editor and `spark check` take a Blender file like a
+  `.glb` one. An installed Blender exports it in the background (animations, modifiers applied, custom properties); the
+  result stays in `spark-import/` until the file or the Blender version changes, so only the first load waits. After changing
+  a texture outside the `.blend` file, save the file again. Blender is found through the environment variable
+  `SPARK_BLENDER`, the editor's settings, `PATH` and the usual install folders, newest version first; without one a model
+  exported earlier still loads, and any other gives an error. Scripts inside the file never run. An export may take
+  300 seconds (`SPARK_BLENDER_TIMEOUT` sets another limit). A mesh with shape keys keeps them and leaves its modifiers out.
+  An exported game contains the converted model in place of the `.blend` file and never needs Blender. Files that no script
+  or scene names and that were never loaded are left out of it.
 - `Model.load(path)` -> Model (cached by path). `model.name`, `model.animations` (list of clip names), `model.size`
   (bind-pose size vector), `model:duration(name)`. `model:free()` drops it with its meshes and textures when a level is left (an
   error while objects of the scene use it); nothing loaded from files goes away on its own before `restart()`.
@@ -72,6 +89,12 @@ spawn(Mesh.cube(0.1), "cyan", { parent = hand })   -- a marker follows the hand 
   animated bones. Supply explicit names for ambiguous matches. This does not invent missing joints or foot contacts.
 - `obj:morph_weights(node, weights?)` reads or replaces the per-instance glTF morph weights of a model node. Supply one
   finite value per target. Morph positions, normals and tangents are applied before skeletal skinning.
+- `obj:lips(sound)` moves the mouth to what a sound says; the shapes are found in the sound itself, so any language works and
+  nothing has to be prepared. `hero:lips(sound.play("voice/hello.ogg", { at = hero }))`, `avatar:lips(player)` for the
+  voice chat, `me:lips("mic")` for the microphone. Morph targets are found by their usual names (VRM and MMD vowels, Oculus
+  visemes, ARKit); others are named with `{ targets = { aa = "Mouth_Open" } }`, and a face of bones with
+  `{ jaw = "Jaw", jaw_angle = 20 }`. It is added to the clip that plays. `obj:mouth()` tells the shapes, for a mouth you
+  draw yourself.
 - `obj:stop(fade = 0.2)`, `obj:is_playing(name?)` (finished one-shot = false), `obj:animation()` -> current clip name or nil,
   `obj:animation_time()` -> seconds, `obj:set_animation_speed(s)` (multiplies every clip; 0 freezes the pose), `obj:animations()` -> names
 - `model.nodes` -> names of all nodes; `spawn("pack.fbx", { node = "Oak_01" })` spawns only that node and its children (the table is
@@ -87,6 +110,11 @@ spawn(Mesh.cube(0.1), "cyan", { parent = hand })   -- a marker follows the hand 
   `payload` is the marker's table of values, empty when it carries none. Markers fire after animation advances and before
   `late_update`, including across loops and reverse playback; a marker at time zero fires at playback start and on loop wraps.
 - A model that came from a `.scene` animates too: `find("Hero"):play("walk")` works as long as its nodes kept their names.
+
+- `obj:play(name, { inertial = true })` does not mix the two clips: the body keeps the speed it had and flows into the new
+  clip during `fade`. It costs one clip instead of two and feet do not slide as they do halfway through a mix.
+- `graphics.animation_lod` (default true) poses characters that are small on the screen or out of sight less often. Their
+  clips, markers and root motion keep the right time.
 
 State machine (instead of `play`):
 
@@ -109,6 +137,11 @@ if input.action_pressed("jump") then hero:trigger("jump") end
 
 - `when`: `"speed > 0.1"`, `"grounded"`, `"!grounded"` or a list (all must hold); a transition without `from` starts anywhere.
   `hero:animation_state()` is the state. `play` and `stop` end the machine.
+- States can be grouped: `walk = { clip = "walk", parent = "move" }` puts a state into `move = { start = "walk" }`. A
+  transition from a group leaves from all its states, and one into a group enters `start` (without it, a state of the group). With
+  `remember = true` the group goes on in the state it was left in. `hero:in_animation_state("move")` is true in all of them.
+- A sample of a blend may play another state instead of a clip: `{ 3, state = "sprint" }`, so blends go inside blends (8 deep).
+- `inertial = true` in a transition works as in `obj:play`.
 - For motion controlled by two axes, use `move = { blend2d = { x = "strafe", y = "forward", { 0, 0, "idle" },
   { -1, 0, "left" }, { 1, 0, "right" }, { 0, 1, "walk" } } }` and update both parameters with `set_param`.
   Samples are mixed by inverse squared distance; an exact sample plays that clip alone. Clips remain synchronized.
@@ -119,6 +152,42 @@ if input.action_pressed("jump") then hero:trigger("jump") end
   after the window. With `root_motion(node, false)` apply `root_motion_delta()` yourself each frame; a blocked controller
   contributes its actual position to the next correction. Pausing the animation freezes the window. Pass `nil` to cancel.
 - IK and foot placement (`obj:ik`, `obj:foot_ik`): see the "IK and foot placement" section.
+
+Bones that swing and bones that follow:
+
+```lua
+hero:spring_bones({
+    { bone = "tail_1", stiffness = 3, damping = 0.4, gravity = vec3(0, -4, 0), radius = 0.03,
+      balls = { { bone = "hips", radius = 0.18 } } },
+})
+hero:constrain_bones({
+    { bone = "head", source = "Lamp", rule = { type = "aim", axis = vec3(0, 0, -1), limit = math.rad(70) }, weight = 0.8 },
+    { bone = "forearm_twist", source = "hand", rule = { type = "twist", axis = vec3(0, 1, 0) }, weight = 0.5 },
+})
+```
+
+- A spring starts at `bone` and takes all the bones below it. `balls` keep the chain out of the body.
+- A constraint takes its `source` from the bones of the model first, then from the objects of the scene. The rules are `copy`,
+  `copy_position`, `copy_rotation`, `copy_scale`, `aim` and `twist`. They are solved in the order of the list.
+- Both are fields of the `animator` component too (`springs`, `constraints`), so the editor sets them without a script.
+
+### Cutting and compressing clips
+
+A file next to the model, `hero.clips.toml` for `hero.glb`, cuts long takes into clips with names:
+
+```toml
+fps = 30                # start and end count frames; without it they are seconds
+only = true             # drops the takes the clips were cut from
+
+[[clip]]
+name = "walk"
+from = "Take 001"       # absent = the first clip of the file
+start = 10
+end = 42
+```
+
+Keys that change nothing are dropped when a model loads. `tolerance` sets how far a curve may move (default 0.00002: metres, or
+half radians for turns); `tolerance = 0` keeps every key. The file is watched like the textures of the model.
 
 ## Particles
 
@@ -164,6 +233,18 @@ seed = 7                                         # the same document makes the s
   rows, 1 to 64: the cells play over the life),
   `["local"] = true` moves the particles with the object, `max` 1000 (clamped at 20000), `duration` (s; absent = until
   stopped), `seed` 0. Defaults are left out of the file.
+- `size_curve = { { 0, 0.2 }, { 0.3, 1 }, { 1, 0 } }` multiplies the size over the life; `colors = { "#fff0a0", "#ff7020", "#30303000" }`
+  replaces `color` with as many colors as you like, spread evenly or placed with `{ at = 0.4, color = ... }`.
+- `style`: `"sprite"` faces the camera, `{ type = "streak", length = 0.05 }` is drawn out along its way (seconds of it), `"flat"` lies in the plane
+  of the object, `"ribbon"` is one band through the particles in the order they were born, and `{ type = "mesh", model = "shard" }`
+  makes every particle a model (a path, `box`, `sphere` or `shard`). `lit = true` lets the lamps and the sun light them.
+- `forces`: a list of `{ type = "pull" }`, `"vortex"`, `"turbulence"`, `"wind"` (the wind of `graphics.wind`) and `"field"` (an `.fga` file that
+  Unreal, Houdini and others export).
+- `collide = true` lets the particles hit the bodies of the world, or `{ bounce = 0.3, friction = 0.2, radius = 0.5, wear = 0 }`: `radius` is
+  a share of the size, `wear` the share of the life lost per hit.
+- `children = { { emitter = "Smoke", on = "death", count = 4, inherit = 0.2 } }` feeds the emitter of a child object by name, on `birth`,
+  `death`, `hit` or, `count` a second, while `alive`. Give that emitter `rate = 0`. In a scene a child emitter without a name does nothing.
+- `light = { intensity = 2, range = 4, count = 4 }` puts lamps on a few of the particles, in their color.
 - `color` and `grid` are two values either way: Luau takes `color = { from, to }` and `grid = { columns, rows }`, a scene file
   takes the named fields `color = { start = ..., end = ... }` and `grid = { columns = ..., rows = ... }`.
 - The emitter is a component, so the scene keeps it: a saved `[node.particles]` starts its particles when the scene loads,
@@ -200,6 +281,39 @@ seed = 7                                         # the same document makes the s
 `draw.sprites(entries)` draws sprites in ascending `depth`, keeping input order for equal depths. Each entry supplies
 `texture`, `x`, `y`, optional `depth` (default zero) and optional `opts` accepted by `draw.sprite`. This can be used to
 sort characters by their feet position when drawing a 2D world.
+
+## Sequences
+
+A sequence moves many objects along one clock: a door that opens with a sound, a lift, a cut-scene. It is the `sequence` component of
+an object, made in the Timeline panel of the editor or by a script, and it is saved with the scene.
+
+```lua
+local door = find("Door")
+door:sequence({
+    tracks = {
+        { kind = { type = "property", property = "transform.position", keys = {
+            { time = 0, value = { 0, 0, 0 } }, { time = 1.5, value = { 0, 3, 0 }, ease = "out" } } } },
+        { target = "Lamp", kind = { type = "property", property = "light.intensity", keys = {
+            { time = 0, value = { 0 }, ease = "hold" }, { time = 1, value = { 4 } } } } },
+        { target = "Guard", kind = { type = "clips", cues = { { time = 0.5, clip = "wave" } } } },
+        { kind = { type = "events", cues = { { time = 1.5, name = "door_open", text = "north" } } } },
+    },
+}):play()
+on("door_open", function(text, object) print(text, object.name) end)
+door:on("sequence_finished", function() print("done") end)
+```
+
+- `target` is the name of an object; a track without one moves the owner of the sequence. `muted = true` switches a track off.
+- A `property` track takes any number, vector, color or switch of a component by its path (`transform.position`, `material.color`), `visible`,
+  or `param.speed` for a parameter of the state machine. `value` is a list of numbers. `ease` shapes the way to the next key: `smooth`
+  (default), `linear`, `hold`, `in`, `out`, `in_out`.
+- `clips` play clips of a model, `sounds` play files at the place of the target (`path`, `volume`, `range`), and `events` call the listeners of
+  `on(name, fn)` with the text and the owner.
+- `cameras` show the view of the object named `camera` from `time` on, blending over `blend` seconds; an empty name goes back to the
+  game camera.
+- `obj:sequence()` returns the player: `play`, `pause`, `stop`, `seek(time)`, `playing`, `time`, `duration`, `speed` and `looping`.
+  `autoplay = true` starts it with the scene. Snapshots keep the time of a running sequence.
+- For shots written in code, with callbacks in between, see the cut-scene timeline below.
 
 ## Cut-scene timeline
 
@@ -267,6 +381,7 @@ Model.load(path: string) -> Model
 Model.load_async(path: string) -> Loading
 ```
 
+- `load`: a .glb, .gltf, .fbx or .blend file (the last needs an installed Blender the first time)
 - `load_async`: reads the file on a worker thread and builds the model on the frame thread, one model per frame
 
 ### `Model` (class)
@@ -306,6 +421,26 @@ particles:remove() -> boolean
 - `set_compute`: Switch modes on the next particle update. Preserves live particles, pending bursts and the random stream.
 - `burst_gpu`: Emits once. True selects a vertex-simulated burst; false keeps the current mode or means no births.
 - `remove`: Removes the component (and its particles); false when the object has none.
+
+### `SequencePlayer` (class)
+
+The player of an object's `sequence` component (`obj:sequence()`).
+
+```luau
+sequencePlayer.playing: boolean
+sequencePlayer.time: number
+sequencePlayer.duration: number
+sequencePlayer.speed: number
+sequencePlayer.looping: boolean
+sequencePlayer:play()
+sequencePlayer:pause()
+sequencePlayer:stop()
+sequencePlayer:seek(time: number)
+```
+
+- `time`: Seconds from the start; `seek` moves it.
+- `play`: From the start, or on from where it was paused.
+- `stop`: Back to the start; what the tracks moved stays where it is.
 
 ### `Tween` (class)
 
@@ -410,7 +545,7 @@ A camera move, or a cut for zero duration. Choose either a rotation or a live po
 ### `ParticleSpec` (type)
 
 ```luau
-type ParticleSpec = { rate: number?, life: (number | { number })?, speed: (number | { number })?, direction: vector?, spread: number?, shape: (number | vector)?, gravity: vector?, drag: number?, size: (number | { number })?, color: any?, spin: (number | { number })?, blend: ("alpha" | "additive")?, texture: (Texture | string)?, grid: { number }?, ["local"]: boolean?, max: number?, duration: number?, seed: number?, }
+type ParticleSpec = { rate: number?, life: (number | { number })?, speed: (number | { number })?, direction: vector?, spread: number?, shape: (number | vector)?, gravity: vector?, drag: number?, size: (number | { number })?, color: any?, spin: (number | { number })?, blend: ("alpha" | "additive")?, texture: (Texture | string)?, grid: { number }?, ["local"]: boolean?, max: number?, duration: number?, seed: number?, size_curve: { { number } }?, colors: { any }?, style: ("sprite" | "flat" | "ribbon" | { type: "streak", length: number? } | { type: "mesh", model: string })?, lit: boolean?, forces: { ParticleForce }?, collide: (boolean | { bounce: number?, friction: number?, radius: number?, wear: number? })?, children: { { emitter: string, on: ("birth" | "death" | "hit" | "alive")?, count: number?, inherit: number? } }?, light: { intensity: number?, range: number?, count: number? }?, }
 ```
 
 - `rate`: `number?` - Particles per second. Default 20.
@@ -431,19 +566,121 @@ type ParticleSpec = { rate: number?, life: (number | { number })?, speed: (numbe
 - `max`: `number?` - Most particles alive (clamped at 20000). Default 1000.
 - `duration`: `number?` - Seconds the emitter works; absent = until stopped. Default until stopped.
 - `seed`: `number?` - Seed of the random numbers: the same seed makes the same particles every run. Default 0.
+- `size_curve`: `{ { number } }?` - Multiplies `size` over the life: `{ { 0, 0.2 }, { 0.3, 1 }, { 1, 0 } }` = share of the life, factor. Default nothing changes.
+- `colors`: `{ any }?` - Colors over the life, instead of `color`: a list of colors spread evenly, or of `{ at = 0..1, color = ... }`. Default none.
+- `style`: `("sprite" | "flat" | "ribbon" | { type: "streak", length: number? } | { type: "mesh", model: string })?` - What a particle looks like. "ribbon" draws one band through all of them; a mesh is a model path, "box", "sphere" or "shard". Default "sprite".
+- `lit`: `boolean?` - Lamps and the sun light the particles. Default false.
+- `forces`: `{ ParticleForce }?` - Forces in the space the particles move in. `radius` 0 = everywhere; "field" is an `.fga` vector field. Default none.
+- `collide`: `(boolean | { bounce: number?, friction: number?, radius: number?, wear: number? })?` - Particles hit the bodies of the world; `true` = the usual collision. Default false.
+- `children`: `{ { emitter: string, on: ("birth" | "death" | "hit" | "alive")?, count: number?, inherit: number? } }?` - Child objects with emitters that these particles feed; "alive" makes `count` a second for each particle. Default none.
+- `light`: `{ intensity: number?, range: number?, count: number? }?` - Lamps a few of the particles carry. Default none.
+
+### `ParticleForce` (type)
+
+```luau
+type ParticleForce = { type: "pull", at: vector?, strength: number?, radius: number? } | { type: "vortex", at: vector?, axis: vector?, strength: number?, inward: number?, radius: number? } | { type: "turbulence", strength: number?, size: number?, speed: number? } | { type: "wind", strength: number? } | { type: "field", file: string, size: vector?, strength: number? }
+```
+
+- `type`: `"pull"`
+- `at`: `vector?`
+- `strength`: `number?`
+- `radius`: `number? } | { type: "vortex"`
+- `at`: `vector?`
+- `axis`: `vector?`
+- `strength`: `number?`
+- `inward`: `number?`
+- `radius`: `number? } | { type: "turbulence"`
+- `strength`: `number?`
+- `size`: `number?`
+- `speed`: `number? } | { type: "wind"`
+- `strength`: `number? } | { type: "field"`
+- `file`: `string`
+- `size`: `vector?`
+- `strength`: `number?`
+
+### `SpringBonesSpec` (type)
+
+```luau
+type SpringBonesSpec = { bone: string, stiffness: number?, damping: number?, gravity: vector?, radius: number?, balls: { { bone: string, offset: vector?, radius: number? } }?, weight: number?, }
+```
+
+Bones that swing after the body: hair, tails, coats, straps. `bone` is the first one; all bones below it swing too.
+
+- `bone`: `string`
+- `stiffness`: `number?` - Swings per second back to the animation (0 to 15).
+- `damping`: `number?` - 0 = a swing never dies out, 1 = it does not swing over.
+- `gravity`: `vector?` - World-space pull (m/s2).
+- `radius`: `number?` - Thickness of the bones for `balls` (m).
+- `balls`: `{ { bone: string, offset: vector?, radius: number? } }?` - Balls on bones that the chain does not enter.
+- `weight`: `number?` - Share of the swing that is applied, 0 to 1.
+
+### `BoneConstraintSpec` (type)
+
+```luau
+type BoneConstraintSpec = { bone: string, source: string, rule: ("copy" | "copy_position" | "copy_rotation" | "copy_scale" | { type: "aim", axis: vector?, limit: number? } | { type: "twist", axis: vector? })?, weight: number?, keep_offset: boolean?, }
+```
+
+A bone that follows another bone of the model or, when the model has no bone of that name, an object of the scene.
+
+- `bone`: `string`
+- `source`: `string`
+- `rule`: `("copy" | "copy_position" | "copy_rotation" | "copy_scale" | { type: "aim", axis: vector?, limit: number? } | { type: "twist", axis: vector? })?` - Default "copy". "aim" turns `axis` of the bone to the source by at most `limit` radians; "twist" takes only the turn around `axis`.
+- `weight`: `number?` - 0 to 1.
+- `keep_offset`: `boolean?` - Keeps the distance and the turn of the rest pose.
+
+### `SequenceSpec` (type)
+
+```luau
+type SequenceSpec = { duration: number?, autoplay: boolean?, looping: boolean?, speed: number?, tracks: { SequenceTrackSpec }?, }
+```
+
+- `duration`: `number?` - Seconds; absent = up to the last key.
+- `autoplay`: `boolean?`
+- `looping`: `boolean?`
+- `speed`: `number?`
+- `tracks`: `{ SequenceTrackSpec }?`
+
+### `SequenceTrackSpec` (type)
+
+```luau
+type SequenceTrackSpec = { target: string?, muted: boolean?, kind: { type: "property", property: string, keys: { { time: number, value: { number }, ease: ("smooth" | "linear" | "hold" | "in" | "out" | "in_out")? } } } | { type: "clips", cues: { { time: number, clip: string, fade: number?, speed: number?, looping: boolean? } } } | { type: "sounds", cues: { { time: number, path: string, volume: number?, range: number? } } } | { type: "events", cues: { { time: number, name: string, text: string? } } } | { type: "cameras", cues: { { time: number, camera: string?, blend: number? } } }, }
+```
+
+One track of a sequence. `target` is the name of an object; without it the track moves the owner.
+
+- `target`: `string?`
+- `muted`: `boolean?`
+- `kind`: `{ type: "property", property: string, keys: { { time: number, value: { number }, ease: ("smooth" | "linear" | "hold" | "in" | "out" | "in_out")? } } } | { type: "clips", cues: { { time: number, clip: string, fade: number?, speed: number?, looping: boolean? } } } | { type: "sounds", cues: { { time: number, path: string, volume: number?, range: number? } } } | { type: "events", cues: { { time: number, name: string, text: string? } } } | { type: "cameras", cues: { { time: number, camera: string?, blend: number? } } }`
+
+### `LipsOptions` (type)
+
+```luau
+type LipsOptions = { strength: number?, targets: { aa: string?, ee: string?, ih: string?, oh: string?, ou: string?, ss: string? }?, jaw: string?, jaw_angle: number?, jaw_axis: vector?, }
+```
+
+How a mouth moves (`obj:lips`).
+
+- `strength`: `number?` - 1 = as heard, more is livelier
+- `targets`: `{ aa: string?, ee: string?, ih: string?, oh: string?, ou: string?, ss: string? }?` - which morph target makes which shape, when their names are not the usual ones
+- `jaw`: `string?` - a bone that opens by up to `jaw_angle` degrees (20) around an axis of its own (x)
+- `jaw_angle`: `number?`
+- `jaw_axis`: `vector?`
 
 ### `AnimStates` (type)
 
 ```luau
-type AnimStates = { [string]: string | { clip: string?, blend: any?, blend2d: any?, speed: number?, loop: boolean? } }
+type AnimStates = { [string]: string | { clip: string?, blend: any?, blend2d: any?, speed: number?, loop: boolean?, parent: string?, start: string?, remember: boolean?, } }
 ```
 
-- `[string]`: `string | { clip: string?, blend: any?, blend2d: any?, speed: number?, loop: boolean? }`
+A state that others name as their `parent` is a group: it plays nothing itself, `start` is the state it begins in, and
+with `remember` it goes on in the state it was left in.
+
+- `[string]`: `string | { clip: string?, blend: any?, blend2d: any?, speed: number?, loop: boolean?, parent: string?, start: string?, remember: boolean?, }`
 
 ### `AnimTransition` (type)
 
 ```luau
-type AnimTransition = { from: string?, to: string, when: (string | { string })?, after: number?, fade: number? }
+type AnimTransition = { from: string?, to: string, when: (string | { string })?, after: number?, fade: number?, inertial: boolean? }
 ```
 
 - `from`: `string?`
@@ -451,6 +688,7 @@ type AnimTransition = { from: string?, to: string, when: (string | { string })?,
 - `when`: `(string | { string })?`
 - `after`: `number?`
 - `fade`: `number?`
+- `inertial`: `boolean?`
 
 ### `AnimSpec` (type)
 

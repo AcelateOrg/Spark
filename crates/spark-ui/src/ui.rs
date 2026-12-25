@@ -16,7 +16,9 @@
 use glam::{Affine2, Vec2};
 use unicode_segmentation::UnicodeSegmentation;
 
-use crate::canvas::{Align, Canvas, Layer, SpriteParams, TextParams};
+use crate::canvas::{Align, Canvas, Layer, NineSlice, SpriteParams, TextParams};
+use crate::drag::Carried;
+use crate::shape::{BoxLook, Gradient, Shadow, TextLook};
 use spark_types::Color;
 use spark_types::TextureId;
 use spark_types::input::{Input, Key, MouseButton, PadAxis, PadButton};
@@ -70,6 +72,10 @@ pub struct UiStyle {
     pub focus: Color,
     /// Largest text size of button labels (smaller buttons get smaller text).
     pub button_text_size: f32,
+    /// Corner radius of every widget that no style rounds.
+    pub radius: f32,
+    /// Seconds a widget takes to change its colors on hover, press and focus; 0 = at once.
+    pub transition: f32,
 }
 
 impl Default for UiStyle {
@@ -87,6 +93,8 @@ impl Default for UiStyle {
             text: Color::WHITE,
             focus: Color::rgb(1.0, 0.85, 0.35),
             button_text_size: 18.0,
+            radius: 0.0,
+            transition: 0.0,
         }
     }
 }
@@ -116,13 +124,68 @@ pub struct StyleSpec {
     pub pad: Option<f32>,
     /// Space between the children of a container, in virtual pixels.
     pub gap: Option<f32>,
+    /// Background while the mouse is over the widget, and while it is pressed.
+    pub hover: Option<Color>,
+    pub pressed: Option<Color>,
+    /// Corner radii: top left, top right, bottom right, bottom left.
+    pub radius: Option<[f32; 4]>,
+    pub border_width: Option<f32>,
+    pub gradient: Option<Gradient>,
+    pub shadow: Option<Shadow>,
+    /// Blur of what is behind the widget.
+    pub blur: Option<f32>,
+    /// A frame picture drawn instead of the plain box, tinted by the background.
+    pub image: Option<StyleImage>,
+    /// Outline and glow of the text.
+    pub outline: Option<(f32, Color)>,
+    pub glow: Option<(f32, Color)>,
+    /// Seconds the colors, the border and the corners take to change.
+    pub transition: Option<f32>,
+}
+
+/// The picture of a nine-slice background.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct StyleImage {
+    pub texture: TextureId,
+    /// Size of the texture in pixels.
+    pub size: (u32, u32),
+    /// Width of the frame in texture pixels: left, top, right, bottom.
+    pub border: [f32; 4],
+    pub scale: f32,
+    pub tile: bool,
 }
 
 impl StyleSpec {
     /// What a child node inherits from a parent's style: the text colour and its size. Padding, spacing and
     /// the background belong to the node itself, so a label in a padded menu does not add the padding again.
     pub fn inherited(&self) -> Self {
-        Self { text: self.text, text_size: self.text_size, ..Self::default() }
+        Self { text: self.text, text_size: self.text_size, outline: self.outline, glow: self.glow, ..Self::default() }
+    }
+
+    /// Every field `top` sets replaces the one here.
+    pub fn overlay(&mut self, top: &StyleSpec) {
+        macro_rules! take {
+            ($($field:ident),* $(,)?) => { $(if top.$field.is_some() { self.$field = top.$field; })* };
+        }
+        take!(
+            background,
+            border,
+            text,
+            text_size,
+            pad,
+            gap,
+            hover,
+            pressed,
+            radius,
+            border_width,
+            gradient,
+            shadow,
+            blur,
+            image,
+            outline,
+            glow,
+            transition,
+        );
     }
 }
 
@@ -191,6 +254,8 @@ pub fn widget_kind(kind: &str) -> Option<&'static str> {
         "text_field" => "text_field",
         "text_area" => "text_area",
         "scroll" => "scroll",
+        "drag" => "drag",
+        "drop" => "drop",
         _ => return None,
     })
 }
@@ -291,24 +356,7 @@ impl StyleSheet {
             let Some(spec) = self.spec(style) else {
                 return Err(self.unknown(style, None));
             };
-            if spec.background.is_some() {
-                out.background = spec.background;
-            }
-            if spec.border.is_some() {
-                out.border = spec.border;
-            }
-            if spec.text.is_some() {
-                out.text = spec.text;
-            }
-            if spec.text_size.is_some() {
-                out.text_size = spec.text_size;
-            }
-            if spec.pad.is_some() {
-                out.pad = spec.pad;
-            }
-            if spec.gap.is_some() {
-                out.gap = spec.gap;
-            }
+            out.overlay(spec);
         }
         // The merged fields are the effective style; `extends` still names the style this one started from, so
         // "ui.style_fields(name).extends" answers "what does this style extend", not the whole chain.
@@ -347,6 +395,11 @@ struct PaintStyle {
     border: Color,
     text: Color,
     text_size: f32,
+    look: BoxLook,
+    border_width: f32,
+    image: Option<StyleImage>,
+    text_look: TextLook,
+    transition: f32,
 }
 
 /// An interactive widget as the game drew it: what an agent or a test needs to find and press it by name.
@@ -388,6 +441,8 @@ pub struct Ui {
     pub mouse_down: bool,
     /// Left mouse button pressed this frame.
     pub mouse_pressed: bool,
+    /// The button is held in another window than the one of the screen.
+    pub(crate) held_elsewhere: bool,
     /// Canvas size in virtual pixels.
     pub screen_size: Vec2,
     /// Widget that gets the keyboard: the text field being edited, or the one picked with arrows / d-pad.
@@ -425,6 +480,12 @@ pub struct Ui {
     text_scroll_y: f32,
     /// The other end of the selection in the focused field (the selection is between it and `caret`).
     sel_anchor: Option<usize>,
+    /// The item being dragged.
+    pub(crate) carried: Option<Carried>,
+    /// Seconds since the last frame, not slowed by the time scale: set by the frame runner before [`Ui::begin`].
+    pub dt: f32,
+    /// Values on their way to a target, by id ([`Ui::approach`]).
+    blends: std::collections::HashMap<u64, Blend>,
     /// Text available to paste, also used in headless runs.
     pub clipboard: String,
     clipboard_changed: bool,
@@ -441,6 +502,36 @@ pub struct Ui {
     /// The cursor is over a widget or panel drawn this frame / the previous frame.
     over: bool,
     over_prev: bool,
+}
+
+/// A value of [`Ui::approach`] and the frame it was last moved in.
+#[derive(Clone, Copy, Debug)]
+struct Blend {
+    value: [f32; 4],
+    target: [f32; 4],
+    /// How far it had to go when the target last changed.
+    way: f32,
+    frame: u64,
+}
+
+/// What the screen's widgets saw before [`Ui::begin_surface`].
+#[derive(Debug)]
+pub struct SurfacePointer {
+    mouse: Vec2,
+    screen: Vec2,
+    over: (bool, bool),
+    scrolling: Vec<ScrollArea>,
+    button: (bool, bool),
+    wheel: Option<f32>,
+}
+
+/// The mouse of another window, for [`Ui::begin_window`].
+#[derive(Clone, Copy, Debug, Default)]
+pub struct WindowMouse {
+    pub pointer: Option<Vec2>,
+    pub down: bool,
+    pub pressed: bool,
+    pub wheel: f32,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -514,6 +605,7 @@ impl Ui {
         self.mouse_pos = canvas.to_virtual(input.mouse_position);
         self.mouse_down = input.mouse_down(MouseButton::Left);
         self.mouse_pressed = input.mouse_pressed(MouseButton::Left);
+        self.held_elsewhere = false;
         self.keys = Keys::read(input);
         self.modal_blocked = std::mem::take(&mut self.modal_seen);
         self.modal_depth = 0;
@@ -535,8 +627,12 @@ impl Ui {
         self.scrolling.clear();
         // Areas made from changing ids (a list per item) are forgotten once they have not been drawn for a minute.
         self.frame += 1;
+        let now = self.frame;
+        self.blends.retain(|_, b| now - b.frame < 3);
+        if self.carried.is_some() && self.keys.cancel {
+            self.cancel_drag();
+        }
         if self.scroll.len() > 256 {
-            let now = self.frame;
             self.scroll.retain(|_, s| now - s.1 < 3600);
         }
         if self.focus.is_some_and(|f| !self.focusable_prev.iter().any(|(id, _)| *id == f)) {
@@ -565,9 +661,10 @@ impl Ui {
     /// Ends the frame. Called by the frame runner after `draw`. Releases the active widget when
     /// the mouse button is up, even if that widget was not drawn this frame.
     pub fn end(&mut self) {
-        if !self.mouse_down {
+        if !self.mouse_down && !self.held_elsewhere {
             self.active = None;
         }
+        self.end_drag();
         self.mouse_pressed = false;
         self.semantic_click = None;
         self.semantic_text = None;
@@ -763,7 +860,7 @@ impl Ui {
     }
 
     /// Registers a focusable widget. Returns (focused, accepted by Enter / pad A).
-    fn focusable(&mut self, canvas: &mut Canvas, id: u64, rect: Rect) -> (bool, bool) {
+    pub(crate) fn focusable(&mut self, canvas: &mut Canvas, id: u64, rect: Rect) -> (bool, bool) {
         if !self.accepts_widget_input() {
             return (false, false);
         }
@@ -777,7 +874,7 @@ impl Ui {
         (focused, focused && self.navigation && self.keys.accept)
     }
 
-    fn hover(&mut self, id: Option<u64>, rect: Rect) -> bool {
+    pub(crate) fn hover(&mut self, id: Option<u64>, rect: Rect) -> bool {
         let in_areas = self.scrolling.iter().all(|a| a.rect.contains(self.mouse_pos));
         let hovered = self.accepts_widget_input() && in_areas && rect.contains(self.mouse_pos);
         if hovered {
@@ -832,24 +929,7 @@ impl Ui {
             Some(name) => self.styles.merge(name, &inherited)?,
             None => inherited,
         };
-        if spec.background.is_some() {
-            merged.background = spec.background;
-        }
-        if spec.border.is_some() {
-            merged.border = spec.border;
-        }
-        if spec.text.is_some() {
-            merged.text = spec.text;
-        }
-        if spec.text_size.is_some() {
-            merged.text_size = spec.text_size;
-        }
-        if spec.pad.is_some() {
-            merged.pad = spec.pad;
-        }
-        if spec.gap.is_some() {
-            merged.gap = spec.gap;
-        }
+        merged.overlay(spec);
         let name = match name {
             Some(name) => name.to_owned(),
             None => self.active_style_name().to_owned(),
@@ -865,9 +945,8 @@ impl Ui {
 
     /// The fields of the innermost style scope (all `None` when none is pushed).
     pub fn active_style(&self) -> &StyleSpec {
-        static EMPTY: StyleSpec =
-            StyleSpec { extends: None, background: None, border: None, text: None, text_size: None, pad: None, gap: None };
-        self.style_stack.last().map_or(&EMPTY, |active| &active.spec)
+        static EMPTY: std::sync::LazyLock<StyleSpec> = std::sync::LazyLock::new(StyleSpec::default);
+        self.style_stack.last().map_or(&*EMPTY, |active| &active.spec)
     }
 
     /// The named style of the innermost scope, or `""` for the built-in look.
@@ -890,15 +969,103 @@ impl Ui {
         let active = self.active_style();
         let theme = &self.style;
         PaintStyle {
-            background: active.background.unwrap_or(theme.widget),
+            // A frame picture keeps its own colors until a style tints it.
+            background: active.background.unwrap_or(if active.image.is_some() { Color::WHITE } else { theme.widget }),
             // A named background keeps the hover and pressed shades in its own palette instead of jumping back
             // to the theme's grey.
-            hover: active.background.map_or(theme.widget_hover, |color| color.lerp(Color::WHITE, 0.12)),
-            pressed: active.background.map_or(theme.widget_pressed, |color| color.lerp(Color::BLACK, 0.12)),
+            hover: active.hover.unwrap_or(active.background.map_or(theme.widget_hover, |color| color.lerp(Color::WHITE, 0.12))),
+            pressed: active.pressed.unwrap_or(active.background.map_or(theme.widget_pressed, |color| color.lerp(Color::BLACK, 0.12))),
             border: active.border.unwrap_or(theme.border),
             text: active.text.unwrap_or(theme.text),
             text_size: active.text_size.unwrap_or(theme.button_text_size),
+            look: BoxLook {
+                radius: active.radius.unwrap_or([theme.radius; 4]),
+                gradient: active.gradient,
+                border: None,
+                shadow: active.shadow,
+                blur: active.blur.unwrap_or(0.0),
+            },
+            border_width: active.border_width.unwrap_or(1.0),
+            image: active.image,
+            text_look: TextLook { outline: active.outline, glow: active.glow, smooth: false },
+            transition: active.transition.unwrap_or(theme.transition),
         }
+    }
+
+    /// Outline and glow of the text drawn now.
+    fn text_look(&self) -> TextLook {
+        let active = self.active_style();
+        TextLook { outline: active.outline, glow: active.glow, smooth: false }
+    }
+
+    /// Moves a value towards `target` so that a change takes `seconds`, however often the target changes on the way.
+    /// The first call with an id starts at the target; a value that is not asked for in a frame is forgotten.
+    pub fn approach(&mut self, id: u64, target: [f32; 4], seconds: f32) -> [f32; 4] {
+        let (frame, dt) = (self.frame, self.dt);
+        let blend = self.blends.entry(id).or_insert(Blend { value: target, target, way: 0.0, frame });
+        if blend.frame + 1 < frame {
+            blend.value = target;
+        }
+        if blend.target != target {
+            blend.target = target;
+            blend.way = blend.value.iter().zip(target).map(|(a, b)| (a - b).abs()).fold(0.0, f32::max);
+        }
+        if blend.frame != frame {
+            // 99% of the way in the given time.
+            let k = if seconds > 0.0 { 1.0 - (-4.6 * dt / seconds).exp() } else { 1.0 };
+            for (value, target) in blend.value.iter_mut().zip(target) {
+                *value += (target - *value) * k;
+                if (*value - target).abs() <= blend.way * 0.011 {
+                    *value = target;
+                }
+            }
+            blend.frame = frame;
+        }
+        blend.value
+    }
+
+    /// The background, border and corners of a widget, on their way to the ones it should have.
+    fn ease(&mut self, id: u64, background: Color, paint: &mut PaintStyle) -> Color {
+        if paint.transition <= 0.0 {
+            return background;
+        }
+        // Widgets are known by a hash: the neighbours of one are not other widgets.
+        let mut at = |slot: u64, target: [f32; 4]| self.approach(id ^ (slot << 56), target, paint.transition);
+        let color = |c: Color| [c.r, c.g, c.b, c.a];
+        let back = |[r, g, b, a]: [f32; 4]| Color::rgba(r, g, b, a);
+        let background = back(at(1, color(background)));
+        paint.border = back(at(2, color(paint.border)));
+        paint.text = back(at(3, color(paint.text)));
+        paint.look.radius = at(4, paint.look.radius);
+        background
+    }
+
+    /// Draws the box of a widget.
+    fn paint_box(canvas: &mut Canvas, rect: Rect, background: Color, border: Option<(f32, Color)>, paint: &PaintStyle) {
+        let look = paint.look;
+        if let Some(image) = paint.image {
+            if look.shadow.is_some() || look.blur > 0.0 {
+                let back = BoxLook { gradient: None, ..look };
+                canvas.shaped_rect(rect.pos(), rect.size(), Color::rgba(0.0, 0.0, 0.0, 0.0), Align::TOP_LEFT, &back, None);
+            }
+            let slice = NineSlice { border: image.border, scale: image.scale, color: background, tile: image.tile, ..Default::default() };
+            canvas.nine_slice(image.texture, image.size, rect.pos(), rect.size(), &slice);
+            return;
+        }
+        if look.is_plain() {
+            canvas.rect(rect.pos(), rect.size(), background, Align::TOP_LEFT);
+            if let Some((width, color)) = border {
+                canvas.rect_line(rect.pos(), rect.size(), width, color, Align::TOP_LEFT);
+            }
+            return;
+        }
+        canvas.shaped_rect(rect.pos(), rect.size(), background, Align::TOP_LEFT, &BoxLook { border, ..look }, None);
+    }
+
+    /// A part of a widget: it keeps the corners and nothing else of the style.
+    fn paint_part(canvas: &mut Canvas, rect: Rect, color: Color, border: Option<(f32, Color)>, paint: &PaintStyle) {
+        let look = BoxLook { radius: paint.look.radius, ..Default::default() };
+        Self::paint_box(canvas, rect, color, border, &PaintStyle { look, image: None, ..*paint });
     }
 
     /// The values a widget is recorded with in [`WidgetInfo::style`].
@@ -919,12 +1086,13 @@ impl Ui {
 
     /// Filled rectangle with an optional border `(thickness, color)`. Returns true when hovered.
     pub fn panel(&mut self, canvas: &mut Canvas, rect: Rect, bg: Color, border: Option<(f32, Color)>) -> bool {
-        on_ui_layer(canvas, |c| {
-            c.rect(rect.pos(), rect.size(), bg, Align::TOP_LEFT);
-            if let Some((thickness, color)) = border {
-                c.rect_line(rect.pos(), rect.size(), thickness, color, Align::TOP_LEFT);
-            }
-        });
+        let mut paint = self.paint();
+        if self.style_stack.is_empty() {
+            // The radius of the theme is for widgets: a game draws strips and backdrops with panels.
+            paint.look = BoxLook::default();
+        }
+        let border = border.map(|(width, color)| (self.active_style().border_width.unwrap_or(width), color));
+        on_ui_layer(canvas, |c| Self::paint_box(c, rect, bg, border, &paint));
         self.hover(None, rect)
     }
 
@@ -933,7 +1101,7 @@ impl Ui {
         let hovered = self.hover(Some(id), rect);
         let (_, accepted) = self.focusable(canvas, id, rect);
         let clicked = self.click(id, hovered) || accepted;
-        let paint = self.paint();
+        let mut paint = self.paint();
         let color = if self.active == Some(id) {
             paint.pressed
         } else if hovered {
@@ -941,12 +1109,17 @@ impl Ui {
         } else {
             paint.background
         };
-        let text_params =
-            TextParams { size: paint.text_size.min(rect.h * 0.6).max(1.0), color: paint.text, align: Align::CENTER, ..Default::default() };
-        let border = paint.border;
+        let color = self.ease(id, color, &mut paint);
+        let text_params = TextParams {
+            size: paint.text_size.min(rect.h * 0.6).max(1.0),
+            color: paint.text,
+            align: Align::CENTER,
+            look: paint.text_look,
+            ..Default::default()
+        };
+        let border = Some((paint.border_width, paint.border));
         on_ui_layer(canvas, |c| {
-            c.rect(rect.pos(), rect.size(), color, Align::TOP_LEFT);
-            c.rect_line(rect.pos(), rect.size(), 1.0, border, Align::TOP_LEFT);
+            Self::paint_box(c, rect, color, border, &paint);
             c.text(text, rect.center(), &text_params);
         });
         clicked
@@ -954,7 +1127,7 @@ impl Ui {
 
     /// Text with its top-left corner at `pos`.
     pub fn label(&mut self, canvas: &mut Canvas, pos: Vec2, text: &str, size: f32, color: Color) {
-        let p = TextParams { size, color, align: Align::TOP_LEFT, ..Default::default() };
+        let p = TextParams { size, color, align: Align::TOP_LEFT, look: self.text_look(), ..Default::default() };
         on_ui_layer(canvas, |c| {
             c.text(text, pos, &p);
         });
@@ -969,9 +1142,9 @@ impl Ui {
     }
 
     /// Texture stretched over `rect`.
-    pub fn image(&mut self, canvas: &mut Canvas, rect: Rect, texture: TextureId) {
+    pub fn image(&mut self, canvas: &mut Canvas, rect: Rect, texture: TextureId, tint: Color) {
         // With no region the texture size only scales `region`, so (1, 1) gives the full 0..1 UVs.
-        let params = SpriteParams { size: Some(rect.size()), align: Align::TOP_LEFT, ..Default::default() };
+        let params = SpriteParams { size: Some(rect.size()), color: tint, align: Align::TOP_LEFT, ..Default::default() };
         on_ui_layer(canvas, |c| c.sprite(texture, (1, 1), rect.pos(), &params));
     }
 
@@ -1019,9 +1192,9 @@ impl Ui {
         let fill = if dragging || hovered { s.fill_hover } else { s.fill };
         let (track, border, knob) = (s.track, paint.border, paint.text);
         on_ui_layer(canvas, |c| {
-            c.rect(rect.pos(), rect.size(), track, Align::TOP_LEFT);
-            c.rect(rect.pos(), Vec2::new(fill_w, rect.h), fill, Align::TOP_LEFT);
-            c.rect_line(rect.pos(), rect.size(), 1.0, border, Align::TOP_LEFT);
+            Self::paint_part(c, rect, track, None, &paint);
+            Self::paint_part(c, Rect { w: fill_w, ..rect }, fill, None, &paint);
+            Self::paint_part(c, rect, Color::rgba(0.0, 0.0, 0.0, 0.0), Some((paint.border_width, border)), &paint);
             c.circle(Vec2::new(rect.x + fill_w, rect.center().y), rect.h * 0.6, knob);
         });
         changed
@@ -1033,15 +1206,18 @@ impl Ui {
         let (_, accepted) = self.focusable(canvas, id, rect);
         let toggled = self.click(id, hovered) || accepted;
         let shown = checked != toggled;
-        let paint = self.paint();
-        let (bg, border, check) = (if hovered { paint.hover } else { paint.background }, paint.border, self.style.check);
+        let mut paint = self.paint();
+        let bg = self.ease(id, if hovered { paint.hover } else { paint.background }, &mut paint);
+        let (bg, border, check) = (bg, paint.border, self.style.check);
         on_ui_layer(canvas, |c| {
-            c.rect(rect.pos(), rect.size(), bg, Align::TOP_LEFT);
-            c.rect_line(rect.pos(), rect.size(), 1.0, border, Align::TOP_LEFT);
+            Self::paint_box(c, rect, bg, Some((paint.border_width, border)), &paint);
             if shown {
                 let inset = (rect.w.min(rect.h) * 0.2).max(1.0);
                 let size = (rect.size() - Vec2::splat(inset * 2.0)).max(Vec2::ZERO);
-                c.rect(rect.pos() + Vec2::splat(inset), size, check, Align::TOP_LEFT);
+                let mark = Rect::new(rect.x + inset, rect.y + inset, size.x, size.y);
+                let radius = paint.look.radius.map(|r| (r - inset).max(0.0));
+                let look = BoxLook { radius, ..paint.look };
+                Self::paint_part(c, mark, check, None, &PaintStyle { look, ..paint });
             }
         });
         toggled.then_some(shown)
@@ -1261,12 +1437,16 @@ impl Ui {
             let top = base_y + caret.y - shift.y - if multi { 0.0 } else { line_height / 2.0 };
             self.ime_area = Some(Rect::new(rect.x + pad - shift.x + caret.x, top, 2.0, line_height));
         }
+        let mut paint = self.paint();
+        paint.border = if focused { self.style.focus } else { self.active_style().border.unwrap_or(self.style.border) };
+        // The palette of buttons is not the one of fields: a field takes only the box of the style.
+        let bg = self.active_style().background.unwrap_or(self.style.track);
+        let bg = self.ease(id, bg, &mut paint);
         let s = &self.style;
-        let (bg, border, focus) = (s.track, if focused { s.focus } else { s.border }, s.focus);
+        let (border, focus) = (Some((paint.border_width, paint.border)), s.focus);
         let hint_color = Color::rgba(s.text.r, s.text.g, s.text.b, 0.4);
         on_ui_layer(canvas, |c| {
-            c.rect(rect.pos(), rect.size(), bg, Align::TOP_LEFT);
-            c.rect_line(rect.pos(), rect.size(), 1.0, border, Align::TOP_LEFT);
+            Self::paint_box(c, rect, bg, border, &paint);
             let old = c.clip();
             c.set_clip(Some(intersect(old, rect)));
             let at = Vec2::new(rect.x + pad, base_y) - shift;
@@ -1325,6 +1505,50 @@ impl Ui {
             && [Key::LCtrl, Key::RCtrl, Key::LSuper, Key::RSuper].into_iter().any(|key| input.down(key))
     }
 
+    /// Rectangle of the focused widget, as last drawn.
+    pub(crate) fn focus_rect(&self) -> Option<Rect> {
+        let focus = self.focus?;
+        self.focusable.iter().chain(&self.focusable_prev).find(|(id, _)| *id == focus).map(|(_, rect)| *rect)
+    }
+
+    /// Widgets drawn until [`Ui::end_surface`] sit on a picture in the world: `pointer` is where the player points at
+    /// it, in its own virtual pixels, if they do.
+    pub fn begin_surface(&mut self, size: Vec2, pointer: Option<Vec2>) -> SurfacePointer {
+        let away = Vec2::splat(-1e6);
+        SurfacePointer {
+            mouse: std::mem::replace(&mut self.mouse_pos, pointer.unwrap_or(away)),
+            screen: std::mem::replace(&mut self.screen_size, size),
+            over: (self.over, self.over_prev),
+            scrolling: std::mem::take(&mut self.scrolling),
+            button: (self.mouse_down, self.mouse_pressed),
+            wheel: None,
+        }
+    }
+
+    /// [`Ui::begin_surface`] for the content of another window, which has a mouse of its own.
+    pub fn begin_window(&mut self, size: Vec2, mouse: WindowMouse) -> SurfacePointer {
+        let mut saved = self.begin_surface(size, mouse.pointer);
+        (self.mouse_down, self.mouse_pressed) = (mouse.down, mouse.pressed);
+        saved.wheel = Some(std::mem::replace(&mut self.wheel, mouse.wheel));
+        self.held_elsewhere |= mouse.down;
+        if mouse.pressed {
+            self.focus = None;
+        }
+        saved
+    }
+
+    pub fn end_surface(&mut self, saved: SurfacePointer) {
+        self.mouse_pos = saved.mouse;
+        self.screen_size = saved.screen;
+        // A click on a screen in the world is still a click in the world.
+        (self.over, self.over_prev) = saved.over;
+        self.scrolling = saved.scrolling;
+        (self.mouse_down, self.mouse_pressed) = saved.button;
+        if let Some(wheel) = saved.wheel {
+            self.wheel = wheel;
+        }
+    }
+
     /// Starts an area of `rect` that shows a part of `content` pixels of height. Draw its widgets at
     /// `y - offset` (the returned number) and call [`Ui::end_scroll`]. The wheel scrolls it.
     pub fn begin_scroll(&mut self, canvas: &mut Canvas, id: u64, rect: Rect, content: f32) -> f32 {
@@ -1379,11 +1603,12 @@ impl Ui {
     /// Progress bar, `progress` 0..1 (clamped).
     pub fn progress(&mut self, canvas: &mut Canvas, rect: Rect, progress: f32, color: Color) {
         let fill = rect.w * progress.clamp(0.0, 1.0);
-        let (track, border) = (self.style.track, self.style.border);
+        let paint = self.paint();
+        let (track, border) = (self.style.track, (paint.border_width, self.active_style().border.unwrap_or(self.style.border)));
         on_ui_layer(canvas, |c| {
-            c.rect(rect.pos(), rect.size(), track, Align::TOP_LEFT);
-            c.rect(rect.pos(), Vec2::new(fill, rect.h), color, Align::TOP_LEFT);
-            c.rect_line(rect.pos(), rect.size(), 1.0, border, Align::TOP_LEFT);
+            Self::paint_part(c, rect, track, None, &paint);
+            Self::paint_part(c, Rect { w: fill, ..rect }, color, None, &paint);
+            Self::paint_part(c, rect, Color::rgba(0.0, 0.0, 0.0, 0.0), Some(border), &paint);
         });
     }
 }

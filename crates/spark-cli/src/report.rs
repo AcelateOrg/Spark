@@ -26,7 +26,7 @@
 //!              "record_ms", "gpu_ms", "frame_ms", "all_frame_ms", "all_update_ms", "total_frames",
 //!              "warmup_frame_ms", "draw_samples": {"first", "worst", "worst_steady"},
 //!              "warmup_frames", "frames_over_60hz_budget", "steady_frames_over_60hz_budget", "gpu",
-//!              "adapter", "timing_mode", "scene_residency", "meshlet_lod", "diffuse_gi", "gi_budget",
+//!              "adapter", "timing_mode", "scene_residency", "meshlet_lod", "virtual_geometry", "diffuse_gi", "gi_budget",
 //!              "probe_refresh": {"submitted", "completed", "stale", "failed", "blocking_completed", "pending",
 //!                                "samples", "sample_limit", "truncated", "latency_ms", "latency_frames"},
 //!              "resources": {...}, "stream": {...}},
@@ -180,14 +180,15 @@ pub fn run(args: &[String]) -> i32 {
 /// Runs `path` once, headless, with the profiler and the renderer on, and builds the document. `Err` is a usage or
 /// environment problem (missing game, no GPU adapter), never a game failure.
 pub fn collect(path: &Path, opts: &Opts) -> Result<Report, String> {
-    let (dir, main) = game_location(path)?;
+    let (dir, main) = crate::util::game_location(path)?;
     let (w, h) = viewport(&opts.size)?;
     // The scripted input is read before the device is made: a bad file must not look like a GPU problem.
     let script = match &opts.input {
         Some(p) => parse_input_script(&std::fs::read_to_string(p).map_err(|e| format!("--input {p}: {e}"))?)?,
         None => Vec::new(),
     };
-    let asset_memory_limit = crate::command_manifest(&dir)?.asset_memory_limit_bytes();
+    let manifest = crate::command_manifest(&dir)?;
+    let asset_memory_limit = manifest.asset_memory_limit_bytes();
     // The same order as `run_headless`: the renderer owns the GPU device for the whole run.
     let mut renderer = Renderer::new_headless(w, h).map_err(|e| format!("no GPU adapter: {e}"))?;
     let mut world = World::new();
@@ -206,7 +207,11 @@ pub fn collect(path: &Path, opts: &Opts) -> Result<Report, String> {
     world.canvas.set_output_size(w, h);
     world.profile.set_enabled(true);
     world.profile.calibrate(CALIBRATION_PASSES);
-    let mut game = ScriptGame::new(main).hot_reload(false).asset_memory_limit(asset_memory_limit).seed(Some(opts.seed));
+    let mut game = ScriptGame::new(main)
+        .hot_reload(false)
+        .asset_memory_limit(asset_memory_limit)
+        .offline_services(manifest.http_hosts)
+        .seed(Some(opts.seed));
     game.start(&mut world);
     let mut bench = Bench::default();
     let mut next_event = 0usize;
@@ -294,21 +299,6 @@ pub fn collect(path: &Path, opts: &Opts) -> Result<Report, String> {
     Ok(Report { json: document, runs: RUNS_PER_INVOCATION, errors: problem.into_iter().collect() })
 }
 
-/// The game folder and its `main.luau`: a missing one names the command that creates a game.
-fn game_location(path: &Path) -> Result<(PathBuf, PathBuf), String> {
-    let main = if path.is_dir() { path.join("main.luau") } else { path.to_path_buf() };
-    let Some(parent) = main.parent() else {
-        return Err(format!("game folder not found: {}", path.display()));
-    };
-    let dir = if parent.as_os_str().is_empty() { Path::new(".") } else { parent };
-    let dir = dir.canonicalize().map_err(|e| format!("game folder not found: {}: {e}", dir.display()))?;
-    let main = dir.join(main.file_name().unwrap_or_default());
-    if !main.is_file() {
-        return Err(format!("no main.luau in '{}' (create a game with: spark new {})", dir.display(), path.display()));
-    }
-    Ok((dir, main))
-}
-
 /// `--size WxH`, both sides above 0: the validation (and the message) of `spark screenshot`.
 fn viewport(size: &str) -> Result<(u32, u32), String> {
     let Some((w, h)) = size.split_once(['x', 'X']) else {
@@ -387,6 +377,7 @@ fn render_value(stats: FrameStats) -> Value {
         "diffuse_gi": engine::bench::diffuse_gi_json(stats.diffuse_gi),
         "scene_residency": engine::bench::residency_json(stats.residency),
         "meshlet_lod": engine::bench::meshlet_json(stats.meshlets),
+        "virtual_geometry": engine::bench::virtual_json(stats.virtual_geometry),
         "canvas_draw_calls": stats.canvas_draw_calls,
         "canvas_quads": stats.canvas_quads,
         "post_passes": stats.post_passes,
@@ -455,6 +446,16 @@ fn effects_value(effects: &engine::BusEffects) -> Value {
         "delay_time": n(effects.delay_time),
         "delay_feedback": n(effects.delay_feedback),
         "delay_mix": n(effects.delay_mix),
+        "chorus_rate": n(effects.chorus_rate),
+        "chorus_depth": n(effects.chorus_depth),
+        "chorus_mix": n(effects.chorus_mix),
+        "phaser_rate": n(effects.phaser_rate),
+        "phaser_feedback": n(effects.phaser_feedback),
+        "phaser_mix": n(effects.phaser_mix),
+        "distortion_drive": n(effects.distortion_drive),
+        "distortion_mix": n(effects.distortion_mix),
+        "pitch_shift": n(effects.pitch_shift),
+        "limiter": n(effects.limiter),
     })
 }
 

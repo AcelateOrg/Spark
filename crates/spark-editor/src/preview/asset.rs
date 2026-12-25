@@ -21,9 +21,9 @@ pub enum Kind {
 pub fn kind(path: &Path) -> Option<Kind> {
     let ext = path.extension().and_then(|e| e.to_str()).map(str::to_ascii_lowercase)?;
     Some(match ext.as_str() {
-        "png" | "jpg" | "jpeg" | "bmp" | "gif" | "tga" | "webp" | "hdr" => Kind::Image,
+        "png" | "jpg" | "jpeg" | "bmp" | "gif" | "tga" | "webp" | "hdr" | "exr" => Kind::Image,
         "wav" | "ogg" | "mp3" | "flac" => Kind::Sound,
-        "glb" | "gltf" => Kind::Model,
+        "glb" | "gltf" | "fbx" | "blend" => Kind::Model,
         _ => return None,
     })
 }

@@ -23,6 +23,20 @@ pub(crate) fn client_message(lua: &Lua, rep: &mut Replication, name: &str, data:
             let (Ok(node), Ok(index), Ok(incarnation)) = (NodeId::new(node), u16::try_from(index), u32::try_from(incarnation)) else {
                 return Ok(());
             };
+            let owner = data.get("owner").and_then(Json::as_u64).and_then(|o| u32::try_from(o).ok()).unwrap_or(spark_net::HOST);
+            let sync: Vec<String> =
+                data.get("sync").and_then(Json::as_array).into_iter().flatten().filter_map(|f| f.as_str().map(str::to_string)).collect();
+            let always = data.get("always").and_then(Json::as_bool).unwrap_or(false);
+            if rep.numbers.get(&node) == Some(&index)
+                && let Some(r) = rep.received.get_mut(&index).filter(|r| r.stale)
+                && with(lua, |w| Ok(w.scene.contains(r.oid)))?
+            {
+                // The new host has the object this client already shows: it stays, scripts keep hold of it.
+                let sent = r.sent;
+                *r = Received { bodies: std::mem::take(&mut r.bodies), ..Received::new(r.oid, incarnation, r.last, owner, owner == my_id) };
+                (r.sent, r.sync, r.always) = (sent, sync, always);
+                return Ok(());
+            }
             rep.numbers.retain(|old_node, old_index| *old_index != index || *old_node == node);
             for old in
                 [rep.received.remove(&index).map(|r| r.oid), rep.numbers.remove(&node).and_then(|i| rep.received.remove(&i)).map(|r| r.oid)]
@@ -34,18 +48,26 @@ pub(crate) fn client_message(lua: &Lua, rep: &mut Replication, name: &str, data:
                 with(lua, |w| Ok(w.destroy_object(old)))?;
             }
             let parent = data.get("parent").and_then(Json::as_str).and_then(|p| NodeId::new(p).ok());
+            let mut bodies = Vec::new();
             let (oid, pose) = with(lua, |w| {
                 let file = spark_scene::parse(text).map_err(|e| rt(format!("net: a replicated object from the host: {e}")))?;
                 spark_core::doc::instantiate(&file.file, w).map_err(|e| rt(format!("net: a replicated object from the host: {e}")))?;
                 let oid = w.find_node(&node).ok_or_else(|| rt("net: a replicated object without its root"))?;
                 if let Some(p) = parent.as_ref().and_then(|p| w.find_node(p)) {
+                    let was = spark_core::origin::offset(w, oid);
                     let _ = w.scene.set_parent(oid, Some(p));
+                    // Without its parent it was taken for something that moves with the origin.
+                    let gone = was - spark_core::origin::offset(w, oid);
+                    if let Some(o) = w.scene.get_mut(oid) {
+                        o.transform.position += gone;
+                    }
                 }
                 // The host simulates: here the bodies only follow.
                 let mut stack = vec![oid];
                 while let Some(o) = stack.pop() {
                     if let Some(obj) = w.scene.get_mut(o) {
                         if let Some(b) = obj.body.as_mut() {
+                            bodies.push((o, b.kind));
                             b.kind = spark_core::physics::BodyKind::Kinematic;
                         }
                         stack.extend(obj.child_ids().iter().copied());
@@ -55,9 +77,7 @@ pub(crate) fn client_message(lua: &Lua, rep: &mut Replication, name: &str, data:
                 Ok((oid, Pose { pos: t.position, rot: t.rotation, scale: t.scale }))
             })?;
             rep.numbers.insert(node, index);
-            let owner = data.get("owner").and_then(Json::as_u64).and_then(|o| u32::try_from(o).ok()).unwrap_or(spark_net::HOST);
-            let owned = owner == my_id;
-            rep.received.insert(index, Received::new(oid, incarnation, pose, owner, owned));
+            rep.received.insert(index, Received { sync, always, bodies, ..Received::new(oid, incarnation, pose, owner, owner == my_id) });
         }
         OWNER => {
             let index = data.get("index").and_then(Json::as_u64).and_then(|v| u16::try_from(v).ok());
@@ -69,6 +89,18 @@ pub(crate) fn client_message(lua: &Lua, rep: &mut Replication, name: &str, data:
             {
                 obj.owner = owner;
                 obj.owned = owner == my_id;
+            }
+        }
+        SPAWNED => {
+            let mut gone: Vec<u16> = rep.received.iter().filter(|(_, r)| r.stale).map(|(&i, _)| i).collect();
+            gone.sort_unstable();
+            for index in gone {
+                rep.numbers.retain(|_, i| *i != index);
+                let Some(r) = rep.received.remove(&index) else { continue };
+                if with(lua, |w| Ok(w.scene.contains(r.oid)))? {
+                    crate::object_scripts::before_destroy(lua, r.oid)?;
+                    with(lua, |w| Ok(w.destroy_object(r.oid)))?;
+                }
             }
         }
         DESPAWN => {
@@ -95,12 +127,17 @@ pub(crate) fn client_states(lua: &Lua, rep: &mut Replication, bytes: &[u8]) -> L
     let correction = tag == CORRECTION_TAG;
     let acknowledgement = tag == ACK_TAG;
     let snap = rep.snap_distance as f32;
+    rep.follow_origin(lua)?;
     for StateEntry { index, incarnation, pos, rot, scale, fields, ack } in entries {
         let Some(obj) = rep.received.get_mut(&index) else { continue };
         let expected = if acknowledgement || correction { obj.owner_epoch } else { obj.incarnation };
         if expected != incarnation {
             continue;
         }
+        let pos = match pos {
+            Some(pos) => Some(near(pos, offset_of(lua, obj.oid)?)),
+            None => None,
+        };
         if acknowledgement {
             // Only the body this client owns; an acknowledgement of anything else is not ours.
             if !obj.owned {
@@ -323,6 +360,7 @@ pub(crate) fn client_send_owned(lua: &Lua, rep: &mut Replication, net: &mut spar
         return Ok(());
     }
     rep.last_own_send = Some(now);
+    rep.follow_origin(lua)?;
     let tick = net.tick();
     // Move numbers start at 1: the host's acknowledgement uses 0 for "no move applied yet".
     rep.next_sequence = rep.next_sequence.wrapping_add(1);
@@ -340,7 +378,13 @@ pub(crate) fn client_send_owned(lua: &Lua, rep: &mut Replication, net: &mut spar
                 count = 0;
             }
             encode_entry_header(&mut m, index, incarnation, POS | ROT);
-            encode_transform(&mut m, POS | ROT, mm(o.transform.position), quat16(o.transform.rotation), Vec3::ONE);
+            encode_transform(
+                &mut m,
+                POS | ROT,
+                mm(o.transform.position, spark_core::origin::offset(w, oid)),
+                quat16(o.transform.rotation),
+                Vec3::ONE,
+            );
             predicted.push((index, Pose { pos: o.transform.position, rot: o.transform.rotation, scale: o.transform.scale }));
             count += 1;
         }
@@ -358,13 +402,14 @@ pub(crate) fn client_send_owned(lua: &Lua, rep: &mut Replication, net: &mut spar
         messages.push(m);
     }
     for message in messages {
-        net.send_raw(spark_net::HOST, &message, spark_net::Channel::Unreliable).map_err(|e| rt(format!("net: {e}")))?;
+        net.post(spark_net::HOST, &message, spark_net::Channel::Unreliable);
     }
     Ok(())
 }
 
 /// Smooth owner corrections locally and sample the other objects on the delayed host clock.
 pub(crate) fn client_frame(lua: &Lua, rep: &mut Replication, host_tick: f64, rate: f64) -> LuaResult<()> {
+    rep.follow_origin(lua)?;
     let at = host_tick - rep.interpolation * rate;
     let interval = rate / rep.send_rate.max(0.5);
     let speed = rep.correction_speed as f32;

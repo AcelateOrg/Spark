@@ -10,7 +10,8 @@
 //! - the scene: every slot with its generation (so an [`ObjectId`] taken before the snapshot resolves again and one
 //!   taken after it does not), each object's name, transform, bounds, visibility, tags, script (path and props), node
 //!   id, parent link, child order, root order, mesh and LOD list, material, body, 2D body, light, particle emitter spec, animator
-//!   state machine, camera component, interpolation state and the transient flag; the free list; the script order
+//!   state machine, camera component, vehicle, spline, decal, reflection probe, water, foliage, hair, camera rig, fracture and
+//!   navigation components, interpolation state and the transient flag; the free list; the script order
 //!   (`scripted`, `script_seq`, `script_epoch`) and the camera node order; and the scene camera, sun, ambient,
 //!   background, fog and sky;
 //! - the world: [`Time`] (every field, including `frame` and `elapsed`), the 3D and 2D physics settings a game can
@@ -50,7 +51,7 @@
 //! # File layout
 //!
 //! 8 magic bytes (SPKSNAP and a NUL), the format as a little-endian u32, then the payload
-//! as bincode 2 with serde and the standard configuration. The v1 payload is unchanged.
+//! as bincode 2 with serde and the standard configuration. The payload belongs to one version of the engine.
 //! Version 2 adds authored terrain, v3 sparse animation layers and v4 independent fabric
 //! colors/maps. Version 5 adds per-map sheen UV transforms. Write the oldest applicable version. All tables share one decode budget,
 //! so a corrupt file cannot make the reader
@@ -66,7 +67,7 @@ use std::path::Path;
 
 use glam::{Quat, Vec2, Vec3};
 use serde::{Deserialize, Serialize};
-use spark_reflect::Value;
+use spark_reflect::{Reflect, Value};
 use spark_types::material::wire::SheenTable;
 
 use crate::anim_graph::{AnimMachine, AnimMarker, BlendSample, BlendSpace, EventArg, MachineState, MachineTransition, StateLayer};
@@ -77,7 +78,7 @@ use crate::material::{Material, TextureTransform};
 use crate::mesh::Aabb;
 use crate::node_id::NodeId;
 use crate::physics::{Body, BodyKind, ColliderPart, Shape};
-use crate::physics2d::{Body2d, ColliderPart2d, Shape2d};
+use crate::physics2d::{Body2d, ColliderPart2d, Outline2d, Shape2d};
 use crate::scene::{Fog, Interp, Light, LightKind, Object, ObjectId, ScriptComponent, Sky, Sun, Transform};
 use crate::ui::{Rect, WidgetInfo, WidgetStyle};
 use crate::world::World;
@@ -103,6 +104,9 @@ const MAGIC: [u8; 8] = *b"SPKSNAP\0";
 
 /// Magic, then the format version: [`ONE`] `u32` little-endian.
 const HEADER_LEN: usize = MAGIC.len() + 4;
+/// Set in the format number of a file that ends with the origin of its world.
+const MOVED: u32 = 0x100;
+const ORIGIN_LEN: usize = 12;
 
 /// Largest snapshot accepted or written: 8 MiB. A corrupt header that claims more is refused before any read.
 const MAX_BYTES: usize = 8 * 1024 * 1024;
@@ -182,6 +186,8 @@ pub struct Snapshot {
     terrains: Result<terrain::TerrainTable, SnapshotError>,
     // Local lifetimes, not simulation state. Neither wire data nor equality includes these leases.
     cloth: crate::assets::ClothCheckpoint,
+    /// Where the origin of the world was. A file has it at its end, and only when it had moved ([`MOVED`]).
+    origin: crate::Vec3,
 }
 
 impl PartialEq for Snapshot {
@@ -191,6 +197,7 @@ impl PartialEq for Snapshot {
             && self.objects == other.objects
             && self.payload == other.payload
             && self.terrains == other.terrains
+            && self.origin == other.origin
     }
 }
 
@@ -257,7 +264,7 @@ impl Snapshot {
     fn encoded_len(&self) -> Result<usize, SnapshotError> {
         let mut size = bincode::enc::write::SizeWriter::default();
         self.write_payload(&mut size)?;
-        Ok(HEADER_LEN + size.bytes_written)
+        Ok(HEADER_LEN + size.bytes_written + if self.origin == crate::Vec3::ZERO { 0 } else { ORIGIN_LEN })
     }
 
     /// The raw wire form, including snapshots too large for a file. Use [`Self::save`] for a loadable checkpoint.
@@ -283,7 +290,13 @@ impl Snapshot {
         }
         let mut out = vec![0; len];
         out[..MAGIC.len()].copy_from_slice(&MAGIC);
-        let version = self.write_payload(bincode::enc::write::SliceWriter::new(&mut out[HEADER_LEN..]))?;
+        let mut version = self.write_payload(bincode::enc::write::SliceWriter::new(&mut out[HEADER_LEN..]))?;
+        if self.origin != crate::Vec3::ZERO {
+            version |= MOVED;
+            for (to, from) in out[len - ORIGIN_LEN..].as_chunks_mut::<4>().0.iter_mut().zip(self.origin.to_array()) {
+                to.copy_from_slice(&from.to_le_bytes());
+            }
+        }
         out[MAGIC.len()..HEADER_LEN].copy_from_slice(&version.to_le_bytes());
         Ok(out)
     }
@@ -307,9 +320,35 @@ impl Snapshot {
         if bytes[..MAGIC.len()] != MAGIC {
             return Err(SnapshotError::corrupt(format!("not a {SCHEMA} file: the magic bytes are not SPKSNAP")));
         }
-        let version = u32::from_le_bytes([bytes[8], bytes[9], bytes[10], bytes[11]]);
+        let mut version = u32::from_le_bytes([bytes[8], bytes[9], bytes[10], bytes[11]]);
+        let mut origin = crate::Vec3::ZERO;
+        let mut bytes = bytes;
+        if version & MOVED != 0
+            && let Some((rest, tail)) = bytes.split_last_chunk::<ORIGIN_LEN>()
+            && rest.len() >= HEADER_LEN
+        {
+            let at = |i: usize| f32::from_le_bytes([tail[i], tail[i + 1], tail[i + 2], tail[i + 3]]);
+            origin = crate::Vec3::new(at(0), at(4), at(8));
+            if !origin.is_finite() {
+                return Err(SnapshotError::corrupt("the origin of the world is not a number"));
+            }
+            version &= !MOVED;
+            bytes = rest;
+        }
         let body = &bytes[HEADER_LEN..];
         let config = bincode::config::standard().with_limit::<MAX_BYTES>();
+        let this_build = env!("CARGO_PKG_VERSION");
+        // The payload is positional and changes with the engine. Its first field names the build that wrote it, so a
+        // snapshot of another version says so instead of failing as corrupt.
+        if let Ok((build, _)) = bincode::serde::decode_from_slice::<String, _>(body, bincode::config::standard().with_limit::<256>())
+            && build != this_build
+            && build.split('.').count() >= 3
+            && build.starts_with(|c: char| c.is_ascii_digit())
+        {
+            return Err(SnapshotError::other_build(format!(
+                "a snapshot from a different Spark build: it was taken by Spark {build}, this build is {this_build}; save a new snapshot"
+            )));
+        }
         type Layers = Vec<(usize, usize, Vec<StateLayer>)>;
         type Transforms = Vec<(usize, [TextureTransform; 2])>;
         type FabricPayload = (Payload, Option<terrain::TerrainTable>, Layers, SheenTable);
@@ -339,7 +378,6 @@ impl Snapshot {
         if read != bytes.len() - HEADER_LEN {
             return Err(SnapshotError::corrupt("trailing bytes after the snapshot payload"));
         }
-        let this_build = env!("CARGO_PKG_VERSION");
         if payload.engine_version != this_build {
             return Err(SnapshotError::other_build(format!(
                 "a snapshot from a different Spark build: it was taken by Spark {}, this build is {this_build}; save a new snapshot",
@@ -403,7 +441,7 @@ impl Snapshot {
                 if let Some(machine) = slot.object.as_ref().and_then(|o| o.animator.as_ref())
                     && machine.states.iter().any(|state| !state.layers.is_empty())
                 {
-                    anim_from_snap(machine).check().map_err(SnapshotError::corrupt)?;
+                    anim_from_snap(machine)?.check().map_err(SnapshotError::corrupt)?;
                 }
             }
         }
@@ -419,6 +457,7 @@ impl Snapshot {
             payload,
             terrains: Ok(terrains),
             cloth: Default::default(),
+            origin,
         })
     }
 
@@ -436,6 +475,9 @@ impl Snapshot {
 
     /// Reads the snapshot in `path`. Too small a file is a corrupt snapshot, not an empty one.
     pub fn load(path: &Path) -> Result<Snapshot, SnapshotError> {
+        if let Some(bytes) = crate::web_disk::read(path) {
+            return Snapshot::from_bytes(&bytes);
+        }
         let metadata = std::fs::symlink_metadata(path)
             .map_err(|error| SnapshotError::corrupt(format!("cannot read '{}': {error}", path.display())))?;
         if !metadata.is_file() {
@@ -555,7 +597,15 @@ impl World {
         let payload = capture(self, &mut cloth);
         let objects = payload.scene.slots.iter().filter(|slot| slot.object.is_some()).count();
         let terrains = terrain::TerrainTable::capture(self, payload.scene.slots.len());
-        Snapshot { frame: self.time.frame, engine_version: env!("CARGO_PKG_VERSION").to_string(), objects, payload, terrains, cloth }
+        Snapshot {
+            frame: self.time.frame,
+            engine_version: env!("CARGO_PKG_VERSION").to_string(),
+            objects,
+            payload,
+            terrains,
+            cloth,
+            origin: self.origin.at(),
+        }
     }
 
     /// Puts a snapshot back: the scene (objects at their old slots and generations, node ids, scripts, camera and
@@ -571,6 +621,8 @@ impl World {
         if !self.terrain_rewind_fits(terrains.len(), plan.root_seq) {
             return Err(SnapshotError::corrupt("not enough handles for restored terrain helpers"));
         }
+        // What the snapshot does not hold (sounds, routes, water made by a script) goes along to its origin.
+        crate::origin::move_to(self, snapshot.origin);
         apply_restore(self, &snapshot.payload, plan, terrains);
         Ok(())
     }
@@ -831,6 +883,7 @@ struct ObjectSnap {
     lod: Vec<(f32, u32)>,
     #[serde(with = "spark_types::material::wire")]
     material: Material,
+    material_extra: Option<spark_types::material::wire::Extra>,
     visible: bool,
     body: Option<BodySnap>,
     body2d: Option<Body2dSnap>,
@@ -847,6 +900,8 @@ struct ObjectSnap {
     local_bounds: Aabb,
     interp: Option<InterpSnap>,
     transient: bool,
+    /// The [`VALUE_COMPONENTS`] it has.
+    components: Vec<(String, ValueSnap)>,
 }
 
 /// The script component: its path and the values of its props (the ones it started with).
@@ -898,6 +953,7 @@ struct CameraSnap {
     near: f32,
     far: f32,
     ortho: Option<f32>,
+    layers: u32,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
@@ -905,6 +961,7 @@ struct SunSnap {
     direction: [f32; 3],
     color: Color,
     intensity: f32,
+    layers: u32,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
@@ -969,6 +1026,7 @@ enum ShapeSnap {
     Sphere { radius: f32 },
     Capsule { radius: f32, height: f32 },
     Cylinder { radius: f32, height: f32 },
+    Convex { pieces: u32 },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
@@ -994,22 +1052,29 @@ struct BodySnap {
     linear_damping: f32,
     angular_damping: f32,
     ccd: bool,
+    solver_iterations: u32,
     velocity: [f32; 3],
     angular_velocity: [f32; 3],
     impulse: [f32; 3],
     torque_impulse: [f32; 3],
     force: [f32; 3],
+    /// The rest of the component by the names of its fields.
+    more: Vec<(String, ValueSnap)>,
 }
 
+/// Fields of a body that a snapshot keeps as values, when they are not at their defaults.
+const BODY_VALUES: [&str; 5] = ["surface", "conveyor", "one_way", "climbable", "zone"];
+
 /// [`Shape2d`].
-#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 enum Shape2dSnap {
     Box { size: [f32; 2] },
     Circle { radius: f32 },
     Capsule { radius: f32, height: f32 },
+    Polygon { points: Vec<[f32; 2]> },
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 struct Collider2dSnap {
     shape: Shape2dSnap,
     position: [f32; 2],
@@ -1031,6 +1096,7 @@ struct Body2dSnap {
     linear_damping: f32,
     angular_damping: f32,
     ccd: bool,
+    solver_iterations: u32,
     velocity: [f32; 2],
     angular_velocity: f32,
     impulse: [f32; 2],
@@ -1042,6 +1108,7 @@ struct Body2dSnap {
 enum LightKindSnap {
     Point,
     Spot { angle: f32, softness: f32 },
+    Rect { width: f32, height: f32 },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
@@ -1051,6 +1118,10 @@ struct LightSnap {
     intensity: f32,
     range: f32,
     shadows: bool,
+    layers: u32,
+    cookie: Option<u32>,
+    profile: Option<u32>,
+    baked: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
@@ -1061,7 +1132,7 @@ enum EmitSnap {
 }
 
 /// [`ParticleSpec`]: the emitter component, including the seed that makes its particles reproducible.
-#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 struct ParticleSnap {
     rate: f32,
     life: [f32; 2],
@@ -1081,7 +1152,31 @@ struct ParticleSnap {
     max: u32,
     duration: Option<f32>,
     seed: u32,
+    /// The rest of the component by the names of its fields.
+    more: Vec<(String, ValueSnap)>,
 }
+
+/// Fields of an emitter that a snapshot keeps as values, when they are not at their defaults.
+const EMITTER_VALUES: [&str; 8] = ["size_curve", "colors", "style", "lit", "forces", "collide", "children", "light"];
+/// Components that a snapshot keeps as values.
+const VALUE_COMPONENTS: [&str; 16] = [
+    "sequence",
+    "sound",
+    "soft_body",
+    "blocks",
+    "solid",
+    "vehicle",
+    "spline",
+    "decal",
+    "reflection_probe",
+    "water",
+    "foliage",
+    "hair",
+    "camera_rig",
+    "destructible",
+    "nav_agent",
+    "nav_obstacle",
+];
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 struct CameraNodeSnap {
@@ -1089,6 +1184,7 @@ struct CameraNodeSnap {
     near: f32,
     far: f32,
     ortho: Option<f32>,
+    layers: u32,
     active: bool,
 }
 
@@ -1100,6 +1196,9 @@ struct AnimSnap {
     transitions: Vec<AnimTransitionSnap>,
     triggers: Vec<String>,
     events: Vec<AnimMarkerSnap>,
+    /// Rules of the bones, as values.
+    constraints: ValueSnap,
+    springs: ValueSnap,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -1109,6 +1208,10 @@ struct AnimStateSnap {
     blend: Option<AnimBlendSnap>,
     speed: f32,
     looping: bool,
+    parent: Option<String>,
+    start: Option<String>,
+    remember: bool,
+    place: Option<[f32; 2]>,
     /// Separate v3 table; older payloads have no trailing state fields.
     #[serde(skip)]
     layers: Vec<StateLayer>,
@@ -1126,6 +1229,7 @@ struct AnimSampleSnap {
     x: f32,
     y: f32,
     clip: String,
+    state: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -1135,7 +1239,9 @@ struct AnimTransitionSnap {
     when: Vec<String>,
     after: Option<f32>,
     fade: f32,
+    inertial: bool,
 }
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 struct AnimMarkerSnap {
     clip: String,
@@ -1216,6 +1322,7 @@ fn capture(world: &World, cloth: &mut crate::assets::ClothCheckpoint) -> Payload
             direction: world.scene.sun.direction.to_array(),
             color: world.scene.sun.color,
             intensity: world.scene.sun.intensity,
+            layers: world.scene.sun.layers,
         },
         ambient: world.scene.ambient,
         background: world.scene.background,
@@ -1285,6 +1392,7 @@ fn camera_snap(camera: &Camera) -> CameraSnap {
         near: camera.near,
         far: camera.far,
         ortho: camera.ortho,
+        layers: camera.layers,
     }
 }
 
@@ -1296,6 +1404,7 @@ fn camera_from_snap(snap: &CameraSnap) -> Camera {
         near: snap.near,
         far: snap.far,
         ortho: snap.ortho,
+        layers: snap.layers,
     }
 }
 
@@ -1308,6 +1417,7 @@ fn object_snap(object: &Object) -> ObjectSnap {
         mesh: object.mesh.map(|mesh| mesh.0),
         lod: object.lod.iter().map(|(distance, mesh)| (*distance, mesh.0)).collect(),
         material: object.material,
+        material_extra: spark_types::material::wire::Extra::capture(&object.material),
         visible: object.visible,
         body: object.body.as_ref().map(body_snap),
         body2d: object.body2d.as_ref().map(body2d_snap),
@@ -1332,6 +1442,13 @@ fn object_snap(object: &Object) -> ObjectSnap {
             rotation: interp.rotation.to_array(),
         }),
         transient: object.transient,
+        components: VALUE_COMPONENTS
+            .iter()
+            .filter_map(|&name| {
+                let value = (crate::registry::registry().component(name)?.get)(object)?;
+                Some((name.to_string(), value_snap(&value)))
+            })
+            .collect(),
     }
 }
 
@@ -1346,12 +1463,23 @@ fn object_from_snap(snap: &ObjectSnap) -> Result<Object, SnapshotError> {
     object.mesh = snap.mesh.map(MeshId);
     object.lod = snap.lod.iter().map(|(distance, mesh)| (*distance, MeshId(*mesh))).collect();
     object.material = snap.material;
+    if let Some(extra) = snap.material_extra {
+        extra.restore(&mut object.material);
+    }
     object.visible = snap.visible;
     object.body = snap.body.as_ref().map(body_from_snap);
     object.body2d = snap.body2d.as_ref().map(body2d_from_snap);
     object.light = snap.light.as_ref().map(light_from_snap);
-    object.emitter = snap.emitter.as_ref().map(particle_from_snap);
-    object.animator = snap.animator.as_ref().map(anim_from_snap);
+    object.emitter = snap.emitter.as_ref().map(particle_from_snap).transpose()?;
+    object.animator = snap.animator.as_ref().map(anim_from_snap).transpose()?;
+    for (name, value) in &snap.components {
+        let component = crate::registry::registry()
+            .component(name)
+            .filter(|c| VALUE_COMPONENTS.contains(&c.name))
+            .ok_or_else(|| SnapshotError::corrupt(format!("an object with an unknown component '{name}'")))?;
+        (component.add)(&mut object, Some(&value_from_snap(value)?))
+            .map_err(|e| SnapshotError::corrupt(format!("the {name} of an object: {e}")))?;
+    }
     object.script = match &snap.script {
         Some(script) => Some(ScriptComponent {
             path: script.path.clone(),
@@ -1383,7 +1511,13 @@ fn object_from_snap(snap: &ObjectSnap) -> Result<Object, SnapshotError> {
 }
 
 fn body_snap(body: &Body) -> BodySnap {
+    let plain = Body::default();
+    let more = BODY_VALUES.iter().filter_map(|&name| {
+        let value = body.get(name).ok()?;
+        (plain.get(name).ok()? != value).then(|| (name.to_string(), value_snap(&value)))
+    });
     BodySnap {
+        more: more.collect(),
         kind: KindSnap::of(body.kind),
         shape: shape_snap(body.shape),
         colliders: body
@@ -1405,6 +1539,7 @@ fn body_snap(body: &Body) -> BodySnap {
         linear_damping: body.linear_damping,
         angular_damping: body.angular_damping,
         ccd: body.ccd,
+        solver_iterations: body.solver_iterations,
         velocity: body.velocity.to_array(),
         angular_velocity: body.angular_velocity.to_array(),
         impulse: body.impulse.to_array(),
@@ -1414,7 +1549,7 @@ fn body_snap(body: &Body) -> BodySnap {
 }
 
 fn body_from_snap(snap: &BodySnap) -> Body {
-    Body {
+    let mut body = Body {
         kind: snap.kind.back(),
         shape: shape_from_snap(snap.shape),
         colliders: snap
@@ -1436,6 +1571,7 @@ fn body_from_snap(snap: &BodySnap) -> Body {
         linear_damping: snap.linear_damping,
         angular_damping: snap.angular_damping,
         ccd: snap.ccd,
+        solver_iterations: snap.solver_iterations,
         velocity: Vec3::from_array(snap.velocity),
         angular_velocity: Vec3::from_array(snap.angular_velocity),
         impulse: Vec3::from_array(snap.impulse),
@@ -1443,7 +1579,15 @@ fn body_from_snap(snap: &BodySnap) -> Body {
         force: Vec3::from_array(snap.force),
         // Written by the next physics step from the volume the body is in; a snapshot does not restore a wet body.
         in_water: 0.0,
+        ..Body::default()
+    };
+    for (name, value) in &snap.more {
+        let set = value_from_snap(value).map_err(|e| e.to_string()).and_then(|v| body.set(name, v).map_err(|e| e.to_string()));
+        if let Err(e) = set {
+            log::warn!("snapshot: body: {e}");
+        }
     }
+    body
 }
 
 fn shape_snap(shape: Shape) -> ShapeSnap {
@@ -1453,6 +1597,7 @@ fn shape_snap(shape: Shape) -> ShapeSnap {
         Shape::Sphere { radius } => ShapeSnap::Sphere { radius },
         Shape::Capsule { radius, height } => ShapeSnap::Capsule { radius, height },
         Shape::Cylinder { radius, height } => ShapeSnap::Cylinder { radius, height },
+        Shape::Convex { pieces } => ShapeSnap::Convex { pieces },
     }
 }
 
@@ -1463,6 +1608,7 @@ fn shape_from_snap(snap: ShapeSnap) -> Shape {
         ShapeSnap::Sphere { radius } => Shape::Sphere { radius },
         ShapeSnap::Capsule { radius, height } => Shape::Capsule { radius, height },
         ShapeSnap::Cylinder { radius, height } => Shape::Cylinder { radius, height },
+        ShapeSnap::Convex { pieces } => Shape::Convex { pieces },
     }
 }
 
@@ -1485,6 +1631,7 @@ fn body2d_snap(body: &Body2d) -> Body2dSnap {
         linear_damping: body.linear_damping,
         angular_damping: body.angular_damping,
         ccd: body.ccd,
+        solver_iterations: body.solver_iterations,
         velocity: body.velocity.to_array(),
         angular_velocity: body.angular_velocity,
         impulse: body.impulse.to_array(),
@@ -1496,12 +1643,12 @@ fn body2d_snap(body: &Body2d) -> Body2dSnap {
 fn body2d_from_snap(snap: &Body2dSnap) -> Body2d {
     Body2d {
         kind: snap.kind.back(),
-        shape: shape2d_from_snap(snap.shape),
+        shape: shape2d_from_snap(&snap.shape),
         colliders: snap
             .colliders
             .iter()
             .map(|part| ColliderPart2d {
-                shape: shape2d_from_snap(part.shape),
+                shape: shape2d_from_snap(&part.shape),
                 position: Vec2::from_array(part.position),
                 rotation: part.rotation,
             })
@@ -1516,6 +1663,7 @@ fn body2d_from_snap(snap: &Body2dSnap) -> Body2d {
         linear_damping: snap.linear_damping,
         angular_damping: snap.angular_damping,
         ccd: snap.ccd,
+        solver_iterations: snap.solver_iterations,
         velocity: Vec2::from_array(snap.velocity),
         angular_velocity: snap.angular_velocity,
         impulse: Vec2::from_array(snap.impulse),
@@ -1529,14 +1677,19 @@ fn shape2d_snap(shape: Shape2d) -> Shape2dSnap {
         Shape2d::Box { size } => Shape2dSnap::Box { size: size.to_array() },
         Shape2d::Circle { radius } => Shape2dSnap::Circle { radius },
         Shape2d::Capsule { radius, height } => Shape2dSnap::Capsule { radius, height },
+        Shape2d::Polygon { points } => Shape2dSnap::Polygon { points: points.points().iter().map(|p| p.to_array()).collect() },
     }
 }
 
-fn shape2d_from_snap(snap: Shape2dSnap) -> Shape2d {
-    match snap {
+fn shape2d_from_snap(snap: &Shape2dSnap) -> Shape2d {
+    match *snap {
         Shape2dSnap::Box { size } => Shape2d::Box { size: Vec2::from_array(size) },
         Shape2dSnap::Circle { radius } => Shape2d::Circle { radius },
         Shape2dSnap::Capsule { radius, height } => Shape2d::Capsule { radius, height },
+        Shape2dSnap::Polygon { ref points } => {
+            let points: Vec<Vec2> = points.iter().copied().map(Vec2::from_array).collect();
+            Shape2d::Polygon { points: Outline2d::new(&points).unwrap_or_default() }
+        }
     }
 }
 
@@ -1545,11 +1698,16 @@ fn light_snap(light: &Light) -> LightSnap {
         kind: match light.kind {
             LightKind::Point => LightKindSnap::Point,
             LightKind::Spot { angle, softness } => LightKindSnap::Spot { angle, softness },
+            LightKind::Rect { width, height } => LightKindSnap::Rect { width, height },
         },
         color: light.color,
         intensity: light.intensity,
         range: light.range,
         shadows: light.shadows,
+        layers: light.layers,
+        cookie: light.cookie.map(|t| t.0),
+        profile: light.profile.map(|t| t.0),
+        baked: light.baked,
     }
 }
 
@@ -1558,15 +1716,25 @@ fn light_from_snap(snap: &LightSnap) -> Light {
         kind: match snap.kind {
             LightKindSnap::Point => LightKind::Point,
             LightKindSnap::Spot { angle, softness } => LightKind::Spot { angle, softness },
+            LightKindSnap::Rect { width, height } => LightKind::Rect { width, height },
         },
         color: snap.color,
         intensity: snap.intensity,
         range: snap.range,
         shadows: snap.shadows,
+        layers: snap.layers,
+        cookie: snap.cookie.map(TextureId),
+        profile: snap.profile.map(TextureId),
+        baked: snap.baked,
     }
 }
 
 fn particle_snap(spec: &crate::particles::ParticleSpec) -> ParticleSnap {
+    let plain = crate::particles::ParticleSpec::default();
+    let more = EMITTER_VALUES.iter().filter_map(|&name| {
+        let value = spec.get(name).ok()?;
+        (plain.get(name).ok()? != value).then(|| (name.to_string(), value_snap(&value)))
+    });
     ParticleSnap {
         rate: spec.rate,
         life: spec.life,
@@ -1590,11 +1758,12 @@ fn particle_snap(spec: &crate::particles::ParticleSpec) -> ParticleSnap {
         max: spec.max,
         duration: spec.duration,
         seed: spec.seed,
+        more: more.collect(),
     }
 }
 
-fn particle_from_snap(snap: &ParticleSnap) -> crate::particles::ParticleSpec {
-    crate::particles::ParticleSpec {
+fn particle_from_snap(snap: &ParticleSnap) -> Result<crate::particles::ParticleSpec, SnapshotError> {
+    let mut spec = crate::particles::ParticleSpec {
         rate: snap.rate,
         life: snap.life,
         speed: snap.speed,
@@ -1617,19 +1786,27 @@ fn particle_from_snap(snap: &ParticleSnap) -> crate::particles::ParticleSpec {
         max: snap.max,
         duration: snap.duration,
         seed: snap.seed,
+        ..Default::default()
+    };
+    for (name, value) in &snap.more {
+        spec.set(name, value_from_snap(value)?).map_err(|e| SnapshotError::corrupt(format!("the particles of an object: {e}")))?;
     }
+    Ok(spec)
 }
 
 fn camera_node_snap(node: &CameraNode) -> CameraNodeSnap {
-    CameraNodeSnap { fov: node.fov, near: node.near, far: node.far, ortho: node.ortho, active: node.active }
+    CameraNodeSnap { fov: node.fov, near: node.near, far: node.far, ortho: node.ortho, layers: node.layers, active: node.active }
 }
 
 fn camera_node_from_snap(snap: &CameraNodeSnap) -> CameraNode {
-    CameraNode { fov: snap.fov, near: snap.near, far: snap.far, ortho: snap.ortho, active: snap.active }
+    CameraNode { fov: snap.fov, near: snap.near, far: snap.far, ortho: snap.ortho, layers: snap.layers, active: snap.active }
 }
 
 fn anim_snap(machine: &AnimMachine) -> AnimSnap {
+    use spark_reflect::ReflectField;
     AnimSnap {
+        constraints: value_snap(&machine.constraints.to_val()),
+        springs: value_snap(&machine.springs.to_val()),
         initial: machine.initial.clone(),
         states: machine
             .states
@@ -1643,11 +1820,15 @@ fn anim_snap(machine: &AnimMachine) -> AnimSnap {
                     samples: blend
                         .samples
                         .iter()
-                        .map(|sample| AnimSampleSnap { x: sample.x, y: sample.y, clip: sample.clip.clone() })
+                        .map(|sample| AnimSampleSnap { x: sample.x, y: sample.y, clip: sample.clip.clone(), state: sample.state.clone() })
                         .collect(),
                 }),
                 speed: state.speed,
                 looping: state.looping,
+                parent: state.parent.clone(),
+                start: state.start.clone(),
+                remember: state.remember,
+                place: state.place.map(|p| p.to_array()),
                 layers: state.layers.clone(),
             })
             .collect(),
@@ -1660,6 +1841,7 @@ fn anim_snap(machine: &AnimMachine) -> AnimSnap {
                 when: transition.when.clone(),
                 after: transition.after,
                 fade: transition.fade,
+                inertial: transition.inertial,
             })
             .collect(),
         triggers: machine.triggers.clone(),
@@ -1686,8 +1868,12 @@ fn anim_snap(machine: &AnimMachine) -> AnimSnap {
     }
 }
 
-fn anim_from_snap(snap: &AnimSnap) -> AnimMachine {
-    AnimMachine {
+fn anim_from_snap(snap: &AnimSnap) -> Result<AnimMachine, SnapshotError> {
+    use spark_reflect::ReflectField;
+    let broken = |e| SnapshotError::corrupt(format!("the bones of an animator: {e}"));
+    Ok(AnimMachine {
+        constraints: ReflectField::from_val(&value_from_snap(&snap.constraints)?).map_err(broken)?,
+        springs: ReflectField::from_val(&value_from_snap(&snap.springs)?).map_err(broken)?,
         initial: snap.initial.clone(),
         states: snap
             .states
@@ -1701,11 +1887,15 @@ fn anim_from_snap(snap: &AnimSnap) -> AnimMachine {
                     samples: blend
                         .samples
                         .iter()
-                        .map(|sample| BlendSample { x: sample.x, y: sample.y, clip: sample.clip.clone() })
+                        .map(|sample| BlendSample { x: sample.x, y: sample.y, clip: sample.clip.clone(), state: sample.state.clone() })
                         .collect(),
                 }),
                 speed: state.speed,
                 looping: state.looping,
+                parent: state.parent.clone(),
+                start: state.start.clone(),
+                remember: state.remember,
+                place: state.place.map(glam::Vec2::from_array),
                 layers: state.layers.clone(),
             })
             .collect(),
@@ -1718,6 +1908,7 @@ fn anim_from_snap(snap: &AnimSnap) -> AnimMachine {
                 when: transition.when.clone(),
                 after: transition.after,
                 fade: transition.fade,
+                inertial: transition.inertial,
             })
             .collect(),
         triggers: snap.triggers.clone(),
@@ -1741,7 +1932,7 @@ fn anim_from_snap(snap: &AnimSnap) -> AnimMachine {
                     .collect(),
             })
             .collect(),
-    }
+    })
 }
 
 fn widget_snap(widget: &WidgetInfo) -> WidgetSnap {
@@ -2060,7 +2251,12 @@ fn apply_restore(world: &mut World, payload: &Payload, plan: RestorePlan, terrai
     }
     let scene = &payload.scene;
     world.scene.camera = camera_from_snap(&scene.camera);
-    world.scene.sun = Sun { direction: Vec3::from_array(scene.sun.direction), color: scene.sun.color, intensity: scene.sun.intensity };
+    world.scene.sun = Sun {
+        direction: Vec3::from_array(scene.sun.direction),
+        color: scene.sun.color,
+        intensity: scene.sun.intensity,
+        layers: scene.sun.layers,
+    };
     world.scene.ambient = scene.ambient;
     world.scene.background = scene.background;
     world.scene.fog = scene.fog.map(|fog| Fog { color: fog.color, near: fog.near, far: fog.far });

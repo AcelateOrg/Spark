@@ -5,19 +5,27 @@
 //! on background threads; a missing or crashed editor never affects the game.
 
 use std::collections::VecDeque;
+use std::rc::Rc;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use spark_core::{Command, VERSION, World};
+use spark_core::{Command, Game, VERSION, World};
 use spark_devtools::command_json::{command_from_json, command_to_json, needs_token, widen_ints};
+use spark_devtools::debug::{DebugMessage, DebugReply};
 use spark_devtools::{CommandErrorInfo, CommandResult, EditorCommand, GameMessage, Link, PROTOCOL_VERSION, SceneSnapshot, Stats};
 use spark_render::FrameStats;
+use spark_window::winit::window::Window;
+
+use crate::debug_host::Host;
 
 const STATS_EVERY: Duration = Duration::from_millis(100);
 const MIN_SCENE_EVERY: Duration = Duration::from_millis(16);
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(2);
 
 pub(crate) struct Devtools {
-    link: Link<GameMessage, EditorCommand>,
+    link: Rc<Link<GameMessage, EditorCommand>>,
+    /// The script debugger of the game, once it has started.
+    debugger: Option<Rc<Host>>,
     paused: bool,
     /// Frames of logic still to run while paused (`Step`).
     steps: u32,
@@ -52,7 +60,8 @@ impl Devtools {
                 });
                 log::info!("devtools: connected to {addr}");
                 Some(Self {
-                    link,
+                    link: Rc::new(link),
+                    debugger: None,
                     paused: false,
                     steps: 0,
                     scene_every: None,
@@ -72,6 +81,16 @@ impl Devtools {
         }
     }
 
+    /// Connects the debugger of a script game with this link. `wait`: the game loads its scripts when a debugger has
+    /// attached (`--debug`). Call it before `Game::start`.
+    pub fn attach_debugger<G: Game>(&mut self, game: &mut G, window: Option<Arc<Window>>, wait: bool) {
+        if let Some(script) = script_of(game) {
+            let host = Host::new(self.link.clone(), window);
+            script.set_debug_host(host.clone(), wait);
+            self.debugger = Some(host);
+        }
+    }
+
     pub fn paused(&self) -> bool {
         self.paused
     }
@@ -85,7 +104,8 @@ impl Devtools {
 
     /// Applies the editor's commands. Returns whether game logic runs this frame.
     pub fn begin_frame(&mut self, world: &mut World) -> bool {
-        let commands: Vec<EditorCommand> = self.link.drain().collect();
+        let mut commands = self.debugger.as_ref().map(|d| d.drain_later()).unwrap_or_default();
+        commands.extend(self.link.drain());
         for cmd in commands {
             match cmd {
                 EditorCommand::Pause { paused } => {
@@ -119,6 +139,13 @@ impl Devtools {
                     self.link.send_reliable(GameMessage::CommandResult(result));
                 }
                 EditorCommand::Screenshot { request } => self.shots.push(request),
+                EditorCommand::Debug { request, command } => match &self.debugger {
+                    Some(d) => d.push(request, command),
+                    None => {
+                        let reply = DebugReply::Error { text: "this game has no scripts to debug".to_string() };
+                        self.link.send_reliable(GameMessage::Debug { message: DebugMessage::Reply { request, reply } });
+                    }
+                },
                 EditorCommand::Quit => world.quit(),
             }
         }
@@ -247,6 +274,17 @@ impl Devtools {
         if self.link.send(GameMessage::Bye) {
             std::thread::sleep(Duration::from_millis(30));
         }
+    }
+}
+
+fn script_of<G: Game>(game: &mut G) -> Option<&mut spark_script::ScriptGame> {
+    game.as_any_mut()?.downcast_mut()
+}
+
+/// In a frame without game logic: the debugger still answers.
+pub(crate) fn pump_debugger<G: Game>(game: &mut G) {
+    if let Some(script) = script_of(game) {
+        script.pump_debugger();
     }
 }
 
