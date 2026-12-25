@@ -168,6 +168,13 @@ they report, then raise `spark = "..."` in `game.toml`. Moving from an early pre
   unsaved, changes made outside are noticed in projects with very long paths, and units and file sizes follow the chosen
   language.
 - Hair from a `.blend` file is kept when other meshes in it have shape keys.
+- Games with thousands of replicated objects can be joined: they arrive as fast as the connection takes them. An object too
+  large to send is an error at `net.replicate`, not the end of the match for the next player who joins.
+- Objects that move are sent before those that only get a refresh, so they stop in the right place sooner.
+- A player who does not keep up, or leaves at the wrong moment, no longer stops the host. Wrong messages of a player no
+  longer fill the log.
+- `net.join("localhost:7777")` works, and looking up the name of a host no longer holds up a frame.
+- `spark scores` refuses a file it does not understand instead of writing over it.
 
 ## 1.0.1 - 2026-12-22
 
