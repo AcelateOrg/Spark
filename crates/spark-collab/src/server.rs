@@ -84,6 +84,10 @@ impl Server {
         self.known.keys()
     }
 
+    pub fn knows(&self, path: &str) -> bool {
+        self.known.contains_key(path)
+    }
+
     pub fn is_member(&self, who: u32) -> bool {
         self.people.get(&who).is_some_and(|m| m.person.online)
     }

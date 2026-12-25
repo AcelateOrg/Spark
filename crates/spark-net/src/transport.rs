@@ -103,6 +103,10 @@ pub trait Transport: Send {
     fn poll(&mut self, out: &mut Vec<TransportEvent>);
     fn disconnect(&mut self, peer: PeerId, reason: &str);
     fn stats(&self, peer: PeerId) -> Option<LinkStats>;
+    /// Bytes of reliable messages that wait for this peer. More than a few megabytes, and it is too slow.
+    fn queued(&self, _peer: PeerId) -> usize {
+        0
+    }
     /// The key that tells this host from others, on an encrypted transport ([`crate::udp::Udp`]). A client: of the host it
     /// is connected to.
     #[cfg(not(target_arch = "wasm32"))]

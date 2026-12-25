@@ -402,7 +402,7 @@ pub(crate) fn client_send_owned(lua: &Lua, rep: &mut Replication, net: &mut spar
         messages.push(m);
     }
     for message in messages {
-        net.send_raw(spark_net::HOST, &message, spark_net::Channel::Unreliable).map_err(|e| rt(format!("net: {e}")))?;
+        net.post(spark_net::HOST, &message, spark_net::Channel::Unreliable);
     }
     Ok(())
 }

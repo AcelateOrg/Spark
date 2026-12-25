@@ -28,8 +28,9 @@ const MAX_SHAKING_FROM_ONE: usize = 8;
 const PING_EVERY: Duration = Duration::from_millis(500);
 /// Bytes that wait for a slow player; more: it is too slow.
 const MAX_QUEUE_BYTES: usize = 4 * 1024 * 1024;
-/// Messages read from one player in one poll. The session disconnects a player long before.
+/// Messages and bytes read from one player in one poll. The session disconnects a player long before.
 const MAX_MESSAGES_PER_POLL: usize = 4096;
+const MAX_BYTES_PER_POLL: usize = 4 * 1024 * 1024;
 
 type Shaking = MidHandshake<ServerHandshake<TcpStream, NoCallback>>;
 
@@ -148,7 +149,11 @@ impl WebHost {
     fn hear(&mut self, peer: PeerId, now: Instant) -> Option<String> {
         let time = self.millis(now);
         let conn = self.conns.get_mut(&peer)?;
+        let mut taken = 0;
         for _ in 0..MAX_MESSAGES_PER_POLL {
+            if taken > MAX_BYTES_PER_POLL {
+                break;
+            }
             let message = match conn.socket.read() {
                 Ok(message) => message,
                 Err(Error::Io(e)) if e.kind() == ErrorKind::WouldBlock => break,
@@ -163,6 +168,7 @@ impl WebHost {
                 _ => continue,
             };
             conn.stats.bytes_received += bytes.len() as u64;
+            taken += bytes.len();
             match super::read(bytes) {
                 Some(Frame::Packet(channel, data)) => self.events.push(TransportEvent::Packet(peer, channel, data.to_vec())),
                 Some(Frame::Ping(sent)) => {
@@ -226,6 +232,11 @@ impl Transport for WebHost {
         self.conns.get(&peer).map(|c| c.stats)
     }
 
+    fn queued(&self, peer: PeerId) -> usize {
+        // How much waits is not known, only that the system took no more.
+        self.conns.get(&peer).map_or(0, |c| if c.behind { MAX_QUEUE_BYTES } else { 0 })
+    }
+
     fn address(&self, peer: PeerId) -> Option<IpAddr> {
         self.conns.get(&peer).map(|c| c.addr.ip())
     }
@@ -281,6 +292,10 @@ impl Transport for Both {
 
     fn stats(&self, peer: PeerId) -> Option<LinkStats> {
         self.of(peer).stats(peer)
+    }
+
+    fn queued(&self, peer: PeerId) -> usize {
+        self.of(peer).queued(peer)
     }
 
     fn host_key(&self) -> Option<HostKey> {

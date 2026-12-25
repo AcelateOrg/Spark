@@ -7,6 +7,10 @@ use spark_reflect::Value;
 
 /// How deep a value may be nested.
 const MAX_NESTING: usize = 64;
+/// What the lists of a message may take in memory: this, and so many times its length. A value of one byte is dozens of
+/// bytes here, so a message made of nothing else would fill the memory.
+const ROOM: usize = 16 << 20;
+const ROOM_PER_BYTE: usize = 16;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct BadMessage(pub &'static str);
@@ -22,11 +26,12 @@ pub type Read<T> = Result<T, BadMessage>;
 pub struct Reader<'a> {
     bytes: &'a [u8],
     nesting: usize,
+    room: usize,
 }
 
 impl<'a> Reader<'a> {
     pub fn new(bytes: &'a [u8]) -> Self {
-        Self { bytes, nesting: 0 }
+        Self { bytes, nesting: 0, room: ROOM + bytes.len() * ROOM_PER_BYTE }
     }
 
     pub fn take(&mut self, count: usize) -> Read<&'a [u8]> {
@@ -174,6 +179,7 @@ impl<T: Wire> Wire for Vec<T> {
         // Not the claimed size at once: an element is larger in memory than its shortest form here.
         let mut all = Vec::with_capacity(count.min(1024));
         for _ in 0..count {
+            from.room = from.room.checked_sub(size_of::<T>()).ok_or(BadMessage("it takes too much memory"))?;
             all.push(T::get(from)?);
         }
         Ok(all)

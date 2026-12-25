@@ -219,7 +219,9 @@ impl Listener {
                 return false;
             }
             self.next = Some(next + 1);
-            return self.decoder.decode(&[], FRAME, out).is_ok();
+            let done = self.decoder.decode(&[], FRAME, out).is_ok();
+            out.iter_mut().for_each(|s| *s = if s.is_finite() { s.clamp(-1.0, 1.0) } else { 0.0 });
+            return done;
         };
         let next = match self.next {
             Some(next) => next,
@@ -259,6 +261,8 @@ impl Listener {
         if done.is_err() {
             out.fill(0.0);
         }
+        // A packet made up on purpose decodes to a million times the loudest sound.
+        out.iter_mut().for_each(|s| *s = if s.is_finite() { s.clamp(-1.0, 1.0) } else { 0.0 });
         true
     }
 }

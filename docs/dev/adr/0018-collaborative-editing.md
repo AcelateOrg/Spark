@@ -55,6 +55,8 @@ Paths from the network are checked like paths from a script, and more strictly: 
 
 Messages are cut into frames over the reliable channel of `spark-net`, at most 512 KiB on their way, and numbered: what got lost with a link that was dialed again is sent once more. Messages go in front of the parts of files. Who is where goes over the sequenced channel, a few times a second. An editor of another version is refused before anything else is said.
 
+A guest cannot fill the memory of the host. Before the greeting is accepted a message has at most 64 KiB, afterwards 32 MiB (files have their own limit), what is read from a message may take 16 MiB and 16 times its length, and a document that is not a tree is refused. A guest for whom more than 256 MiB wait asks for more than it reads and is sent away.
+
 When the connection is gone, a guest goes on editing. After it is back the host sends the whole document; edits that touch nothing the others changed are sent, otherwise the person decides. When the host leaves, the session is over: every editor keeps its files and its open documents with their unsaved edits.
 
 ## Consequences

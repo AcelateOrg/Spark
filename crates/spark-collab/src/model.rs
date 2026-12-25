@@ -12,7 +12,7 @@ use spark_core::{NodeId, doc::RESERVED_COMPONENTS};
 use spark_reflect::{Reflect, Value};
 
 use crate::order;
-use crate::wire::{Read, Reader, Wire, wire_enum, wire_struct};
+use crate::wire::{BadMessage, Read, Reader, Wire, wire_enum, wire_struct};
 
 /// First step of the path of a component of a node, and of an override of a prefab instance.
 const COMPONENT: &str = "c";
@@ -208,6 +208,10 @@ impl Wire for Model {
         let mut model = Self::empty(Header::get(from)?);
         for item in Vec::<Item>::get(from)? {
             model.place(item.node.id.clone(), Some(Arc::new(item)));
+        }
+        // Nodes in a ring, or below one that is not there: what walks the tree would never end or never find them.
+        if model.in_order().len() != model.len() {
+            return Err(BadMessage("a document is not a tree"));
         }
         let saved = Option::<Header>::get(from)?.map(Arc::new);
         let unsaved = Vec::<(NodeId, Option<Item>)>::get(from)?;

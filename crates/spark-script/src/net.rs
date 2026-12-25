@@ -492,8 +492,8 @@ fn rewind(lua: &Lua, (peer, f, opts): (f64, Function, Option<Table>)) -> LuaResu
         let s = state(lua)?;
         let s = s.borrow();
         let net = s.net.as_ref().filter(|n| n.is_host() && !n.is_closed()).ok_or_else(|| rt("net.rewind: only the host rewinds"))?;
-        if peer == spark_net::HOST {
-            // The host sees the present.
+        if peer == spark_net::HOST || net.is_gone(peer) {
+            // The host sees the present. For someone who left with this message it will do too.
             Vec::new()
         } else {
             let link = net.stats(peer).ok_or_else(|| rt(format!("net.rewind: no player {peer} (players: {:?})", net.peers())))?;
@@ -519,16 +519,25 @@ fn rewind(lua: &Lua, (peer, f, opts): (f64, Function, Option<Table>)) -> LuaResu
 fn from_player(lua: &Lua, from: u32, name: &str, result: LuaResult<()>) -> LuaResult<()> {
     let Err(e) = result else { return Ok(()) };
     let e = e.context(format!("in net.on(\"{name}\")"));
+    {
+        let s = state(lua)?;
+        let s = s.borrow();
+        if !s.net.as_ref().is_some_and(Net::is_host) || s.lab.is_some() {
+            return Err(e);
+        }
+    }
+    complain(lua, from, &e.to_string())
+}
+
+/// Reports what is wrong with the messages of a player.
+fn complain(lua: &Lua, from: u32, why: &str) -> LuaResult<()> {
     let s = state(lua)?;
     let mut s = crate::convert::try_mut(&s, "net")?;
-    if !s.net.as_ref().is_some_and(Net::is_host) || s.lab.is_some() {
-        return Err(e);
-    }
     let count = s.failures.entry(from).or_insert(0);
     *count += 1;
     // A player that sends nonsense every frame must not fill the log either.
     if count.is_power_of_two() {
-        log::error!("net: a message of player {from} failed ({count} so far), the game goes on: {e}");
+        log::error!("net: a message of player {from} failed ({count} so far), the game goes on: {why}");
     }
     Ok(())
 }
@@ -636,7 +645,14 @@ pub(crate) fn dispatch(lua: &Lua) -> LuaResult<()> {
                 let (mut rep, epoch) = take_rep(&s);
                 drop(s);
                 let r = if name == crate::replicate::RPC {
-                    crate::replicate::run_rpc(lua, &rep, from, &data)
+                    match crate::replicate::run_rpc(lua, &rep, from, &data) {
+                        Ok(Some(why)) => {
+                            restore_rep(lua, rep, epoch)?;
+                            complain(lua, from, &why)?;
+                            continue;
+                        }
+                        r => r.map(|_| ()),
+                    }
                 } else if !is_host && from == spark_net::HOST {
                     crate::replicate::client_message(lua, &mut rep, &name, &data, me)
                 } else {

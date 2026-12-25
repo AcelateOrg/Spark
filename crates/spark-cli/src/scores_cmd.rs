@@ -3,11 +3,11 @@
 //! It keeps the best result of every player in memory and in one JSON file, written at most once a second. It speaks
 //! plain HTTP and listens on this computer unless told otherwise: a web server with a certificate stands before it.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{IpAddr, Ipv4Addr, SocketAddr, TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -24,6 +24,9 @@ const BODY: usize = 8 * 1024;
 const PATIENCE: Duration = Duration::from_secs(10);
 /// Requests answered at the same time.
 const CROWD: usize = 64;
+/// ... of them for one address. A web server in front, here or in the same network, asks for
+/// everybody and has no such limit.
+const FROM_ONE: usize = 8;
 /// Players of one board; the worst one leaves.
 const PLAYERS: usize = 100_000;
 const LIMIT: usize = 100;
@@ -48,7 +51,43 @@ struct Board {
 struct Server {
     boards: Mutex<BTreeMap<String, Board>>,
     changed: AtomicBool,
-    busy: AtomicUsize,
+    /// Requests being answered, by address.
+    busy: Mutex<HashMap<IpAddr, usize>>,
+}
+
+/// One of the places for requests; free again when it is dropped.
+struct Seat {
+    server: Arc<Server>,
+    of: IpAddr,
+}
+
+impl Seat {
+    fn take(server: &Arc<Server>, of: IpAddr) -> Option<Self> {
+        let of = of.to_canonical();
+        let mut busy = server.busy.lock().unwrap_or_else(|e| e.into_inner());
+        let mine = busy.get(&of).copied().unwrap_or(0);
+        let near = match of {
+            IpAddr::V4(ip) => ip.is_loopback() || ip.is_private(),
+            IpAddr::V6(ip) => ip.is_loopback() || ip.is_unique_local(),
+        };
+        if busy.values().sum::<usize>() >= CROWD || (mine >= FROM_ONE && !near) {
+            return None;
+        }
+        busy.insert(of, mine + 1);
+        Some(Self { server: server.clone(), of })
+    }
+}
+
+impl Drop for Seat {
+    fn drop(&mut self) {
+        let mut busy = self.server.busy.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(n) = busy.get_mut(&self.of) {
+            *n -= 1;
+            if *n == 0 {
+                busy.remove(&self.of);
+            }
+        }
+    }
 }
 
 type Answer = Result<Value, (u16, String)>;
@@ -108,7 +147,13 @@ fn load(path: &Path) -> Result<Value, String> {
 
 fn read_board(low: bool, saved: &Value) -> Result<Board, String> {
     let mut board = Board { low, lines: Vec::new() };
-    for l in saved.as_array().into_iter().flatten() {
+    // Taking something else for an empty board would write over it.
+    let lines = match saved {
+        Value::Null => &[][..],
+        Value::Array(lines) => lines,
+        _ => return Err("not a list of results".into()),
+    };
+    for l in lines {
         let text = |key: &str| l[key].as_str().map(str::to_string).ok_or_else(|| format!("a line without '{key}'"));
         let score = l["score"].as_f64().ok_or("a line without 'score'")?;
         let time = l["time"].as_u64().unwrap_or(0);
@@ -190,7 +235,7 @@ fn answer(server: &Server, method: &str, target: &str, body: &[u8]) -> Answer {
     }
 }
 
-/// Reads until the deadline, however slowly the bytes come.
+/// Reads and writes until the deadline, however slowly the bytes go.
 struct Patient<'a> {
     stream: &'a TcpStream,
     until: Instant,
@@ -204,6 +249,22 @@ impl Read for Patient<'_> {
         }
         self.stream.set_read_timeout(Some(left))?;
         self.stream.read(buf)
+    }
+}
+
+impl Write for Patient<'_> {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        let left = self.until.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            return Err(std::io::ErrorKind::TimedOut.into());
+        }
+        self.stream.set_write_timeout(Some(left))?;
+        // In pieces: one large write that goes out bit by bit would count its time from the start of each bit.
+        self.stream.write(&buf[..buf.len().min(16 * 1024)])
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        self.stream.flush()
     }
 }
 
@@ -241,41 +302,34 @@ fn hear(stream: &TcpStream, server: &Server) -> std::io::Result<Answer> {
     Ok(answer(server, method, target, &body))
 }
 
-fn say(mut stream: &TcpStream, answer: &Answer) -> std::io::Result<()> {
+fn say(stream: &TcpStream, answer: &Answer) -> std::io::Result<()> {
     let (status, body) = match answer {
         Ok(v) => (200, v.to_string()),
         Err((status, message)) => (*status, json!({ "error": message }).to_string()),
     };
     let word = if status == 200 { "OK" } else { "Error" };
-    stream.set_write_timeout(Some(PATIENCE))?;
-    write!(
-        stream,
+    let text = format!(
         "HTTP/1.1 {status} {word}\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
         body.len()
-    )?;
-    stream.flush()
+    );
+    let mut out = Patient { stream, until: Instant::now() + PATIENCE };
+    out.write_all(text.as_bytes())?;
+    out.flush()
 }
 
 fn serve(listener: &TcpListener, server: &Arc<Server>) -> ! {
     loop {
-        let Ok((stream, _)) = listener.accept() else {
+        let Ok((stream, from)) = listener.accept() else {
             std::thread::sleep(Duration::from_millis(50));
             continue;
         };
-        if server.busy.fetch_add(1, Ordering::AcqRel) >= CROWD {
-            server.busy.fetch_sub(1, Ordering::AcqRel);
-            continue;
-        }
-        let shared = server.clone();
-        let started = std::thread::Builder::new().name("spark scores".into()).spawn(move || {
-            if let Ok(answer) = hear(&stream, &shared) {
+        let Some(seat) = Seat::take(server, from.ip()) else { continue };
+        // Without a thread the seat is dropped with the closure.
+        let _ = std::thread::Builder::new().name("spark scores".into()).spawn(move || {
+            if let Ok(answer) = hear(&stream, &seat.server) {
                 let _ = say(&stream, &answer);
             }
-            shared.busy.fetch_sub(1, Ordering::AcqRel);
         });
-        if started.is_err() {
-            server.busy.fetch_sub(1, Ordering::AcqRel);
-        }
     }
 }
 
@@ -321,7 +375,7 @@ fn start(args: Args) -> Result<(), String> {
         let board = read_board(low, &saved[&name]).map_err(|e| format!("'{}': {name}: {e}", args.path.display()))?;
         boards.insert(name, board);
     }
-    let server = Arc::new(Server { boards: Mutex::new(boards), changed: AtomicBool::new(false), busy: AtomicUsize::new(0) });
+    let server = Arc::new(Server { boards: Mutex::new(boards), changed: AtomicBool::new(false), busy: Mutex::default() });
     // Says now, not after the first result, that the file cannot be written.
     store(&server, &args.path, &mut saved)?;
     let listener = TcpListener::bind(args.address).map_err(|e| format!("cannot listen on {}: {e}", args.address))?;
