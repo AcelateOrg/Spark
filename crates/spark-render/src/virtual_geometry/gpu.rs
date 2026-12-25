@@ -38,7 +38,7 @@ const STEP_BYTES: u64 = 256;
 /// Both times around, both queues.
 const STEPS: u64 = 4;
 /// Storage buffers the busiest stage reads or writes.
-const STORAGE_BUFFERS: u32 = 12;
+const STORAGE_BUFFERS: u32 = 10;
 
 /// What the counters of a frame said, in the order of the shader.
 #[derive(Clone, Copy, Debug, Default)]
@@ -157,10 +157,9 @@ pub(super) struct Gpu {
     spare: Vec<wgpu::Buffer>,
 }
 
-/// Whether the device can do it at all. Everything else, the browser too, draws the stand-in meshes.
+/// Whether the device can do it at all. Everything else draws the stand-in meshes.
 pub(crate) fn supported(limits: &wgpu::Limits) -> bool {
-    !cfg!(target_arch = "wasm32")
-        && limits.max_storage_buffers_per_shader_stage >= STORAGE_BUFFERS
+    limits.max_storage_buffers_per_shader_stage >= STORAGE_BUFFERS
         && limits.max_compute_invocations_per_workgroup >= 64
         && limits.max_compute_workgroup_size_x >= 64
         && limits.max_compute_workgroups_per_dimension >= 65535

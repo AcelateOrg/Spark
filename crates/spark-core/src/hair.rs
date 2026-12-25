@@ -464,6 +464,13 @@ pub(crate) fn update(world: &mut World, dt: f32) {
     }
 }
 
+/// The strands of `id` as lines in the world, root first, with the tint of each: at most `most` of them, which are a thinner
+/// coat of the same form. The graphics card places the strands it draws itself; this is for tools that work without one.
+/// Strands are not kept out of the body here.
+pub fn lines(world: &World, id: ObjectId, most: usize) -> Vec<(Vec<Vec3>, [f32; 3])> {
+    world.hairs.get(id).filter(|h| h.settled && !h.is_empty()).map_or_else(Vec::new, |h| sim::lines(world, h, most))
+}
+
 /// The skin at a point of a triangle: its place, and the axes along the surface, out of it and across.
 /// The shader builds the same one from the same three vertices.
 fn surface(p: [Vec3; 3], n: [Vec3; 3], bary: [f32; 2]) -> (Vec3, Quat) {

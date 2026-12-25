@@ -238,3 +238,20 @@ pub fn pack_vertex(v: &Vertex) -> [Record; 2] {
     let [x, y, z] = v.position.map(f32::to_bits);
     [[x, y, z, snorm16(normal.x) | snorm16(normal.y) << 16], [v.uv[0].to_bits(), v.uv[1].to_bits(), tangent, color]]
 }
+
+/// The vertex of [`pack_vertex`] again, without its tangent.
+pub fn unpack_vertex([a, b]: [Record; 2]) -> Vertex {
+    let side = |bits: u32| f32::from(bits as u16 as i16) / 32767.0;
+    let (x, y) = (side(a[3]), side(a[3] >> 16));
+    let z = 1.0 - x.abs() - y.abs();
+    let fold = (-z).max(0.0);
+    let normal = Vec3::new(x - fold.copysign(x), y - fold.copysign(y), z).normalize_or(Vec3::Y);
+    let [r, g, blue, alpha] = b[3].to_le_bytes().map(|c| f32::from(c) / 255.0);
+    Vertex {
+        position: [a[0], a[1], a[2]].map(f32::from_bits),
+        normal: normal.to_array(),
+        uv: [b[0], b[1]].map(f32::from_bits),
+        color: [r * r, g * g, blue * blue, alpha],
+        ..Vertex::zeroed()
+    }
+}

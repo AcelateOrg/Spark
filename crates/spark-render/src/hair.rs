@@ -147,6 +147,18 @@ pub(crate) struct HairPass {
     epoch: u64,
 }
 
+/// The strands of an object as they stand in this frame, for the rays.
+pub(crate) struct PlacedStrands<'a> {
+    pub(crate) version: u64,
+    /// Changes with the pose.
+    pub(crate) key: u64,
+    pub(crate) total: u32,
+    pub(crate) placed: u32,
+    pub(crate) points: u32,
+    pub(crate) points_buffer: &'a wgpu::Buffer,
+    pub(crate) roots: &'a wgpu::Buffer,
+}
+
 fn storage(device: &wgpu::Device, label: &str, size: u64) -> wgpu::Buffer {
     device.create_buffer(&wgpu::BufferDescriptor {
         label: Some(label),
@@ -263,6 +275,19 @@ impl HairPass {
             tiles: Vec::new(),
             epoch: 0,
         }
+    }
+
+    pub(crate) fn strands(&self, id: ObjectId) -> Option<PlacedStrands<'_>> {
+        let s = self.objects.get(&id).filter(|s| s.placed[0] > 0)?;
+        Some(PlacedStrands {
+            version: s.version,
+            key: s.key,
+            total: s.total,
+            placed: s.placed[0],
+            points: s.points,
+            points_buffer: &s.poses[s.now],
+            roots: &s.roots,
+        })
     }
 
     fn view_group(&self, device: &wgpu::Device, points: &wgpu::Buffer, before: &wgpu::Buffer, roots: &wgpu::Buffer) -> wgpu::BindGroup {
@@ -413,7 +438,9 @@ impl Renderer {
             let in_view =
                 share > 0.0 && layers & view.camera.layers != 0 && !outside_frustum(&(view.view_proj * model), &bounds) && !hidden();
             let casts = share > 0.0 && hair.spec.cast_shadow;
-            if !in_view && !casts {
+            // Rays also meet what is behind the camera.
+            let traced = share > 0.0 && !view.extra && self.rays().any();
+            if !in_view && !casts && !traced {
                 continue;
             }
             if !pass.objects.get(&id).is_some_and(|s| s.version == hair.groom.version) {

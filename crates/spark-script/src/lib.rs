@@ -208,6 +208,8 @@ pub struct ScriptGame {
     asset_memory_limit: Option<u64>,
     /// Last seen modification time of every `.wgsl` file loaded by the script (hot reload).
     shader_mtimes: HashMap<PathBuf, Option<SystemTime>>,
+    /// Where the search for changed pictures goes on.
+    next_picture: usize,
     /// Compile error of a hot-reloaded shader (the old version keeps running).
     shader_error: Option<String>,
     /// Files loaded with `require` by the current run (hot reload).
@@ -279,6 +281,7 @@ impl ScriptGame {
             application: application::Settings::default(),
             asset_memory_limit: None,
             shader_mtimes: HashMap::new(),
+            next_picture: 0,
             shader_error: None,
             modules: None,
             timeout: std::time::Duration::from_secs(5),
@@ -804,6 +807,12 @@ impl ScriptGame {
         for file in untimed(|| spark_core::blocks::build::reload(world)) {
             log::info!("blocks reloaded: {file}");
         }
+        for (path, result) in untimed(|| world.assets.refresh_pictures(&mut self.next_picture, PICTURES_A_POLL)) {
+            match result {
+                Ok(()) => log::info!("picture reloaded: {}", path.display()),
+                Err(e) => log::error!("{}: {e} (the previous picture stays)", path.display()),
+            }
+        }
         let files: Vec<(PathBuf, spark_core::ShaderId)> = world.assets.shader_files().map(|(p, id)| (p.to_path_buf(), id)).collect();
         for (path, id) in files {
             // The newest of the shader and the files it includes.
@@ -882,6 +891,8 @@ fn modified(path: &Path) -> Option<SystemTime> {
 
 /// How often the watched files are checked for changes (a few `stat` calls: cheap).
 const POLL_EVERY: Duration = Duration::from_millis(50);
+/// Files of textures and cubemaps looked at each time.
+const PICTURES_A_POLL: usize = 16;
 
 /// Most memory one game's Luau state may use: past it an allocation is a Lua error ("not enough memory"), not an OOM kill.
 const MEMORY_LIMIT: usize = 1 << 30;

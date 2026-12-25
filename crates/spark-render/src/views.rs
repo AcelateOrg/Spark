@@ -36,8 +36,14 @@ pub(crate) struct Shot {
     pub(crate) mirror: Option<u32>,
 }
 
-/// Mirrors keep their state under numbers of their own.
+/// Mirrors keep their state under numbers of their own: this bit, the number of the camera that looks into them
+/// (0 = the main one, else its view + 1) and which of its mirrors it is.
 const MIRROR_VIEWS: u64 = 1 << 63;
+const MIRROR_BITS: u32 = 3;
+
+fn mirror_view(looker: Option<u64>, mirror: u32) -> u64 {
+    MIRROR_VIEWS | looker.map_or(0, |id| id + 1) << MIRROR_BITS | u64::from(mirror)
+}
 
 /// Where the picture of a view goes.
 enum Output<'a> {
@@ -167,9 +173,19 @@ impl Renderer {
         self.begin_level(world);
         self.sync_buffers(world);
         self.run_compute(world);
-        self.draw_mirrors(world)?;
-        let mirrors = self.mirrors.planes.len() as u64;
-        self.views.retain(|id, _| if *id >= MIRROR_VIEWS { *id - MIRROR_VIEWS < mirrors } else { world.views.get(*id).is_some() });
+        self.draw_main_mirrors(world)?;
+        self.view_mirrors.retain(|id, _| world.views.get(*id).is_some_and(|v| v.enabled));
+        self.views.retain(|id, _| {
+            if *id < MIRROR_VIEWS {
+                return world.views.get(*id).is_some();
+            }
+            let number = *id & !MIRROR_VIEWS;
+            let mirrors = match number >> MIRROR_BITS {
+                0 => Some(&self.mirrors),
+                looker => self.view_mirrors.get(&(looker - 1)),
+            };
+            mirrors.is_some_and(|m| number & ((1 << MIRROR_BITS) - 1) < m.planes.len() as u64)
+        });
         if world.views.is_empty() {
             return Ok(());
         }
@@ -210,7 +226,7 @@ impl Renderer {
                 ..Default::default()
             };
             if shot.camera.is_some() {
-                self.draw_view(world, id, shot, size, Output::Picture(&surface, target.format()))?;
+                self.draw_camera(world, (id, view), shot, size, Output::Picture(&surface, target.format()))?;
                 self.mip_gen.generate(&self.device, &self.queue, &target, crate::mips::MipMode::Color);
             }
         }
@@ -248,20 +264,61 @@ impl Renderer {
         drawn.map(|_| ())
     }
 
+    /// Draws one more camera, first what it sees in mirrors.
+    fn draw_camera(
+        &mut self,
+        world: &World,
+        (id, view): (u64, &CameraView),
+        shot: Shot,
+        size: (u32, u32),
+        output: Output,
+    ) -> Result<(), String> {
+        let mut mirrors = self.view_mirrors.remove(&id).unwrap_or_else(|| crate::mirrors::Mirrors::new(&self.device, self.scene_format));
+        // Which surfaces are mirrors is known already.
+        mirrors.known = self.mirrors.known.take();
+        std::mem::swap(&mut self.mirrors, &mut mirrors);
+        let most = if view.mirrors { world.render.mirrors } else { 0 };
+        let drawn = match (shot.camera, shot.internal) {
+            (Some(camera), Some(internal)) => self.draw_mirrors(world, Some(id), (&camera, shot.background), most, size, internal),
+            _ => Ok(()),
+        };
+        let drawn = drawn.and_then(|()| self.draw_view(world, id, shot, size, output));
+        std::mem::swap(&mut self.mirrors, &mut mirrors);
+        self.mirrors.known = mirrors.known.take();
+        self.view_mirrors.insert(id, mirrors);
+        drawn
+    }
+
     /// Draws what the mirrors of the main picture show.
-    fn draw_mirrors(&mut self, world: &World) -> Result<(), String> {
+    fn draw_main_mirrors(&mut self, world: &World) -> Result<(), String> {
         let rs = &world.render;
         let full = (self.width, self.height);
         let part = rs.viewport.map_or([0, 0, full.0, full.1], |rect| pixels(rect, full.0, full.1));
-        let camera = &world.scene.camera;
-        let seen = camera.render_projection(part[2] as f32 / part[3] as f32) * camera.view();
-        let most = if rs.debug_view == spark_core::render::DebugView::Off { rs.mirrors } else { 0 };
-        self.mirrors.plan(world, camera, seen, most);
         let whole = rs.internal_size_at(full.0, full.1, self.scale(rs));
+        let side = |all: u32, part: u32, of: u32| (f64::from(all) * f64::from(part) / f64::from(of.max(1))).round().max(1.0) as u32;
+        let internal = (side(whole.0, part[2], full.0), side(whole.1, part[3], full.1));
+        self.draw_mirrors(world, None, (&world.scene.camera, None), rs.mirrors, (part[2], part[3]), internal)
+    }
+
+    /// Draws what `camera` sees in its mirrors, at most `most` of them. `size` = the picture of the camera, `internal` = its
+    /// 3D image.
+    fn draw_mirrors(
+        &mut self,
+        world: &World,
+        looker: Option<u64>,
+        (camera, background): (&Camera, Option<spark_core::Color>),
+        most: u32,
+        size: (u32, u32),
+        internal: (u32, u32),
+    ) -> Result<(), String> {
+        let rs = &world.render;
+        let seen = camera.render_projection(size.0 as f32 / size.1 as f32) * camera.view();
+        let most = if rs.debug_view == spark_core::render::DebugView::Off { most } else { 0 };
+        self.mirrors.plan(world, camera, seen, most);
         let share = rs.mirror_resolution.clamp(0.1, 1.0);
-        let side = |all: u32, part: u32, of: u32| (all as f32 * part as f32 / of.max(1) as f32 * share).round().max(1.0) as u32;
-        let size = (side(whole.0, part[2], full.0), side(whole.1, part[3], full.1));
-        if self.mirrors.reserve(&self.device, self.scene_format, size) {
+        let side = |all: u32| (all as f32 * share).round().max(1.0) as u32;
+        let internal = (side(internal.0), side(internal.1));
+        if self.mirrors.reserve(&self.device, self.scene_format, internal) {
             self.frame_group_epoch += 1;
         }
         if self.mirrors.planes.is_empty() {
@@ -270,20 +327,23 @@ impl Renderer {
         self.streaming = rs.texture_budget > 0;
         self.sync_assets(&world.assets, world.time.frame);
         self.sync_shaders(&world.assets);
-        let mut encoder = self.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("spark skinning") });
-        self.skin_models(&mut encoder, world, false);
-        self.queue.submit([encoder.finish()]);
+        if looker.is_none() {
+            let mut encoder = self.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("spark skinning") });
+            self.skin_models(&mut encoder, world, false);
+            self.queue.submit([encoder.finish()]);
+        }
         for i in 0..self.mirrors.planes.len() as u32 {
             let shot = Shot {
                 extra: true,
-                camera: Some(crate::mirrors::reflected(&world.scene.camera, &self.mirrors.planes[i as usize])),
+                camera: Some(crate::mirrors::reflected(camera, &self.mirrors.planes[i as usize])),
                 no_effects: true,
-                internal: Some(size),
+                background,
+                internal: Some(internal),
                 defer_ui: true,
                 mirror: Some(i),
                 ..Default::default()
             };
-            self.draw_view(world, MIRROR_VIEWS + u64::from(i), shot, (part[2], part[3]), Output::Mirror(i))?;
+            self.draw_view(world, mirror_view(looker, i), shot, size, Output::Mirror(i))?;
         }
         if let Some(texture) = self.mirrors.texture() {
             // Rougher mirrors look at a smaller level.
@@ -339,7 +399,7 @@ impl Renderer {
                 mirror: None,
             };
             if shot.camera.is_some() {
-                self.draw_view(world, id, shot, (region[2], region[3]), Output::Picture(output, format))?;
+                self.draw_camera(world, (id, view), shot, (region[2], region[3]), Output::Picture(output, format))?;
             }
         }
         let mut encoder = self.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("spark ui") });

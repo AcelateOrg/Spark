@@ -911,6 +911,7 @@ impl Renderer {
             tracer,
             rays_missed: false,
             mirrors,
+            view_mirrors: Default::default(),
             lightmaps,
             clouds: None,
             cloud_view: Default::default(),

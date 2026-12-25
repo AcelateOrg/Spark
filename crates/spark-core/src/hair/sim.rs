@@ -89,11 +89,75 @@ fn size_of(world: &World, origin: &Origin) -> f32 {
     (m.x_axis.truncate().length() + m.y_axis.truncate().length() + m.z_axis.truncate().length()) / 3.0
 }
 
+/// See [`super::lines`]. The same as `shaders/hair/pose.wgsl`, without wind and colliders.
+pub(super) fn lines(world: &World, hair: &Hair, most: usize) -> Vec<(Vec<Vec3>, [f32; 3])> {
+    let Some(surface) = surface_of(world, hair) else { return Vec::new() };
+    let (groom, points) = (&hair.groom, hair.groom.points as usize);
+    let place = hair.frame;
+    let (_, turn, _) = place.to_scale_rotation_translation();
+    let to = Mat3::from_mat4(place).inverse().transpose();
+    let point = |strand: usize, k: usize| Vec3::from_slice(&groom.shape[strand * points + k][..3]);
+    let guide = |g: u32, k: usize| hair.guides[g as usize].points[k];
+    let one = |(i, r): (usize, &super::StrandRoot)| {
+        let loose = r.triangle[0] == NO_TRIANGLE;
+        let (root, axes) = if loose {
+            (place.w_axis.truncate() + turn * (point(i, 0) * hair.scale), turn)
+        } else {
+            let v = r.triangle.map(|v| surface.vertex(v));
+            super::surface(v.map(|v| place.transform_point3(v.0)), v.map(|v| (to * v.1).normalize_or_zero()), r.bary)
+        };
+        let mut line = vec![root];
+        let soft = (1.0 - hair.spec.stiffness.clamp(0.0, 1.0)).powi(2) * 1.6;
+        for k in 1..points {
+            let f = k as f32 / (points - 1) as f32;
+            let last = line[k - 1];
+            if hair.guides.is_empty() {
+                let before = if k == 1 && loose { Vec3::ZERO } else { point(i, k - 1) };
+                let piece = axes * (point(i, k) - before) * hair.scale;
+                let out = if loose { Vec3::ZERO } else { axes * Vec3::Y };
+                let mut way = piece.normalize_or(axes * Vec3::Y) + hair.push * (soft * (0.35 + 0.65 * f));
+                way += out * (0.06 - way.dot(out)).max(0.0);
+                line.push(last + way.normalize_or(axes * Vec3::Y) * piece.length());
+                continue;
+            }
+            let at = k as f32 * r.reach;
+            let (from, near) = ((at as usize).min(points - 2), (at.round() as usize).min(points - 1));
+            let own = point(i, k) * hair.scale;
+            let carried = (0..3).map(|g| {
+                let (id, weight) = (r.guides[g], r.weights[g]);
+                let moved = guide(id, from).lerp(guide(id, from + 1), at - from as f32) - guide(id, 0);
+                (moved + hair.guides[id as usize].turns[near] * own) * weight
+            });
+            line.push(root + carried.sum::<Vec3>());
+        }
+        (line, [0, 8, 16].map(|shift| (r.tint >> shift & 255) as f32 / 255.0))
+    };
+    let lines = groom.roots.iter().take(most).enumerate().map(one);
+    lines.filter(|(line, _)| line.iter().all(|p| p.is_finite())).collect()
+}
+
 /// The vertices of the skin as they are drawn in this frame.
 enum Surface<'a> {
     Bones { base: &'a MeshData, prim: &'a Primitive, weights: &'a [f32], joints: Option<Vec<Mat4>> },
     Mesh(&'a [Vertex]),
     None,
+}
+
+impl Surface<'_> {
+    /// Place and normal in the space of the target.
+    fn vertex(&self, i: u32) -> (Vec3, Vec3) {
+        let i = i as usize;
+        let v = match self {
+            Surface::Bones { base, prim, weights, joints } => {
+                let mut v = base.vertices[i];
+                cpu_vertex(i, &mut v, prim, weights, joints.as_deref());
+                v
+            }
+            Surface::Mesh(vertices) => vertices[i],
+            Surface::None => return (Vec3::ZERO, Vec3::Y),
+        };
+        (Vec3::from_array(v.position), Vec3::from_array(v.normal))
+    }
 }
 
 /// What the threads need to know for one object in one frame.
@@ -121,21 +185,10 @@ impl Frame<'_> {
             // Kept at the size it was grown in.
             return (self.place.w_axis.truncate() + self.turn * (seed.root * self.scale), self.turn);
         }
-        let vertex = |i: u32| {
-            let i = i as usize;
-            let v = match &self.surface {
-                Surface::Bones { base, prim, weights, joints } => {
-                    let mut v = base.vertices[i];
-                    cpu_vertex(i, &mut v, prim, weights, joints.as_deref());
-                    v
-                }
-                Surface::Mesh(vertices) => vertices[i],
-                Surface::None => return (Vec3::ZERO, Vec3::Y),
-            };
-            let normal = Vec3::from_array(v.normal);
-            (self.place.transform_point3(Vec3::from_array(v.position)), normal)
-        };
-        let v = seed.triangle.map(vertex);
+        let v = seed.triangle.map(|i| {
+            let (at, normal) = self.surface.vertex(i);
+            (self.place.transform_point3(at), normal)
+        });
         // Normals go through the inverse transpose: a stretched ball stays a ball to its hair.
         let to = Mat3::from_mat4(self.place).inverse().transpose();
         let (at, axes) = surface(v.map(|v| v.0), v.map(|v| (to * v.1).normalize_or_zero()), seed.bary);

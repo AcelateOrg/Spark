@@ -63,12 +63,16 @@ size (16 million triangles, two million clusters per frame) the allowed error is
 
 Blended and refracting materials (they are sorted by object), baked light (its UVs belong to the original), captures of
 reflection probes, cloth and skinned meshes, `graphics.virtual_geometry = false`, and devices without what the passes need:
-compute, indirect draws and twelve storage buffers per stage. The browser is one of those. There, `spark-clusters` cannot
-build either (it wraps a C++ library), but an imported model brings its stand-in, so the same game runs.
+compute, indirect draws and ten storage buffers per stage. A browser has them on most desktop cards, and there the clusters
+of imported models are drawn like anywhere else. `spark-clusters` cannot build in it (it wraps a C++ library), and pages are
+unpacked on the frame thread, so only a few come in per frame.
 
-Traced rays start from the clusters that are drawn (`ray_surfaces` draws them too) but hit the stand-in: acceleration
-structures of millions of triangles per copy would undo the gain. The table keeps the error of the stand-in, and a ray
-ignores hits nearer to the plane of a triangle than that error, so a surface does not shade itself.
+Traced rays start from the clusters that are drawn (`ray_surfaces` draws them too) but cannot choose clusters while they
+fly, and an acceleration structure per choice and frame would undo the gain. `raytrace/fine.rs` therefore reads one cut
+through the levels per mesh, on another thread: all clusters whose own error is below one number and whose group is rougher.
+Such a cut has no cracks. The number is what the nearest copy may be off (1.5 pixels), raised until the mesh has at most
+600,000 triangles and all meshes together three million. Until it is there rays hit the stand-in. The error of what they hit
+is known, and a ray ignores hits nearer to the plane of a triangle than that, so a surface does not shade itself.
 
 ## Why there is no software rasterizer
 

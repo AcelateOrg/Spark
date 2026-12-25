@@ -104,7 +104,7 @@ supplies their scenarios and reference images. Small codec samples stay beside t
   This compute path needs six storage bindings, not the baseline device minimum.
 - Virtual geometry (`spark-render/src/virtual_geometry`, [ADR 0019](adr/0019-virtual-geometry.md)) draws meshes that have a
   cluster hierarchy. All of it is off until the first such mesh is loaded. It runs compute passes before the shadow maps and
-  once more in the middle of the 3D picture, which is then drawn in two halves. Twelve storage buffers per stage are needed;
+  once more in the middle of the 3D picture, which is then drawn in two halves. Ten storage buffers per stage are needed;
   otherwise the coarse stand-in of the mesh is drawn like any other.
 - Particle streams (`graphics/particle-bursts` in the kit) default to CPU. `burst_gpu` handles
   a single world-space additive shower; overlapping bursts or edits continue on CPU. Persistent
@@ -118,7 +118,7 @@ Each fails explicitly or is counted, never silently.
 
 | Limit | Value |
 |---|---:|
-| Lights per frame | 256 (8 shadow casters); extra lights counted in `lights_dropped`, cluster cuts in `cluster_overflow` |
+| Lights per frame | 256, every one may cast shadows (`graphics.light_shadows`); extra lights counted in `lights_dropped`, cluster cuts in `cluster_overflow` |
 | Collision layers | 32 |
 | Particles per emitter | 20,000 |
 | Navigation cells | 1,000,000 |
@@ -173,7 +173,8 @@ keeps changing gets a smaller cube until it is still. Engine noise uses the PCG 
 `crates/spark-render/src/raytrace` works only on devices with wgpu's experimental ray queries; there `Renderer::tracer` is
 `Some`. `limits.rs` asks for the features only when the adapter has all of them, and `spark-rayquery` holds the one unsafe call. Passes
 before the color pass: `ray_surfaces` (normal and roughness of the solid scene), `ray_scene` (`scene.rs` and `store.rs`: copies of the
-meshes in one storage buffer, a bottom level structure per mesh or skinned model, one top level per frame), `ray_shadows`,
+meshes in one storage buffer, a bottom level structure per mesh or skinned model, one top level per frame; `coats.rs` turns
+posed hair into ribbons in the same buffer, `fine.rs` reads a cut of virtual geometry for it), `ray_shadows`,
 `ray_reflections`, `ray_light` (full-screen passes in `raytrace.wgsl`) and `ray_smoothing` (`smooth.rs`: reprojected average, then blurs
 that stop at edges). Solid surfaces are then drawn with pipelines of `VARIANT_TRACED`, whose frame group has two more bindings
 (`surface_raytrace.wgsl`); where depth, normal or roughness of the traced image do not fit a pixel it falls back to the screen-space path.

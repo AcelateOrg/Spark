@@ -14,7 +14,7 @@ struct Thing {
     color: vec4<f32>,
     glow: vec4<f32>,     // rgb, alpha below which there is a hole
     uv: vec4<f32>,       // tiling, offset
-    surface: vec4<f32>,  // metallic, roughness, how far the true surface can be from these triangles (m)
+    surface: vec4<f32>,  // metallic, roughness, how far the true surface can be from these triangles (m), light lost in a metre of hair
     info: vec4<u32>,     // first word of the vertices, of the indices, pictures (10 bits each), flags and from bit 8 the sharpness of the pictures
 };
 
@@ -31,9 +31,12 @@ struct Thing {
 const SEEN: u32 = 1u;
 const SHADES_SUN: u32 = 2u;
 const SHADES_LAMPS: u32 = 4u;
+// Hair that is seen. It is not in the way of the light from all around: a coat lets that through.
+const SEEN_HAIR: u32 = 8u;
 
 const UNLIT: u32 = 1u;
 const RAW_ORM: u32 = 2u;
+const STRANDS: u32 = 4u;
 
 const TAU: f32 = 6.2831853;
 const VERTEX_WORDS: u32 = 16u;
@@ -220,11 +223,39 @@ fn lamp_light(p: vec3<f32>, n: vec3<f32>, pick: f32) -> vec3<f32> {
     return chosen * (total / chosen_weight);
 }
 
+// Light on a strand of hair, much as `hair_shade` has it without the highlight. `along` = the strand, `lost` = light lost in a
+// metre of hair, `through` = the light that comes through it, `tip` = 0 at the root, 1 at the tip.
+fn strand_light(
+    at: vec3<f32>, dir: vec3<f32>, along: vec3<f32>, tip: f32, base: vec3<f32>, through: vec3<f32>, lost: f32, luck: vec4<f32>,
+) -> vec3<f32> {
+    // A coat darkens with its depth, and strands are too thin and too many to block a single ray fairly: the ray starts as
+    // far ahead as light gets on its way through the hair.
+    let ahead = min(-log(max(1.0 - luck.w, 1e-6)) / max(lost, 1e-3), 0.5) + 0.004;
+    let side = normalize(-dir + along * dot(dir, along) + vec3<f32>(1e-5));
+    let soft = through * sqrt(clamp(base, vec3<f32>(0.0), vec3<f32>(1.0)));
+    var light = lamp_light(at - dir * ahead, side, luck.x) * 0.5 * soft;
+    let to_sun = normalize(-frame.sun_dir.xyz);
+    let wrapped = 0.25 * (1.0 + dot(side, to_sun));
+    if (max(frame.sun_color.r, max(frame.sun_color.g, frame.sun_color.b)) > 0.0
+        && (frame.shadow.x < 0.5 || !is_blocked(at + to_sun * ahead, to_sun, trace.reach.x, SHADES_SUN))) {
+        light = light + frame.sun_color.rgb * cloud_shadow(at) * wrapped * soft;
+    }
+    let ask = around(side, luck.yz);
+    var open = 1.0;
+    if (frame.sky.z > 0.0 && is_blocked(at + ask * 0.004, ask, trace.reach.x, SEEN)) {
+        open = 0.0;
+    }
+    let sky = select(ambient_light(side), ibl_diffuse(side) * frame.sky.z, frame.sky.z > 0.0 && frame.ibl.x > 0.0);
+    let bounced = probe_irradiance(at, side);
+    let closed = mix(1.0, 0.3 + 0.7 * tip, clamp(lost / 60.0, 0.0, 1.0));
+    return light + base * (sky * open + bounced.rgb * bounced.a) * closed;
+}
+
 // The nearest surface along a ray and the light it sends back. `cone` = width of the ray at its start and per metre.
 fn look(start: vec3<f32>, dir: vec3<f32>, cone: vec2<f32>, pixel: vec2<u32>, salt: u32) -> Found {
     var found: Found;
     var rq: ray_query;
-    rayQueryInitialize(&rq, solid_scene, RayDesc(RAY_FLAG_NONE, SEEN, 0.0, trace.reach.x, start, dir));
+    rayQueryInitialize(&rq, solid_scene, RayDesc(RAY_FLAG_NONE, SEEN | SEEN_HAIR, 0.0, trace.reach.x, start, dir));
     while (rayQueryProceed(&rq)) {
         let c = rayQueryGetCandidateIntersection(&rq);
         if (c.kind == RAY_QUERY_INTERSECTION_TRIANGLE && is_solid(c, dir)) {
@@ -252,6 +283,17 @@ fn look(start: vec3<f32>, dir: vec3<f32>, cone: vec2<f32>, pixel: vec2<u32>, sal
     n = select(flat_n, normalize(n), dot(n, n) > 1e-20);
     flat_n = select(flat_n, -flat_n, dot(flat_n, dir) > 0.0);
     n = select(n, -n, dot(n, flat_n) < 0.0);
+    if ((thing.info.w & STRANDS) != 0u) {
+        // Of the two triangles of a piece, one has its second side along the strand, the other the first.
+        let along = normalize(select(side2, side1, (hit.primitive_index & 1u) == 1u) + vec3<f32>(1e-9));
+        let own = word3(c.x + 12u) * w.x + word3(c.y + 12u) * w.y + word3(c.z + 12u) * w.z;
+        let tip = word2(c.x + 6u).x * w.x + word2(c.y + 6u).x * w.y + word2(c.z + 6u).x * w.z;
+        let luck = vec4<f32>(random(pixel, salt), random(pixel, salt + 1u));
+        let lost = fract(luck.x * 61.8 + luck.w);
+        let light = strand_light(start + dir * hit.t, dir, along, tip, own, thing.glow.rgb, thing.surface.w, vec4<f32>(luck.xyz, lost));
+        found.light = min(light, vec3<f32>(BRIGHTEST));
+        return found;
+    }
     let uv0 = word2(c.x + 6u) * thing.uv.xy;
     let uv1 = word2(c.y + 6u) * thing.uv.xy;
     let uv2 = word2(c.z + 6u) * thing.uv.xy;

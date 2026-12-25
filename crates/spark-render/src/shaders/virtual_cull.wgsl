@@ -197,7 +197,7 @@ fn visit(copy: u32, node: u32, queue: u32) {
     let first = atomicAdd(&state[CLUSTERS + p.step.x], group.z);
     let list = p.room.x * 3u + p.step.x * p.room.y;
     for (var i = 0u; i < group.z && first + i < p.room.y; i++) {
-        work[list + first + i] = vec2<u32>(copy, more.w << 5u | i);
+        work[list + first + i] = vec2<u32>(copy, (more.w << 5u) | i);
     }
 }
 
@@ -321,7 +321,7 @@ fn cull(@builtin(global_invocation_id) id: vec3<u32>) {
     if (place >= p.room.z) {
         return;
     }
-    let triangles = about.x >> 8u & 0xffu;
+    let triangles = (about.x >> 8u) & 0xffu;
     let before = atomicAdd(&state[BATCHES + late * p.counts.z + item.mesh.w], triangles);
     visible[place] = vec4<u32>(c.info.z, at, c.info.x, before);
     let counter = COUNTERS + select(2u, 0u, camera);
@@ -406,7 +406,7 @@ fn list(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation_index
         return;
     }
     let v = visible[cluster];
-    let triangles = pages[v.y + 3u].x >> 8u & 0xffu;
+    let triangles = (pages[v.y + 3u].x >> 8u) & 0xffu;
     let first = pages[v.y + 2u].w;
     let batch = items[v.z * 3u + 1u].w;
     let start = atomicLoad(&state[BATCHES + (2u + late) * p.counts.z + batch]) + v.w;
@@ -416,7 +416,7 @@ fn list(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation_index
             return;
         }
         let word = pages[first + t / 4u][t & 3u];
-        let corners = vec3<u32>(word & 127u, word >> 7u & 127u, word >> 14u & 127u) | vec3<u32>(cluster << 7u);
+        let corners = vec3<u32>(word & 127u, (word >> 7u) & 127u, (word >> 14u) & 127u) | vec3<u32>(cluster << 7u);
         if (p.counts.w == 3u) {
             indices[place * 3u] = corners.x;
             indices[place * 3u + 1u] = corners.y;

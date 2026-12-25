@@ -137,7 +137,10 @@ pub struct Renderer {
     pub(crate) tracer: Option<crate::raytrace::Tracer>,
     /// Said once that a game asked for rays in vain.
     pub(crate) rays_missed: bool,
+    /// The mirrors of the camera that is drawn now.
     pub(crate) mirrors: crate::mirrors::Mirrors,
+    /// Those of the other cameras, by the number of the view.
+    pub(crate) view_mirrors: std::collections::HashMap<u64, crate::mirrors::Mirrors>,
     pub(crate) lightmaps: crate::lightmap::Lightmaps,
     /// Made when a game first turns the clouds on.
     pub(crate) clouds: Option<crate::clouds::Kit>,
