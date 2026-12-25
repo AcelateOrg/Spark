@@ -792,16 +792,6 @@ pub const PAGES: &[Page] = &[
         items: &[],
     },
     Page {
-        id: "collaborate",
-        title: "Editing a project together",
-        summary: "Several editors in one project at the same time: a host, an invite, shared scenes and files.",
-        sections: &[section(
-            "Editing a project together",
-            "Host or join a session, what is shared, own undo, locks, merging, lost connections and leaving.",
-        )],
-        items: &[],
-    },
-    Page {
         id: "lint",
         title: "Lint (spark lint)",
         summary: "Static warnings for code that compiles but does nothing: key/action mix-ups, use after destroy, noisy light without TAA and more.",

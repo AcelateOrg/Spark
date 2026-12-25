@@ -210,17 +210,6 @@ impl Extensions {
         self.reload(settings);
     }
 
-    /// Whether a file of the project is an extension that runs, or a module of one, or could become one.
-    pub fn uses(&self, file: &str) -> bool {
-        self.running() && (is_extension(Path::new(file)) || self.items.iter().any(|item| item.host.modules.borrow().contains_key(file)))
-    }
-
-    /// Stops the extensions until the person has answered again.
-    pub fn distrust(&mut self) {
-        self.trusted = None;
-        self.items.clear();
-    }
-
     /// Reads the project again and starts every extension anew.
     pub fn reload(&mut self, settings: &BTreeMap<String, String>) {
         self.items.clear();

@@ -987,7 +987,7 @@ fn draw_row(ui: &mut egui::Ui, ctx: &RowCtx, row: &Row, editing: Option<&mut Ren
 
     let eye_rect = Rect::from_min_max(pos2(rect.right() - EYE, rect.top()), rect.right_bottom());
     let script = script_path(doc, id).filter(|_| width >= 152.0 && editing.is_none());
-    let locked = doc.is_locked(id) || doc.locked_by(id).is_some();
+    let locked = doc.is_locked(id);
     // The lock takes its place next to the eye when it is on, or while the row is under the pointer.
     let shows_lock = locked || (resp.hovered() && width >= 176.);
     let lock_rect = eye_rect.translate(vec2(-EYE + 4., 0.));
@@ -1057,23 +1057,11 @@ fn draw_row(ui: &mut egui::Ui, ctx: &RowCtx, row: &Row, editing: Option<&mut Ren
                 } else {
                     ui.monospace(key);
                 }
-                if let Some(name) = doc.locked_by(id) {
-                    ui.colored_label(theme::WARN, tf("collab.lock_of", &[("name", &name)]));
-                }
-                for peer in doc.peers().iter().filter(|p| p.selected.contains(id)) {
-                    ui.colored_label(peer.colour, &peer.name);
-                }
                 ui.weak(t("hierarchy.keys"));
             }
         });
         let pos = pos2(name_rect.left(), y - galley.size().y * 0.5 - if ctx.filtering { 8. } else { 0. });
         painter.with_clip_rect(name_rect).galley(pos, galley, color);
-    }
-    // Who else works on it.
-    let here: Vec<_> = doc.peers().iter().filter(|p| p.selected.contains(id)).collect();
-    for (at, peer) in here.iter().take(4).enumerate() {
-        let shift = if is_failed { 20.0 } else { 6.0 };
-        painter.circle_filled(pos2(name_right - shift - at as f32 * 9.0, y), 3.5, peer.colour);
     }
     if is_failed {
         theme::symbol(&painter, pos2(name_right - 8.5, y), theme::icon::WARN, 13.0, theme::ERROR);

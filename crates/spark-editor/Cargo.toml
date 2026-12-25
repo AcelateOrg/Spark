@@ -24,7 +24,6 @@ spark-project.workspace = true
 spark-api.workspace = true
 spark-devtools.workspace = true
 # The scene editor: `.scene` / `.prefab` files, and the component registry the inspector is built from.
-spark-collab.workspace = true
 spark-scene.workspace = true
 spark-reflect.workspace = true
 # The viewport panel runs the game in-process and draws it on egui's GPU device.

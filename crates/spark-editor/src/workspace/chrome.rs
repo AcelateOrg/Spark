@@ -474,12 +474,6 @@ impl Workspace {
                     actions.push(Action::ShowTab(Tab::Git));
                 }
             }
-            if let Some((text, trouble)) = self.collab.status() {
-                let color = if trouble { theme::ERROR } else { theme::TEXT_DIM };
-                if clickable(ui, small(format!("{} {text}", icon::PEOPLE), color)).on_hover_text(t("collab.title")).clicked() {
-                    actions.push(Action::ShowTab(Tab::Collab));
-                }
-            }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if ui.available_width() > 355.0 {
                     ui.label(small(format!("{} {}", t("app.name"), crate::VERSION), theme::TEXT_FAINT));
@@ -580,7 +574,6 @@ impl Workspace {
             (icon::BUG, Tab::Debug, "tab.debug"),
             (icon::BREAKPOINT, Tab::Debugger, "debugger.title"),
             (icon::GIT, Tab::Git, "git.title"),
-            (icon::PEOPLE, Tab::Collab, "collab.title"),
             (icon::PREFAB, Tab::Packages, "packages.title"),
             (icon::PROFILER, Tab::Profiler, "tab.profiler"),
             (icon::FIRST_FRAME, Tab::Timeline, "tab.timeline"),

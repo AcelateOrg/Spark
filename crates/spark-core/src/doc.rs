@@ -32,7 +32,7 @@ use std::fmt;
 use spark_reflect::{FieldFlags, FieldType, Reflect, ReflectEnum, ReflectError, TypeInfo, Unit, Value, did_you_mean};
 
 use crate::color::Color;
-use crate::command::{Command, CommandError, ComponentState, MeshDoc, MeshState, NodeDoc, SceneDoc};
+use crate::command::{Command, CommandError, MeshDoc, MeshState, NodeDoc, SceneDoc};
 use crate::material::{MATERIAL_ASSETS, Material};
 use crate::mesh_source::MeshSource;
 use crate::node_id::NodeId;
@@ -243,11 +243,6 @@ impl World {
     /// The live prefab instances: `(root id, instance)`, in no particular order.
     pub fn prefab_instances(&self) -> Vec<(&NodeId, &PrefabInstance)> {
         self.prefabs.map.iter().filter(|(k, _)| self.find_node(k).is_some()).collect()
-    }
-
-    /// The root of the instance this node came with (a root: itself).
-    pub fn prefab_owner(&self, id: &NodeId) -> Option<&NodeId> {
-        self.prefabs.owners.get(id).filter(|root| self.find_node(root).is_some())
     }
 
     /// The instance whose root has this node id.
@@ -825,53 +820,32 @@ pub fn normalize_component(name: &str, v: &Value) -> Result<Value, ComponentErro
 /// (`runtime:...` assets, [`MeshSource::RuntimeOnly`] meshes) so that a save can name them instead of dropping them.
 pub fn capture(world: &mut World) -> SceneFile {
     let roots: Vec<ObjectId> = world.scene.roots();
-    let mut file = capture_roots(world, &roots, true);
-    (file.environment, file.sky_cubemap) = capture_environment(world);
-    file
-}
-
-/// The environment, and the cubemap of its sky by reference.
-pub fn capture_environment(world: &World) -> (Environment, Option<String>) {
-    let mut environment = Environment::of(&world.scene);
-    let cubemap = environment.sky.and_then(|s| s.cubemap).and_then(|c| world.assets.cubemap_ref(c));
+    let mut file = capture_roots(world, &roots);
+    file.environment = Environment::of(&world.scene);
+    file.sky_cubemap = world.scene.sky.and_then(|s| s.cubemap).and_then(|c| world.assets.cubemap_ref(c));
     // A handle that has a reference (a project path or a stable id) is the reference.
-    if let (Some(_), Some(sky)) = (&cubemap, &mut environment.sky) {
+    if let (Some(_), Some(sky)) = (&file.sky_cubemap, &mut file.environment.sky) {
         sky.cubemap = None;
     }
-    (environment, cubemap)
-}
-
-/// The command that gives a world this environment.
-pub fn environment_command(world: &mut World, mut environment: Environment, cubemap: Option<&str>) -> Result<Command, String> {
-    if let (Some(path), Some(sky)) = (cubemap, &mut environment.sky) {
-        sky.cubemap = Some(world.assets.load_cubemap_ref(path)?);
-    }
-    Ok(Command::Restore { node: NodeId::environment(), state: ComponentState::Environment(environment) })
+    file
 }
 
 /// The subtrees of `roots` as a document (no environment): what a host sends to clients when it spawns a networked
 /// object, in the same format as files. A root keeps its parent's node id (the receiver attaches it there when it has
 /// that node). Transient objects are left out, as in [`capture`].
 pub fn capture_subtrees(world: &mut World, roots: &[ObjectId]) -> SceneFile {
-    capture_roots(world, roots, true)
+    capture_roots(world, roots)
 }
 
-/// Exactly these objects as [`capture`] writes them, without what is below them: an editor that knows what an edit
-/// touched does not read the whole scene again.
-pub fn capture_nodes(world: &mut World, objects: &[ObjectId]) -> SceneFile {
-    capture_roots(world, objects, false)
-}
-
-fn capture_roots(world: &mut World, roots: &[ObjectId], below: bool) -> SceneFile {
+fn capture_roots(world: &mut World, roots: &[ObjectId]) -> SceneFile {
     let mut file = SceneFile::new(FileKind::Scene);
-    let wanted: Option<HashSet<NodeId>> = (!below).then(|| roots.iter().filter_map(|oid| world.node_id_of(*oid).cloned()).collect());
     // Live prefab instances: world node id -> (instance root, node in the prefab), and the path of each root.
     let mut member_of = HashMap::new();
     let mut prefab_path: HashMap<NodeId, String> = HashMap::new();
     for (root, inst) in world.prefab_instances() {
         prefab_path.insert(root.clone(), inst.path.clone());
         for (pnode, wid) in &inst.members {
-            if wanted.as_ref().is_none_or(|w| w.contains(wid)) && world.find_node(wid).is_some() {
+            if world.find_node(wid).is_some() {
                 let member = PrefabMember { instance: root.clone(), node: pnode.clone() };
                 member_of.insert(wid.clone(), (member, inst.replaced_components.get(wid).cloned().unwrap_or_default()));
             }
@@ -885,9 +859,7 @@ fn capture_roots(world: &mut World, roots: &[ObjectId], below: bool) -> SceneFil
         obj.transform.position += crate::origin::offset(world, oid);
         let parent = obj.parent().and_then(|p| world.node_id(p));
         // What the engine made for this run is not part of the file, at any depth (with its own children).
-        if below {
-            stack.extend(obj.child_ids().iter().rev().copied().filter(|c| !world.scene[*c].transient));
-        }
+        stack.extend(obj.child_ids().iter().rev().copied().filter(|c| !world.scene[*c].transient));
         let mut node = FileNode::new(id);
         node.parent = parent;
         node.name = obj.name.clone();
@@ -1301,19 +1273,6 @@ fn in_place_steps(world: &mut World, docs: Vec<NodeDoc>, old_roots: &[ObjectId])
         .collect())
 }
 
-/// The commands that give the live node with the id of `node` the components `names` as `node` has them (absent there =
-/// removed). Nothing else of the node changes.
-pub fn component_commands(node: &FileNode, names: &[String], world: &mut World) -> Result<Vec<Command>, InstantiateError> {
-    let mut part = node.clone();
-    part.components.retain(|(name, _)| names.contains(name));
-    let doc = node_doc(&part, world, &mut Vec::new())?;
-    let mut out: Vec<Command> =
-        names.iter().filter_map(|name| doc.component(name)).map(|state| Command::Restore { node: node.id.clone(), state }).collect();
-    // What goes makes room for what comes: a node has one kind of body.
-    out.sort_by_key(|c| !matches!(c, Command::Restore { state, .. } if state.is_absent()));
-    Ok(out)
-}
-
 /// Removes the old objects of a staged replace.
 pub fn finish_replacing(world: &mut World, replaced: Vec<ObjectId>) {
     let retiring = world.assets.retiring.take();
@@ -1342,7 +1301,7 @@ fn release_node_ids(world: &mut World, roots: &[ObjectId]) -> Vec<(ObjectId, Nod
     released
 }
 
-pub(crate) fn node_doc(n: &FileNode, world: &mut World, warnings: &mut Vec<String>) -> Result<NodeDoc, InstantiateError> {
+fn node_doc(n: &FileNode, world: &mut World, warnings: &mut Vec<String>) -> Result<NodeDoc, InstantiateError> {
     let fail = |component: &str, error: ComponentError| InstantiateError::Component {
         node: n.id.clone(),
         component: component.to_string(),

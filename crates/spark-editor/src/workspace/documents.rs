@@ -389,25 +389,6 @@ impl Document {
         true
     }
 
-    /// Someone else saved the file while it has unsaved edits here: both stay when they do not touch the same lines.
-    /// `false` = nothing was merged, the usual way decides.
-    pub(super) fn merge_disk_change(&mut self) -> bool {
-        let Ok(fresh) = Self::load(&self.path) else { return false };
-        let plain = self.tiles.is_none() && self.view.is_none() && !self.conflict;
-        let (Some((base, _)), true) = (&self.saved, plain && self.is_dirty() && fresh.disk_revision != self.disk_revision) else {
-            return false;
-        };
-        let name = self.path.to_string_lossy();
-        let bytes = [base, &self.text, &fresh.text].map(String::as_bytes);
-        let merged = spark_collab::merge::merge(&name, bytes[0], bytes[1], bytes[2], spark_collab::merge::Side::Ours);
-        let Some(text) = merged.filter(|m| m.conflicts == 0).and_then(|m| String::from_utf8(m.bytes).ok()) else { return false };
-        self.text = text;
-        self.crlf = fresh.crlf;
-        self.saved = fresh.saved;
-        self.disk_revision = fresh.disk_revision;
-        true
-    }
-
     pub fn reload(&mut self) -> bool {
         let Ok(fresh) = Self::load(&self.path) else { return false };
         self.replace_from_disk(fresh);

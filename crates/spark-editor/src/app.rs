@@ -31,8 +31,6 @@ pub enum AppAction {
         git: bool,
     },
     CloseProject,
-    /// The welcome screen received a project from other people, who are still connected.
-    OpenShared(PathBuf),
     /// Language / scale / ... changed: apply and save.
     SettingsChanged,
     Quit,
@@ -337,11 +335,7 @@ impl EditorApp {
             }
         }
         // Wait for the requested content, not a placeholder or the first isolated timing sample.
-        let waiting = shot.frame < 60 * 600
-            && match &self.screen {
-                Screen::Workspace(ws) => ws.shot_waiting(shot.frame < 600),
-                Screen::Welcome(hub) => hub.shot_waiting(),
-            };
+        let waiting = matches!(&self.screen, Screen::Workspace(ws) if ws.shot_waiting(shot.frame < 600)) && shot.frame < 60 * 600;
         if waiting {
             shot.ready = None;
             ctx.request_repaint_after(std::time::Duration::from_millis(50));
@@ -544,19 +538,12 @@ impl EditorApp {
             self.quit_origin = ctx.memory(|m| m.focused()).and_then(|id| ctx.read_response(id)).map(|r| (r.id, r.layer_id));
         }
         let action = match &mut self.screen {
-            Screen::Welcome(w) => w.ui(ui, &mut self.settings, &mut self.toasts),
+            Screen::Welcome(w) => w.ui(ui, &mut self.settings),
             Screen::Workspace(ws) => ws.ui(ui, frame.wgpu_render_state(), &mut self.settings, &mut self.toasts),
         };
         match action {
             Some(AppAction::OpenProject(p)) => self.open_project(&p, None),
             Some(AppAction::CreateProject { dir, title, template, git }) => self.create_project(dir, title, template, git),
-            Some(AppAction::OpenShared(p)) => {
-                let collab = if let Screen::Welcome(w) = &mut self.screen { w.take_collab() } else { None };
-                self.open_project(&p, None);
-                if let (Screen::Workspace(ws), Some(collab)) = (&mut self.screen, collab) {
-                    ws.take_collab(collab);
-                }
-            }
             Some(AppAction::CloseProject) => self.close_project(),
             Some(AppAction::SettingsChanged) => self.apply_settings(&ctx),
             Some(AppAction::Quit) => ctx.send_viewport_cmd(egui::ViewportCommand::Close),

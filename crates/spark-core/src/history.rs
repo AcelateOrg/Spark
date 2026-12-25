@@ -243,25 +243,6 @@ impl History {
         self.base_state = self.new_state();
     }
 
-    /// Moves the last step to the redo stack without applying anything: the caller took it back in its own way (a
-    /// document several people edit, where the exact inverse would undo the work of the others too).
-    pub fn step_back(&mut self) -> bool {
-        self.end_group();
-        self.sealed = true;
-        let Some(step) = self.undo.pop() else { return false };
-        self.redo.push(step);
-        true
-    }
-
-    /// The other way round: the last undone step is done again, by the caller.
-    pub fn step_forward(&mut self) -> bool {
-        self.end_group();
-        self.sealed = true;
-        let Some(step) = self.redo.pop() else { return false };
-        self.undo.push(step);
-        true
-    }
-
     /// Reverts the last step. Returns the nodes that changed (empty when there was nothing to undo). On error the
     /// step stays on the undo stack.
     pub fn undo(&mut self, world: &mut World) -> Result<Vec<NodeId>, CommandError> {

@@ -46,7 +46,7 @@ pub use error::{ErrorKind, SaveError, SaveIssue, SceneError};
 pub use migrate::{FORMAT_VERSION, STEPS, Step, migrate_table};
 pub use prefab::{
     ChainLink, Collapsed, FsLoader, MAX_EXPANDED_NODES, PrefabError, PrefabSource, PreviousFiles, Refreshed, collapse, expand,
-    expand_named, expand_reusing, strays,
+    expand_named, strays,
 };
 pub use read::{Loaded, locate_node, parse, read_version};
 pub use reload::{PrefabUpdate, ReloadReport, reload_prefabs, reload_prefabs_with};

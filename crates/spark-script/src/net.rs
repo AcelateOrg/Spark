@@ -82,7 +82,7 @@ impl UserData for NetRef {
         f.add_field_method_get("invite", |lua, _| {
             let s = state(lua)?;
             let s = s.borrow();
-            Ok(s.net.as_ref().and_then(Net::invite).map(|invite| invite.line(spark_net::invite::GAME)))
+            Ok(s.net.as_ref().and_then(Net::invite).map(|invite| invite.line()))
         });
         f.add_field_method_get("reach", |lua, _| {
             let reach = {

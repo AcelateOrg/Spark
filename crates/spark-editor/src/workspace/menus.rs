@@ -100,7 +100,6 @@ pub(crate) fn glyph(cmd: Cmd) -> &'static str {
         C::Step => icon::STEP,
         C::ToggleBreakpoint | C::Debugger => icon::BREAKPOINT,
         C::Git => icon::GIT,
-        C::Collab => icon::PEOPLE,
         C::DebugPause => icon::PAUSE,
         C::DebugContinue | C::RunToCursor => icon::RUN,
         C::StepOver => icon::STEP_OVER,

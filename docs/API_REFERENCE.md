@@ -568,10 +568,6 @@ Generated from `docs/spark.d.luau` for Spark 1.0.2; edit it and run `SPARK_BLESS
 
 [Editor extensions](api/editor-extensions.md) - Scripts that extend the editor: commands, panels, inspector sections, marks and handles in the scene view.
 
-## Editing a project together
-
-[Editing a project together](api/collaborate.md) - Several editors in one project at the same time: a host, an invite, shared scenes and files.
-
 ## Lint (spark lint)
 
 [Lint (spark lint)](api/lint.md) - Static warnings for code that compiles but does nothing: key/action mix-ups, use after destroy, noisy light without TAA and more.

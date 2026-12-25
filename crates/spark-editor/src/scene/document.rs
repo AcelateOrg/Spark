@@ -23,10 +23,8 @@ use spark_scene::{FsLoader, PrefabSource, ReloadReport, collapse, expand_named, 
 mod floor;
 mod overrides;
 mod reparent;
-mod shared;
 mod tools;
 pub use floor::Settle;
-pub(crate) use shared::{Outgoing, Peer};
 pub use tools::{Clipboard, Step};
 
 /// Something the editor can create from its menus.
@@ -260,8 +258,6 @@ pub struct SceneDocument {
     applied: Vec<Command>,
     /// The call of an extension that is running: see [`SceneDocument::begin_script`].
     script: Option<Script>,
-    /// Other people edit it too.
-    shared: Option<shared::Shared>,
 }
 
 /// The label of the undo step a script makes, the state it started from and whether it has changed anything.
@@ -314,7 +310,6 @@ impl SceneDocument {
             warnings: Vec::new(),
             applied: Vec::new(),
             script: None,
-            shared: None,
         }
     }
 
@@ -346,10 +341,6 @@ impl SceneDocument {
 
     /// The file is not what this document last read or wrote (another program, an agent, git).
     pub fn changed_on_disk(&self) -> bool {
-        // The host writes a shared document too.
-        if self.is_shared() {
-            return false;
-        }
         file_tx::read_revision(&self.path).map_or(true, |now| now != self.disk)
     }
 
@@ -376,9 +367,6 @@ impl SceneDocument {
 
     /// Recover the unsaved world without authorizing an overwrite of someone else's saved revision.
     pub fn restore_draft(&mut self, text: &str, base: Option<Revision>) -> Result<(), String> {
-        if self.is_shared() {
-            return self.share_text(text);
-        }
         let mut doc = Self::from_text(&self.root, &self.path, text)?;
         doc.disk = base;
         doc.conflict = base != self.disk;
@@ -465,8 +453,7 @@ impl SceneDocument {
 
     /// Only an external change to the open file can reopen it. Prefab and render dependencies reload in place.
     pub fn disk_change(&self, changes: &HashSet<PathBuf>) -> DiskChange {
-        // A shared document has its own way to every editor.
-        if !changes.contains(&self.path) || self.is_shared() {
+        if !changes.contains(&self.path) {
             return DiskChange::Nothing;
         }
         match file_tx::read_revision(&self.path) {
@@ -508,7 +495,6 @@ impl SceneDocument {
             }
         }
         if self.instances.is_empty() {
-            self.shared_files_changed(false);
             return ReloadReport::default();
         }
         let mut reserved = HashSet::new();
@@ -536,18 +522,12 @@ impl SceneDocument {
             self.instances.extend(registrations);
             self.remember_instances();
             self.after_change();
-            self.shared_files_changed(true);
-        } else {
-            self.shared_files_changed(false);
         }
         report
     }
 
     /// The document differs from the file on disk.
     pub fn is_dirty(&self) -> bool {
-        if let Some(dirty) = self.shared_dirty() {
-            return dirty;
-        }
         self.removed || self.is_edited()
     }
 
@@ -570,9 +550,6 @@ impl SceneDocument {
 
     /// The text of the file for the current state, and what cannot be represented in it (warnings).
     pub fn file_text(&mut self) -> Result<(String, Vec<String>), String> {
-        if let Some(text) = self.shared_text() {
-            return text.map(|text| (text, Vec::new()));
-        }
         let mut captured = capture(&mut self.world);
         captured.kind = self.kind;
         captured.name = self.name.clone();
@@ -594,9 +571,6 @@ impl SceneDocument {
     /// Writes the file (through a temporary file and a rename: a crash leaves the old file or the new one).
     pub fn save(&mut self) -> Result<(), String> {
         let (text, warnings) = self.file_text()?;
-        if self.is_shared() {
-            return self.save_shared(&text);
-        }
         let revision = match file_tx::save(&self.path, self.disk, text.as_bytes()) {
             Ok(revision) => revision,
             Err(e) => {
@@ -621,8 +595,6 @@ impl SceneDocument {
         if path == self.path {
             return self.save();
         }
-        // It is another document now.
-        self.unshare();
         let (old_path, old_kind, old_disk, old_conflict) = (self.path.clone(), self.kind, self.disk.take(), self.conflict);
         self.path = path.to_path_buf();
         self.kind = kind_of(path);
@@ -676,9 +648,8 @@ impl SceneDocument {
         if let Some(isolated) = &mut self.isolated {
             spawned_ids(&done, isolated);
         }
-        self.after_change();
-        self.share_edit(Some(&done), &applied.changed);
         self.applied.push(done);
+        self.after_change();
         Ok(applied.changed)
     }
 
@@ -789,9 +760,6 @@ impl SceneDocument {
     pub fn undo(&mut self) -> Result<Option<String>, String> {
         // Capture the entire group's inverse for live sync even if Ctrl+Z arrived before the agent went idle.
         self.end_group();
-        if self.is_shared() {
-            return self.undo_shared();
-        }
         let Some(step) = self.history.undo_steps().last() else { return Ok(None) };
         let prefab = self.prefab_steps.get(&self.history.state_id()).cloned();
         let label = prefab.as_ref().map_or_else(|| step.label.clone(), |s| s.label.clone());
@@ -807,9 +775,6 @@ impl SceneDocument {
 
     pub fn redo(&mut self) -> Result<Option<String>, String> {
         self.end_group();
-        if self.is_shared() {
-            return self.redo_shared();
-        }
         let Some(step) = self.history.redo_steps().last() else { return Ok(None) };
         let prefab = self.prefab_pre.get(&self.history.state_id()).and_then(|post| self.prefab_steps.get(post)).cloned();
         let label = prefab.as_ref().map_or_else(|| step.label.clone(), |s| s.label.clone());
@@ -1402,7 +1367,6 @@ impl SceneDocument {
         self.note("history.prefab");
         self.prefab_steps.insert(post, PrefabStep { label, path, text, before, after, root: id.clone(), instance: inst });
         self.after_change();
-        self.share_edit(None, &[]);
         Ok(())
     }
 

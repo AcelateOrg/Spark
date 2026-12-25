@@ -12,7 +12,6 @@ import the runner under the name `engine`. The experimental web host wires up it
 
 ```
 spark-cli, spark-editor ──→ spark ─────────┐
-spark-editor ──→ spark-collab ──→ spark-net, spark-scene
 spark-web ────────────────────────────────┴─→ spark-render, spark-window, spark-audio, spark-physics
                                           └─→ spark-script → spark-scene, spark-net, spark-native, spark-discord (optional)
 
@@ -41,11 +40,10 @@ spark-ui, spark-nav → spark-types → spark-reflect → spark-reflect-derive
 | `spark-middleware` | the bridge to FMOD Studio and Wwise: loads their libraries, which the user brings, while the game runs ([ADR 0017](adr/0017-sound-middleware.md)) |
 | `spark-render`, `spark-window`, `spark-audio`, `spark-physics` | device and platform backends |
 | `spark-video` | `.spv` container, pure-Rust decoder/encoder and the playback clock used by `spark-core` |
-| `spark-collab` | several editors on one project ([ADR 0018](adr/0018-collaborative-editing.md)): shared scene documents, files and the session, without GUI |
 | `spark-editor` | egui scene/code/project editor and live link |
 | `spark-cli` | user-facing `spark` commands and MCP server |
 | `spark-scene`, `spark-project`, `spark-api`, `spark-devtools` | file formats, projects/packages, API metadata and live protocol |
-| `spark-net` | networking for games and shared editing, and the ways to a host behind a router: port opening, the meeting server, relaying ([ADR 0020](adr/0020-reaching-a-host.md)) |
+| `spark-net` | networking for games, and the ways to a host behind a router: port opening, the meeting server, relaying ([ADR 0020](adr/0020-reaching-a-host.md)) |
 | `spark-reflect`, `spark-reflect-derive` | reflective components and generated metadata |
 | `spark-discord` | optional rich presence, with no dependency from the core |
 

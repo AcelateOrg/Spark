@@ -64,13 +64,6 @@ pub struct Settings {
     /// The assistant's OpenAI-compatible endpoint (URL, model, name of the key variable; never the key). `None` = the
     /// default (TokenRouter, or `SPARK_AI_BASE_URL` / `SPARK_AI_MODEL`).
     pub ai_endpoint: Option<crate::ai::openai::Endpoint>,
-    /// The name the others see when people edit a project together, and the port a session is hosted on.
-    pub collab_name: String,
-    pub collab_port: u16,
-    /// Whether the router is asked to let that port through, and the meeting server for people behind other routers
-    /// (`host:port`, empty = none).
-    pub collab_open_port: bool,
-    pub collab_server: String,
     /// Retain new fields when opening a newer editor's local configuration.
     #[serde(flatten)]
     pub unrecognized: toml::Table,
@@ -93,10 +86,6 @@ impl Default for Settings {
             recent: Vec::new(),
             layout_profiles: toml::Table::new(),
             ai_endpoint: None,
-            collab_name: String::new(),
-            collab_port: 7788,
-            collab_open_port: true,
-            collab_server: String::new(),
             unrecognized: toml::Table::new(),
         }
     }
@@ -283,10 +272,6 @@ impl Settings {
             projects_dir,
             ai_endpoint,
             unrecognized,
-            collab_name,
-            collab_port,
-            collab_open_port,
-            collab_server,
             recent: _,
             layout_profiles: _,
         } = base;
@@ -303,10 +288,6 @@ impl Settings {
         update(projects_dir, &self.projects_dir, &mut disk.projects_dir)?;
         update(ai_endpoint, &self.ai_endpoint, &mut disk.ai_endpoint)?;
         update(unrecognized, &self.unrecognized, &mut disk.unrecognized)?;
-        update(collab_name, &self.collab_name, &mut disk.collab_name)?;
-        update(collab_port, &self.collab_port, &mut disk.collab_port)?;
-        update(collab_open_port, &self.collab_open_port, &mut disk.collab_open_port)?;
-        update(collab_server, &self.collab_server, &mut disk.collab_server)?;
         // Merge per name, not per catalog. Check the source of a rename too: never resurrect a
         // profile that another editor window already removed or replaced.
         let old = &base.layout_profiles;

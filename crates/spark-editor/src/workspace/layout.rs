@@ -101,11 +101,6 @@ impl Workspace {
         self.poll_debugger(&ctx, toasts);
         self.poll_git(&ctx, toasts);
         self.poll_packages(&ctx, toasts);
-        self.follow_scene(toasts);
-        self.run_collab_steps(settings, toasts);
-        if self.collab.follow.is_some() {
-            ctx.request_repaint();
-        }
         if !self.viewport.play_active() && self.before_play.is_some() {
             self.return_from_play();
         }
@@ -189,11 +184,7 @@ impl Workspace {
                 }
                 continue;
             }
-            let done = match action {
-                Action::Collab(deed) => self.collab_deed(&ctx, deed, settings, toasts),
-                action => self.handle(action, settings, toasts),
-            };
-            if let Some(a) = done {
+            if let Some(a) = self.handle(action, settings, toasts) {
                 result = Some(a);
             }
         }
@@ -324,7 +315,6 @@ impl Workspace {
         }
 
         let changes = self.watcher.as_ref().map(Watcher::changes).unwrap_or_default();
-        self.poll_collab(&changes, toasts);
         if !changes.is_empty() {
             if let Some(super::Dialog::ExportPlan(preview)) = &mut self.dialog {
                 preview.stale = true;
@@ -334,9 +324,6 @@ impl Workspace {
             self.explorer.invalidate();
             self.git.touch();
             for doc in self.docs.iter_mut() {
-                if self.collab.is_on() && changes.contains(&doc.path) && doc.merge_disk_change() {
-                    continue;
-                }
                 if changes.contains(&doc.path) && !doc.on_disk_change() {
                     log::info!("{} was removed on disk", doc.path.display());
                 }
@@ -658,7 +645,6 @@ impl Workspace {
                     (Tab::Debug, t("tab.debug"), ""),
                     (Tab::Debugger, t("debugger.title"), ""),
                     (Tab::Git, t("git.title"), ""),
-                    (Tab::Collab, t("collab.title"), ""),
                     (Tab::Packages, t("packages.title"), ""),
                     (Tab::Profiler, t("tab.profiler"), ""),
                     (Tab::Timeline, t("tab.timeline"), ""),
@@ -669,7 +655,6 @@ impl Workspace {
                         Tab::History => Cmd::History.keys(),
                         Tab::Debugger => Cmd::Debugger.keys(),
                         Tab::Git => Cmd::Git.keys(),
-                        Tab::Collab => Cmd::Collab.keys(),
                         _ => shortcut.to_owned(),
                     };
                     if item(ui, label, &keys, true) {
@@ -817,7 +802,6 @@ impl Workspace {
             profiler: &mut self.profiler,
             game: &mut self.game,
             git: &mut self.git,
-            collab: &mut self.collab,
             packages: &mut self.packages,
             debugger: &mut self.debugger,
             viewport: &mut self.viewport,

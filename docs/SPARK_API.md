@@ -46,7 +46,6 @@ defaults and units. `spark check . --json` after an edit, `spark test . --json` 
 - [Saving, window and platform](api/save-misc.md) - Save slots, concurrent writes, `--save-file`, platforms, the window, the debug overlay and remaining globals.
 - [Diagnosis and scenario tests](api/tooling.md) - Diagnosis codes, the scene map and headless scenario tests.
 - [Editor extensions](api/editor-extensions.md) - Scripts that extend the editor: commands, panels, inspector sections, marks and handles in the scene view.
-- [Editing a project together](api/collaborate.md) - Several editors in one project at the same time: a host, an invite, shared scenes and files.
 - [Lint (spark lint)](api/lint.md) - Static warnings for code that compiles but does nothing: key/action mix-ups, use after destroy, noisy light without TAA and more.
 - [Benchmarks and render counters](api/bench-report.md) - Frame times, resources and what the 3D pass and the 2D canvas drew.
 
@@ -433,12 +432,6 @@ Drive keyboard, mouse or gamepad; check state, drawn text and sound requests in 
 `*.editor.luau` files with the global `editor`: change the open scene in one undo step, add windows and tools.
 
 [Read Editor extensions](api/editor-extensions.md#editor-extensions).
-
-## Editing a project together
-
-Host or join a session, what is shared, own undo, locks, merging, lost connections and leaving.
-
-[Read Editing a project together](api/collaborate.md#editing-a-project-together).
 
 ## Merging scenes (spark merge)
 

@@ -4,13 +4,12 @@ Status: accepted (1.0.2)
 
 ## Context
 
-A host behind a home router could only be joined from its own network, or after its owner had opened a UDP port by hand. Many providers give no public address at all (carrier NAT), and then even that does not help. It concerns a session of the editor (ADR 0018) and every game with `net.host`.
+A host behind a home router could only be joined from its own network, or after its owner had opened a UDP port by hand. Many providers give no public address at all (carrier NAT), and then even that does not help. It concerns every game with `net.host`.
 
 What others do:
 
 - **Godot** has UPnP: the game asks the router to open the port. Free, and useless with carrier NAT or a router that refuses.
 - **Unity Relay, Epic Online Services, Steam Datagram Relay**: a server of the company introduces the players by a join code and carries the traffic when they cannot reach each other. Works nearly always; somebody runs the servers.
-- **Unreal's Multi-User Editing** leaves it to the user: a local network or a VPN.
 
 ## Decision
 
@@ -20,11 +19,11 @@ All ways under one invite, tried together, the best one wins. A client never has
 2. **Through the hole two routers make** when both sides send first. A *meeting server* tells each side the address of the other.
 3. **Relayed** by the same server, when 1 and 2 brought no answer within 1.2 seconds.
 
-The meeting server is `spark relay`: one UDP port, no files, no accounts. Spark does not depend on it: without one the first way remains. No address of a server is built in; it is a setting of the editor and an option of `net.host`, and an invite carries it to the others.
+The meeting server is `spark relay`: one UDP port, no files, no accounts. Spark does not depend on it: without one the first way remains. No address of a server is built in; it is an option of `net.host`, and an invite carries it to the others.
 
 ### Where it lives
 
-Under the transport, inside `Udp`, on the same socket: a hole in a router belongs to the socket that made it. The session, replication and collaboration above do not know about it. A relayed peer has an address like any other: the channel number inside `100::/64`, a range that is never routed. `Udp` wraps datagrams to such an address for the server and unwraps those that come from it, so reliability, encryption and limits are the same code for every way.
+Under the transport, inside `Udp`, on the same socket: a hole in a router belongs to the socket that made it. The session and replication above do not know about it. A relayed peer has an address like any other: the channel number inside `100::/64`, a range that is never routed. `Udp` wraps datagrams to such an address for the server and unwraps those that come from it, so reliability, encryption and limits are the same code for every way.
 
 `Udp` works on the `Datagrams` trait instead of a socket, so routers of every kind can be simulated in one process.
 

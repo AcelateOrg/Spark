@@ -244,7 +244,6 @@ impl Workspace {
             C::Check => Action::Check,
             C::Debugger => Action::ShowTab(Tab::Debugger),
             C::Git => Action::ShowTab(Tab::Git),
-            C::Collab => Action::ShowTab(Tab::Collab),
             C::ToggleBreakpoint | C::RunToCursor | C::DebugContinue | C::DebugPause | C::StepOver | C::StepInto | C::StepOut => {
                 self.debug_command(cmd);
                 return None;

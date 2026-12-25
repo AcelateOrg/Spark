@@ -4,8 +4,6 @@ use std::str::FromStr;
 
 /// Invites of games.
 pub const GAME: &str = "spark://";
-/// Invites to edit a project together.
-pub const PROJECT: &str = "spark-collab://";
 
 /// Other addresses in one invite.
 const MOST: usize = 8;
@@ -25,9 +23,9 @@ pub struct Invite {
 }
 
 impl Invite {
-    /// As text, with the [`GAME`] or [`PROJECT`] in front.
-    pub fn line(&self, scheme: &str) -> String {
-        let mut out = format!("{scheme}{}", self.address);
+    /// As text, with [`GAME`] in front.
+    pub fn line(&self) -> String {
+        let mut out = format!("{GAME}{}", self.address);
         if let Some(key) = &self.key {
             out.push('/');
             out.push_str(key);
@@ -47,7 +45,7 @@ impl Invite {
 
     /// Whether a text is meant as an invite and not as a plain address.
     pub fn is_line(text: &str) -> bool {
-        text.trim_start().starts_with(GAME) || text.trim_start().starts_with(PROJECT)
+        text.trim_start().starts_with(GAME)
     }
 }
 
@@ -57,7 +55,7 @@ impl FromStr for Invite {
 
     fn from_str(text: &str) -> Result<Self, ()> {
         let text = text.trim();
-        let text = text.strip_prefix(PROJECT).or_else(|| text.strip_prefix(GAME)).unwrap_or(text);
+        let text = text.strip_prefix(GAME).unwrap_or(text);
         let (place, query) = text.split_once('?').unwrap_or((text, ""));
         let (address, key) = match place.trim_end_matches('/').split_once('/') {
             Some((address, key)) => (address, Some(key.to_owned())),
