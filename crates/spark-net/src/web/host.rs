@@ -2,7 +2,7 @@
 
 use std::collections::BTreeMap;
 use std::io::ErrorKind;
-use std::net::{IpAddr, SocketAddr, TcpListener, TcpStream};
+use std::net::{IpAddr, SocketAddr, SocketAddrV4, TcpListener, TcpStream};
 use std::time::Duration;
 
 use tungstenite::handshake::server::NoCallback;
@@ -12,6 +12,7 @@ use tungstenite::{Error, Message, WebSocket};
 use web_time::Instant;
 
 use super::{BYE, Frame, PING, PONG, frame, kind_of};
+use crate::meet::ServerState;
 use crate::secure::HostKey;
 use crate::transport::{Channel, LinkStats, MAX_PAYLOAD, NetError, PeerId, Transport, TransportEvent};
 use crate::udp::{TIMEOUT, Udp};
@@ -294,5 +295,21 @@ impl Transport for Both {
         let mut peers = self.udp.peers();
         peers.extend(self.web.peers());
         peers
+    }
+
+    fn tend(&mut self) {
+        self.udp.tend();
+    }
+
+    fn is_relayed(&self, peer: PeerId) -> bool {
+        self.of(peer).is_relayed(peer)
+    }
+
+    fn meeting(&self) -> Option<ServerState> {
+        self.udp.meeting().cloned()
+    }
+
+    fn offer(&mut self, address: SocketAddrV4) {
+        self.udp.offer(address);
     }
 }

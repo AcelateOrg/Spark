@@ -115,12 +115,16 @@ they report, then raise `spark = "..."` in `game.toml`. Moving from an early pre
 
 - Up to 1000 players, and a match that goes on when its host leaves.
 - `net.rewind` checks a shot against the places where the player saw the others.
+- Friends join a host behind a home router without setting anything up. `net.host` can ask the router to open the port
+  (`open_port`) and use a meeting server (`server`) that connects the players directly or carries their encrypted traffic.
+  `net.invite` is a line to send, `net.reach.code` a code of six characters to read out. `spark relay` is that server.
 
 **Spark Editor**
 
 - Editing a project together: one person starts a session in **View > Collaborate**, the others join with its invite.
   Everyone sees the edits, selections and cameras of the others at once, undo takes back only your own steps, files are sent
-  and merged, objects can be locked, and there is a chat. Edits made without a connection are kept and sent later.
+  and merged, objects can be locked, and there is a chat. Edits made without a connection are kept and sent later. The
+  invite works over the internet too, through the router or a meeting server.
 - A new welcome screen: a list of projects and one page for a new one, with an optional Git repository.
 - A Git panel (Ctrl+Alt+G): changed files, differences, commits, branches, pull and push, and conflicts in scenes solved
   field by field.

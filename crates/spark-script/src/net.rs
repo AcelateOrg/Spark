@@ -11,7 +11,7 @@
 use std::cell::RefCell;
 
 use mlua::{ErrorContext, Function, Lua, MetaMethod, Table, UserData, UserDataFields, UserDataMethods, Value};
-use spark_net::{Channel, Event, HostConfig, Net, Target};
+use spark_net::{Channel, Event, HostConfig, Invite, Net, Target};
 
 use crate::convert::*;
 
@@ -79,6 +79,33 @@ impl UserData for NetRef {
             Ok(state(lua)?.borrow().net.as_ref().filter(|n| !n.is_closed() && !n.is_joining()).map(Net::tick))
         });
         f.add_field_method_get("host_key", |lua, _| Ok(state(lua)?.borrow().net.as_ref().and_then(Net::host_key)));
+        f.add_field_method_get("invite", |lua, _| {
+            let s = state(lua)?;
+            let s = s.borrow();
+            Ok(s.net.as_ref().and_then(Net::invite).map(|invite| invite.line(spark_net::invite::GAME)))
+        });
+        f.add_field_method_get("reach", |lua, _| {
+            let reach = {
+                let s = state(lua)?;
+                let s = s.borrow();
+                match s.net.as_ref().filter(|n| n.is_host() && !n.is_closed()) {
+                    Some(net) => net.reach(),
+                    None => return Ok(Value::Nil),
+                }
+            };
+            let t = lua.create_table()?;
+            let errors = lua.create_table()?;
+            t.set("asking", reach.asking)?;
+            for (name, way) in [("address", reach.router), ("code", reach.server)] {
+                match way {
+                    Some(Ok(value)) => t.set(name, value)?,
+                    Some(Err(why)) => errors.push(why)?,
+                    None => {}
+                }
+            }
+            t.set("errors", errors)?;
+            Ok(Value::Table(t))
+        });
         f.add_field_method_get("port", |lua, _| Ok(state(lua)?.borrow().net.as_ref().map(Net::port)));
         f.add_field_method_get("send_rate", |lua, _| Ok(state(lua)?.borrow().rep.send_rate));
         f.add_field_method_set("send_rate", |lua, _, v: f64| {
@@ -152,6 +179,10 @@ impl UserData for NetRef {
 
     fn add_methods<M: UserDataMethods<Self>>(m: &mut M) {
         m.add_function("rewind", rewind);
+        m.add_function("relayed", |lua, peer: f64| {
+            let peer = whole(peer, 1, u32::MAX, "net.relayed: peer")?;
+            Ok(state(lua)?.borrow().net.as_ref().is_some_and(|n| n.is_relayed(peer)))
+        });
         m.add_function("host", |lua, opts: Option<Table>| {
             check_allowed(lua, "net.host")?;
             let mut cfg = HostConfig {
@@ -163,9 +194,15 @@ impl UserData for NetRef {
                 secret: None,
                 migrate: false,
                 web: false,
+                server: None,
+                open_port: false,
             };
             if let Some(t) = &opts {
-                check_keys(t, "net.host", &["port", "max_players", "public", "password", "secret", "migrate", "web"])?;
+                check_keys(
+                    t,
+                    "net.host",
+                    &["port", "max_players", "public", "password", "secret", "migrate", "web", "server", "open_port"],
+                )?;
                 if let Some(p) = t.get::<Option<f64>>("port")? {
                     cfg.port = whole(p, 0, 65535, "net.host: port")? as u16;
                 }
@@ -177,6 +214,8 @@ impl UserData for NetRef {
                 cfg.public = t.get::<Option<bool>>("public")?.unwrap_or(false);
                 cfg.password = t.get::<Option<String>>("password")?;
                 cfg.secret = t.get::<Option<String>>("secret")?;
+                cfg.server = t.get::<Option<String>>("server")?;
+                cfg.open_port = t.get::<Option<bool>>("open_port")?.unwrap_or(false);
             }
             let s = state(lua)?;
             let mut s = crate::convert::try_mut(&s, "net")?;
@@ -190,6 +229,9 @@ impl UserData for NetRef {
                     cfg.port = p;
                 }
                 cfg.public |= serve.public;
+            }
+            if !cfg.public && (cfg.server.is_some() || cfg.open_port) {
+                return Err(rt("net.host: server and open_port need public = true"));
             }
             // The old (closed) session goes first: in the lab its port is free again.
             s.net = None;
@@ -209,9 +251,10 @@ impl UserData for NetRef {
         });
         m.add_function("join", |lua, (addr, opts): (String, Option<Table>)| {
             check_allowed(lua, "net.join")?;
-            let (mut password, mut key) = (None, None);
+            let (mut password, mut key, mut server) = (None, None, None);
             if let Some(t) = &opts {
-                check_keys(t, "net.join", &["password", "key"])?;
+                check_keys(t, "net.join", &["password", "key", "server"])?;
+                server = t.get::<Option<String>>("server")?;
                 key = t.get::<Option<String>>("key")?;
                 password = t.get::<Option<String>>("password")?;
             }
@@ -225,7 +268,14 @@ impl UserData for NetRef {
             s.net = None;
             let net = match &s.lab {
                 Some(lab) => lab.join(&addr, &game, password.as_deref()),
-                None => Net::join(&addr, &game, password.as_deref(), key.as_deref()),
+                None => match server {
+                    Some(server) => Net::join_code(&addr, &server, &game, password.as_deref()),
+                    None if Invite::is_line(&addr) => {
+                        let invite = addr.parse::<Invite>().map_err(|()| rt("net.join: this invite is damaged or not complete"))?;
+                        Net::join_invite(&invite, &game, password.as_deref())
+                    }
+                    None => Net::join(&addr, &game, password.as_deref(), key.as_deref()),
+                },
             }
             .map_err(|e| net_err("net.join", e))?;
             s.session_epoch = s.session_epoch.wrapping_add(1);
@@ -396,6 +446,9 @@ impl UserData for NetRef {
                 "tick",
                 "port",
                 "host_key",
+                "invite",
+                "reach",
+                "relayed",
                 "new_secret",
                 "host",
                 "join",

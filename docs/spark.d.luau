@@ -5236,11 +5236,22 @@ declare net: {
     -- secret: keeps `host_key` the same after a restart (from net.new_secret, saved by the game); never send it to anyone
     -- web: players in a browser can join too: the host also listens on the TCP port of the same number. A game in a
     -- browser cannot be the host
-    host: (options: { port: number?, max_players: number?, public: boolean?, password: string?, secret: string?, migrate: boolean?, web: boolean? }?) -> number,
+    -- open_port: asks the router (UPnP) to let the port through until the session ends. server: a meeting server
+    -- ("host:port", "password@host:port", see `spark relay`) for players no open port helps. Both need public = true
+    host: (options: { port: number?, max_players: number?, public: boolean?, password: string?, secret: string?, migrate: boolean?, web: boolean?, open_port: boolean?, server: string? }?) -> number,
+    -- Host: one line with everything `join` needs (addresses, key, password, server). Read it when you show it: it gets
+    -- better when the router answers. nil on a client and in `spark test`
+    invite: string?,
+    -- Host: who can reach it. asking: an answer is missing yet; address: public, the router let the port through;
+    -- code: six characters for `join` with the same server; errors: what did not work. nil on a client
+    reach: { asking: boolean, address: string?, code: string?, errors: { string } }?,
+    -- Whether the meeting server carries the traffic of this player, because no direct way was found
+    relayed: (peer: number) -> boolean,
     -- Starts joining "host:port"; net.on("join") runs when welcomed, net.on("leave") with the reason when refused or after 5 s
     -- key: only the host with this `host_key` is accepted, whoever answers at the address
+    -- Also takes an `invite`, or with `server` a code: then it tries every way to the host for up to 12 s
     -- In a browser the host needs `web = true`, and the address may also be "wss://..." (see "Web" in the guide)
-    join: (address: string, options: { password: string?, key: string? }?) -> (),
+    join: (address: string, options: { password: string?, key: string?, server: string? }?) -> (),
     -- A new secret for `host`
     new_secret: () -> string,
     -- "all" (host: every client; client: the host) or a peer number. Data: numbers, strings, booleans, vectors, tables; <= 64 KiB

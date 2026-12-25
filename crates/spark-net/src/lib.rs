@@ -9,16 +9,22 @@
 //! limits, and the messages.
 #![forbid(unsafe_code)]
 
+pub mod invite;
 mod keys;
 mod lab;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod meet;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod secure;
 pub mod transport;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod udp;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod upnp;
 pub mod voice;
 pub mod web;
 
+pub use invite::Invite;
 pub use lab::NetLab;
 
 use std::collections::{BTreeMap, HashMap, VecDeque};
@@ -52,6 +58,9 @@ const REDIAL_DELAY: Duration = Duration::from_millis(250);
 const MAX_BACKLOG_BYTES: usize = 1 << 20;
 /// Limit catch-up work per peer and poll, leaving room for new traffic.
 const BACKLOG_BURST: usize = 64;
+/// How long the end of a session waits for the router to take its port back. If it is slower, the port closes by itself.
+#[cfg(not(target_arch = "wasm32"))]
+const ROUTER_GOODBYE: Duration = Duration::from_millis(400);
 /// How often the host tells its clients its tick.
 const CLOCK_EVERY: Duration = Duration::from_millis(250);
 /// Most players a host accepts.
@@ -114,6 +123,22 @@ pub struct HostConfig {
     pub migrate: bool,
     /// Players in a browser can join too ([`web`]): the host also listens on the TCP port of the same number.
     pub web: bool,
+    /// A meeting server (`spark relay`) that brings in players the address alone does not: `host:port`, or
+    /// `password@host:port`. With `public` only.
+    pub server: Option<String>,
+    /// Asks the router to let the port through. With `public` only.
+    pub open_port: bool,
+}
+
+/// How far a host can be reached ([`Net::reach`]).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Reach {
+    /// The router lets the port through: the public address, or why not. `None`: not asked, or no answer yet.
+    pub router: Option<Result<String, String>>,
+    /// The meeting server knows this host: the code guests can type, or why not.
+    pub server: Option<Result<String, String>>,
+    /// An answer is still missing.
+    pub asking: bool,
 }
 
 /// To whom [`Net::send`] sends.
@@ -357,6 +382,11 @@ pub struct Net {
     tick_ahead: i64,
     /// The tick to go on with, until the game says its own.
     tick_from: Option<u64>,
+    /// What an invite says besides the key: password and meeting server.
+    invite: Option<Invite>,
+    /// The port of the router, given back at the end.
+    #[cfg(not(target_arch = "wasm32"))]
+    router: Option<upnp::OpenPort>,
 }
 
 /// Validates a message name: 1 to 64 characters, letters, digits, `_`, `-`, `.`, `:`.
@@ -413,13 +443,31 @@ impl Net {
             None => None,
         };
         let room = cfg.max_players as usize * 2 + 4;
-        let udp = udp::Udp::host_as(&format!("{ip}:{}", cfg.port), room, secret).map_err(|e| e.to_string())?;
+        let server = cfg.server.as_deref().filter(|_| cfg.public).map(str::parse::<meet::ServerAddress>).transpose()?;
+        let mut udp = udp::Udp::host_as(&format!("{ip}:{}", cfg.port), room, secret).map_err(|e| e.to_string())?;
         let port = udp.local_addr().map(|a| a.port()).unwrap_or(cfg.port);
-        if cfg.web {
-            let both = web::Both::new(udp, room).map_err(|e| e.to_string())?;
-            return Self::host_on(Box::new(both), cfg, port);
+        if let Some(server) = &server {
+            udp.meet_at(server.clone());
         }
-        Self::host_on(Box::new(udp), cfg, port)
+        let own = if cfg.public { udp::local_ips() } else { Vec::new() };
+        let router = (cfg.public && cfg.open_port).then(|| upnp::OpenPort::ask(&own, port));
+        let mut own = own.into_iter().map(|ip| format!("{ip}:{port}"));
+        let invite = Invite {
+            address: own.next().unwrap_or_else(|| format!("127.0.0.1:{port}")),
+            key: udp.host_key().map(|k| k.to_string()),
+            password: cfg.password.clone(),
+            more: own.collect(),
+            // Without the password of the server: guests need none.
+            server: server.map(|s| s.at),
+        };
+        let mut net = if cfg.web {
+            let both = web::Both::new(udp, room).map_err(|e| e.to_string())?;
+            Self::host_on(Box::new(both), cfg, port)?
+        } else {
+            Self::host_on(Box::new(udp), cfg, port)?
+        };
+        (net.invite, net.router) = (Some(invite), router);
+        Ok(net)
     }
 
     /// Hosting on any transport (tests: a [`transport::Loopback`]).
@@ -452,6 +500,9 @@ impl Net {
             tick_rate: 60.0,
             tick_ahead: 0,
             tick_from: None,
+            invite: None,
+            #[cfg(not(target_arch = "wasm32"))]
+            router: None,
         })
     }
 
@@ -465,10 +516,93 @@ impl Net {
         if let Some(key) = key {
             *pin.lock().unwrap_or_else(|e| e.into_inner()) = Some(key.parse()?);
         }
-        let udp = udp::Udp::connect_to(addr, pin.clone()).map_err(|e| e.to_string())?;
-        let port = addr.rsplit(':').next().and_then(|p| p.parse().ok()).unwrap_or(0);
-        let links = udp::Links { addr: addr.to_string(), pin };
+        Self::join_by(udp::Route::to(addr), pin, game, password)
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    fn join_by(route: udp::Route, pin: udp::Pin, game: &str, password: Option<&str>) -> Result<Self, String> {
+        let udp = udp::Udp::connect_by(&route, pin.clone()).map_err(|e| e.to_string())?;
+        let port = route.addresses.first().and_then(|a| a.rsplit(':').next()?.parse().ok()).unwrap_or(0);
+        let links = udp::Links { route, pin };
         Ok(Self::join_on(Box::new(udp), udp::SERVER, game, password, port, Some(Box::new(links))))
+    }
+
+    /// Joins by an invite ([`Net::invite`]): at every address in it and through its meeting server, whichever answers
+    /// first. `password` = instead of the one in the invite.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn join_invite(invite: &Invite, game: &str, password: Option<&str>) -> Result<Self, String> {
+        let pin = udp::Pin::default();
+        let key = invite.key.as_deref().map(str::parse::<secure::HostKey>).transpose()?;
+        *pin.lock().unwrap_or_else(|e| e.into_inner()) = key;
+        // Only the key names a host on a server.
+        let meeting = match (&invite.server, key) {
+            (Some(server), Some(key)) => Some((server.parse()?, meet::Room::Key(key))),
+            _ => None,
+        };
+        let addresses = std::iter::once(&invite.address).chain(&invite.more).cloned().collect();
+        Self::join_by(udp::Route { addresses, meeting }, pin, game, password.or(invite.password.as_deref()))
+    }
+
+    /// Joins the host with this code ([`Reach::server`]) on a meeting server.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn join_code(code: &str, server: &str, game: &str, password: Option<&str>) -> Result<Self, String> {
+        let code = code.parse().map_err(|()| format!("'{code}' is not a code of six letters and digits"))?;
+        let route = udp::Route { addresses: Vec::new(), meeting: Some((server.parse()?, meet::Room::Code(code))) };
+        Self::join_by(route, udp::Pin::default(), game, password)
+    }
+
+    /// Joins by an invite. A page only has the addresses in it.
+    #[cfg(target_arch = "wasm32")]
+    pub fn join_invite(invite: &Invite, game: &str, password: Option<&str>) -> Result<Self, String> {
+        Self::join(&invite.address, game, password.or(invite.password.as_deref()), invite.key.as_deref())
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    pub fn join_code(_: &str, _: &str, _: &str, _: Option<&str>) -> Result<Self, String> {
+        Err("a game in a browser cannot join by a code: it needs the address of a host with web = true".into())
+    }
+
+    /// Everything somebody needs to join this host; `None` on a client and on a host of [`Net::host_on`]. It gets better
+    /// when the router has answered ([`Net::reach`]).
+    pub fn invite(&self) -> Option<Invite> {
+        let mut invite = self.invite.clone().filter(|_| self.is_host() && !self.closed)?;
+        invite.more.extend(self.reach().router.and_then(Result::ok));
+        Some(invite)
+    }
+
+    /// Who can reach this host.
+    pub fn reach(&self) -> Reach {
+        #[cfg(target_arch = "wasm32")]
+        return Reach::default();
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            use meet::ServerState;
+            use upnp::PortState;
+            let port = self.router.as_ref().map(upnp::OpenPort::state);
+            let server = self.transport.meeting();
+            Reach {
+                asking: matches!(port, Some(PortState::Asking)) || matches!(server, Some(ServerState::Asking)),
+                router: match port {
+                    Some(PortState::Open(at)) => Some(Ok(at.to_string())),
+                    Some(PortState::Failed(why)) => Some(Err(why)),
+                    _ => None,
+                },
+                server: match server {
+                    Some(ServerState::Ready { code }) => Some(Ok(code)),
+                    Some(ServerState::Failed(why)) => Some(Err(why)),
+                    _ => None,
+                },
+            }
+        }
+    }
+
+    /// Whether the meeting server carries what goes to a player, because no direct way was found.
+    pub fn is_relayed(&self, player: u32) -> bool {
+        let link = match &self.side {
+            Side::Host { players, .. } => players.get(&player).and_then(|p| p.link),
+            Side::Client { server, .. } => (player == HOST).then_some(*server),
+        };
+        link.is_some_and(|link| self.transport.is_relayed(link))
     }
 
     /// Joining over any transport; `server` is the host's id on that transport, `dial` makes a new link after a loss
@@ -507,6 +641,9 @@ impl Net {
             tick_rate: 60.0,
             tick_ahead: 0,
             tick_from: None,
+            invite: None,
+            #[cfg(not(target_arch = "wasm32"))]
+            router: None,
         }
     }
 
@@ -725,6 +862,14 @@ impl Net {
             if self.closed || self.is_host() {
                 return out;
             }
+        }
+        if let Side::Client { next: Succession { door: Some((door, _)), .. }, .. } = &mut self.side {
+            door.tend();
+        }
+        // The server tells guests about the port the router has opened, which may have another number.
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Some(upnp::PortState::Open(at)) = self.router.as_ref().map(upnp::OpenPort::state) {
+            self.transport.offer(at);
         }
         let mut events = Vec::new();
         self.transport.poll(&mut events);
@@ -1120,7 +1265,8 @@ impl Net {
         let Side::Client { state, started, .. } = &self.side else { return };
         let now = self.transport.now();
         match state {
-            ClientState::Joining { .. } if now.duration_since(*started) > HANDSHAKE => {
+            // The transport itself may use up all of its time.
+            ClientState::Joining { .. } if now.duration_since(*started) > HANDSHAKE.max(self.transport.patience()) => {
                 self.end("the host did not answer (is a Spark game hosting there?)".into(), out);
             }
             ClientState::Redial(at) if *at <= now => self.redial(out),
@@ -1284,6 +1430,10 @@ impl Net {
         self.closed = true;
         for p in self.transport.peers() {
             self.transport.disconnect(p, reason);
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Some(router) = self.router.take() {
+            router.close(ROUTER_GOODBYE);
         }
         match &mut self.side {
             Side::Host { players, links, .. } => {

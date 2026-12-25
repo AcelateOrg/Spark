@@ -115,6 +115,24 @@ pub trait Transport: Send {
     }
     /// The peers connected now.
     fn peers(&self) -> Vec<PeerId>;
+    /// How long a client may need to reach its host.
+    fn patience(&self) -> Duration {
+        Duration::from_secs(5)
+    }
+    /// Keeps a host that takes nobody in yet known to its meeting server.
+    fn tend(&mut self) {}
+    /// Whether a meeting server carries the packets of a peer.
+    fn is_relayed(&self, _peer: PeerId) -> bool {
+        false
+    }
+    /// What the meeting server said to this host; `None` without one.
+    #[cfg(not(target_arch = "wasm32"))]
+    fn meeting(&self) -> Option<crate::meet::ServerState> {
+        None
+    }
+    /// One more address the meeting server may tell to guests.
+    #[cfg(not(target_arch = "wasm32"))]
+    fn offer(&mut self, _address: std::net::SocketAddrV4) {}
 }
 
 /// Bad network on purpose: latency, jitter, loss, duplication and reordering, deterministic from a seed. Applied by

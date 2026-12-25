@@ -9,12 +9,11 @@ use spark_core::NodeId;
 use spark_core::clock::Instant;
 use spark_core::file_tx::Revision;
 use spark_net::transport::{Channel, LinkConditioner};
-use spark_net::{Event, HostConfig, Net, udp};
+use spark_net::{Event, HostConfig, Invite, Net, Reach, udp};
 
 use crate::client::Client;
 pub use crate::client::Difference;
 use crate::files::{self, Files, Scan};
-use crate::invite::Invite;
 use crate::model::{Model, Op};
 use crate::pipe::{Arrived, Pipe};
 use crate::protocol::{Announce, Blob, DocEvent, Down, GAME, HOST, PROTOCOL, Person, Presence, Refusal, Seen, Uid, Up, presence_packet};
@@ -49,6 +48,10 @@ pub struct HostOptions {
     pub password: Option<String>,
     /// Other computers can join; otherwise only this one.
     pub public: bool,
+    /// The meeting server that brings in people from outside the network.
+    pub server: Option<String>,
+    /// Asks the router to let the port through.
+    pub open_port: bool,
     /// A bad connection on purpose, for tests.
     pub conditioner: Option<LinkConditioner>,
 }
@@ -124,10 +127,10 @@ pub enum State {
 #[derive(Debug)]
 pub enum News {
     State(State),
-    /// This host can be joined now.
+    /// This host can be joined now, with this invite. Comes again when the router or the meeting server has answered.
     Hosting {
-        port: u16,
-        key: String,
+        invite: Invite,
+        reach: Reach,
     },
     /// Let in: this person's number and the name of the project.
     Joined {
@@ -310,6 +313,8 @@ fn open_host(options: &HostOptions) -> Result<Net, String> {
         secret: None,
         migrate: false,
         web: false,
+        server: options.server.clone(),
+        open_port: options.open_port,
     };
     let Some(conditioner) = options.conditioner else { return Net::host(config) };
     let ip = if options.public { "0.0.0.0" } else { "127.0.0.1" };
@@ -336,7 +341,17 @@ fn host(options: &HostOptions, mut line: Line) {
             return;
         }
     };
-    line.tell(News::Hosting { port: net.port(), key: net.host_key().unwrap_or_default() });
+    let mut reach = net.reach();
+    let hosting = |net: &Net, reach: &Reach| {
+        let plain = || Invite {
+            address: format!("127.0.0.1:{}", net.port()),
+            key: net.host_key(),
+            password: options.password.clone(),
+            ..Invite::default()
+        };
+        News::Hosting { invite: net.invite().unwrap_or_else(plain), reach: reach.clone() }
+    };
+    line.tell(hosting(&net, &reach));
     if !scan.left_out.is_empty() {
         line.tell(News::LeftOut(scan.left_out));
     }
@@ -378,6 +393,11 @@ fn host(options: &HostOptions, mut line: Line) {
             all.iter().for_each(|path| server.touched(path));
         }
         guests.poll(&mut server, &line);
+        let now = guests.net.reach();
+        if now != reach {
+            reach = now;
+            line.tell(hosting(&guests.net, &reach));
+        }
         if let Some(presence) = beacon.due() {
             guests.show(HOST, &presence, &server);
         }
@@ -570,17 +590,17 @@ impl Guest {
     fn dial(&self) -> Result<Net, Refusal> {
         let other = |why: String| Refusal::Other { why };
         let invite = &self.options.invite;
-        let (password, key) = (invite.password.as_deref(), invite.key.as_deref());
         let Some(conditioner) = self.options.conditioner else {
-            return Net::join(&invite.address, GAME, password, key).map_err(other);
+            return Net::join_invite(invite, GAME, None).map_err(other);
         };
+        let (password, key) = (invite.password.as_deref(), invite.key.as_deref());
         let pin = udp::Pin::default();
         if let Some(key) = key {
             *pin.lock().unwrap_or_else(|e| e.into_inner()) = Some(key.parse().map_err(other)?);
         }
         let udp = udp::Udp::connect_to(&invite.address, pin.clone()).map_err(|e| other(e.to_string()))?.with_conditioner(conditioner);
         let port = invite.address.rsplit(':').next().and_then(|p| p.parse().ok()).unwrap_or(0);
-        let links = udp::Links { addr: invite.address.clone(), pin };
+        let links = udp::Links { route: udp::Route::to(&invite.address), pin };
         Ok(Net::join_on(Box::new(udp), udp::SERVER, GAME, password, port, Some(Box::new(links))))
     }
 
@@ -801,6 +821,8 @@ fn over(reason: &str, known: bool) -> Over {
         Over::Ended { kicked: true }
     } else if known {
         if reason == "closed" { Over::Ended { kicked: false } } else { Over::Lost }
+    } else if has("meeting server") || has("nobody hosts") {
+        Over::Refused(Refusal::Other { why: reason.to_owned() })
     } else if has("full") {
         Over::Refused(Refusal::Full)
     } else if has("password") {

@@ -59,7 +59,7 @@ When the connection is gone, a guest goes on editing. After it is back the host 
 
 ## Consequences
 
-- The host's computer must stay on. There is no server in between, so over the internet its UDP port has to be reachable.
+- The host's computer must stay on. How others reach it over the internet is ADR 0020.
 - A session cannot be continued by a guest when the host is gone; they host a new one.
 - Every new field of a component is shared without further work, because operations use the reflected values. A new component needs a line in `NodeDoc::component`; without it the engine does not compile. A new kind of data in the scene file that is not a component needs a path in `model.rs`.
 - Undo in a session does not return to an exact earlier state of the scene when others work on the same values.

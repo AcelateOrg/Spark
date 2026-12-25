@@ -52,6 +52,7 @@ mod pack_cmd;
 mod packages;
 mod platform;
 mod profile;
+mod relay_cmd;
 mod replay;
 mod report;
 mod schema_cmd;
@@ -114,6 +115,8 @@ const USAGE: &str = "Usage:
   spark diagnose path/to/game             explain why objects are invisible, still or broken (stable SPK- codes)
                           [--frames N] [--seed N] [--input FILE] [--size WxH] [--object NAME] [--json]
   spark scores file.json --board NAME[:low] ...   a small server for leaderboard.online [--listen ADDRESS] [--port N]
+  spark relay                             a meeting server: brings players behind routers together, for net.host { server = } and
+                          for editing together  [--port N] [--listen ADDRESS] [--password TEXT] [--rooms N] [--rate KB] [--no-relay]
   spark logs path/to/game                 what the last run wrote: error.log and other *.log files, newest first
                           [--tail N]      the last N lines (default 100)   [--json]
   spark bench path/to/game                frame times over many frames, p50 / p95 / p99 / max [--frames N] [--size WxH] [--json]
@@ -255,6 +258,7 @@ fn main() {
         Some("screenshot") => std::process::exit(visual::screenshot(rest)),
         Some("inspect") => std::process::exit(visual::inspect(rest)),
         Some("diagnose") => std::process::exit(visual::diagnose(rest)),
+        Some("relay") => std::process::exit(relay_cmd::run(rest)),
         Some("scores") => std::process::exit(scores_cmd::run(rest)),
         Some("logs") => std::process::exit(logs_cmd::run(rest)),
         Some("diff") => std::process::exit(visual::diff(rest)),

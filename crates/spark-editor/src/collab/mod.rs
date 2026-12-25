@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 use std::time::Instant;
 
 use eframe::egui::{self, Color32};
-use spark_collab::{Ask, DocEvent, HostOptions, Invite, JoinOptions, News, Person, Presence, Refusal, Session, State};
+use spark_collab::{Ask, DocEvent, HostOptions, Invite, JoinOptions, News, Person, Presence, Reach, Refusal, Session, State};
 
 pub(crate) use question::{Answer, Question};
 
@@ -48,6 +48,10 @@ struct Form {
     password: String,
     /// Only this computer: two editors next to each other.
     local: bool,
+    /// The router is asked to let the port through.
+    open_port: bool,
+    /// The meeting server, or nothing.
+    server: String,
     invite: String,
     /// Where a project is received (welcome screen).
     folder: String,
@@ -66,6 +70,8 @@ struct Live {
     hosting: bool,
     /// What the others need to join.
     invite: Option<String>,
+    /// Who can use it.
+    reach: Reach,
     me: u32,
     project: String,
     state: State,
@@ -122,6 +128,8 @@ impl Collab {
         self.form.name = if settings.collab_name.is_empty() { system() } else { settings.collab_name.clone() };
         self.form.port = settings.collab_port.to_string();
         self.form.password = new_password();
+        self.form.open_port = settings.collab_open_port;
+        self.form.server.clone_from(&settings.collab_server);
         self.form.folder = settings.projects_dir().join("shared-project").display().to_string();
     }
 
@@ -193,6 +201,7 @@ impl Collab {
                     session,
                     hosting,
                     invite: None,
+                    reach: Reach::default(),
                     me: 0,
                     project: String::new(),
                     state: State::Connecting,
@@ -220,6 +229,8 @@ impl Collab {
             return;
         };
         settings.collab_port = port;
+        settings.collab_open_port = self.form.open_port;
+        settings.collab_server = self.form.server.trim().to_owned();
         // Nobody who only knows the address may read the project.
         if self.form.password.trim().is_empty() {
             self.form.password = new_password();
@@ -232,6 +243,8 @@ impl Collab {
             port,
             password: Some(self.form.password.trim().to_owned()),
             public: !self.form.local,
+            server: Some(settings.collab_server.clone()).filter(|s| !s.is_empty()),
+            open_port: self.form.open_port,
             conditioner: None,
         };
         let ctx = ctx.clone();
@@ -287,11 +300,9 @@ impl Collab {
                     }
                     live.state = state;
                 }
-                News::Hosting { port, key } => {
-                    let own = spark_collab::local_address().filter(|_| !self.form.local);
-                    let host = own.map_or_else(|| "127.0.0.1".to_owned(), |ip| ip.to_string());
-                    let password = Some(self.form.password.trim().to_owned());
-                    live.invite = Some(Invite { address: format!("{host}:{port}"), key: Some(key), password }.to_string());
+                News::Hosting { invite, reach } => {
+                    live.invite = Some(spark_collab::invite_line(&invite));
+                    live.reach = reach;
                 }
                 News::Joined { you, project } => {
                     // Back after a lost connection with a new number: the old one is not somebody who left.
@@ -392,6 +403,13 @@ impl Collab {
         if let Some(invite) = invite {
             self.form.invite = invite.to_owned();
         }
+    }
+
+    /// For the screenshot mode: also for other computers, by a meeting server, but not through the router.
+    pub(crate) fn prepare_server(&mut self, server: &str) {
+        self.form.local = false;
+        self.form.open_port = false;
+        self.form.server = server.to_owned();
     }
 }
 

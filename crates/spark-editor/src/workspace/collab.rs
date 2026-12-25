@@ -274,7 +274,7 @@ impl Workspace {
         }
     }
 
-    /// Screenshot steps: `collab`, `collab:host:<name>:<port>:<password>`, `collab:join:<name>:<invite>`,
+    /// Screenshot steps: `collab`, `collab:host:<name>:<port>:<password>[:<meeting server>]`, `collab:join:<name>:<invite>`,
     /// `collab:people:<count>`, `collab:node:<name>` and `collab:gone:<name>` (wait for them), `collab:wait:<seconds>`,
     /// `collab:select:<name>`, `collab:move:<name>:<x>:<y>:<z>`, `collab:say:<text>`, `collab:follow`, `collab:lock`,
     /// `collab:save`, `collab:undo`, `collab:redo`, `collab:delete:<name>`, `collab:leave`, `collab:look:<x>:<y>:<z>:<yaw>:<pitch>[:<height>]`, `collab:asks` (waits for a question),
@@ -291,10 +291,13 @@ impl Workspace {
         let mut deed = None;
         match what {
             "host" => {
-                let mut fields = rest.split(':');
+                let mut fields = rest.splitn(4, ':');
                 let mut next = || fields.next().unwrap_or_default();
-                let (name, port, password) = (next(), next(), next());
+                let (name, port, password, server) = (next(), next(), next(), next());
                 self.collab.prepare(name, port, password, None, settings);
+                if !server.is_empty() {
+                    self.collab.prepare_server(server);
+                }
                 deed = Some(Deed::Host);
             }
             "join" => {

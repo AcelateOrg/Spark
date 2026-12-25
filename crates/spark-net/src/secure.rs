@@ -48,6 +48,12 @@ impl Identity {
         HostKey(out)
     }
 
+    pub fn sign(&self, text: &[u8]) -> [u8; SIGNATURE] {
+        let mut out = [0; SIGNATURE];
+        out.copy_from_slice(self.pair.sign(text).as_ref());
+        out
+    }
+
     /// The cookie of a client in a stretch of time (`slot`); nothing is stored for it.
     pub fn cookie(&self, from: SocketAddr, nonce: u64, client: &[u8; PUBLIC], slot: u64) -> [u8; COOKIE] {
         let mut c = hmac::Context::with_key(&self.cookies);
@@ -64,8 +70,7 @@ impl Identity {
     pub fn accept(&self, greeting: &Greeting) -> Option<([u8; PUBLIC], [u8; SIGNATURE], Seal)> {
         let own = Exchange::start();
         let text = greeting.signed(&own.public);
-        let mut sign = [0; SIGNATURE];
-        sign.copy_from_slice(self.pair.sign(&text).as_ref());
+        let sign = self.sign(&text);
         let public = own.public;
         let seal = own.finish(&greeting.client, &text, true)?;
         Some((public, sign, seal))

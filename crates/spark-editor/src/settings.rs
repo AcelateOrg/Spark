@@ -67,6 +67,10 @@ pub struct Settings {
     /// The name the others see when people edit a project together, and the port a session is hosted on.
     pub collab_name: String,
     pub collab_port: u16,
+    /// Whether the router is asked to let that port through, and the meeting server for people behind other routers
+    /// (`host:port`, empty = none).
+    pub collab_open_port: bool,
+    pub collab_server: String,
     /// Retain new fields when opening a newer editor's local configuration.
     #[serde(flatten)]
     pub unrecognized: toml::Table,
@@ -91,6 +95,8 @@ impl Default for Settings {
             ai_endpoint: None,
             collab_name: String::new(),
             collab_port: 7788,
+            collab_open_port: true,
+            collab_server: String::new(),
             unrecognized: toml::Table::new(),
         }
     }

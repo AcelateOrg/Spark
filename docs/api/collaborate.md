@@ -19,9 +19,14 @@ of the editor, a game knows nothing about it.
 3. When copies differ, a list asks file by file whose version stays. A replaced file goes to `.spark/collab-backup/`. Files
    only the host has are received; files only you have stay with you until you save them again.
 
-The invite holds the address in the local network. Over the internet, put the public address of the host into it and forward the
-UDP port. The connection is encrypted and the key in the invite proves the host. All need the same version of Spark; another one
-is refused with a message that names both.
+In a local network the invite works at once. Over the internet the editor finds a way by itself: it asks the router to open the
+port, and with a **Meeting server** it also gets through routers that let nobody in. The panel says who can use the invite.
+The server is `spark relay` on a machine with a public address (see "Behind a router" under [Networking](networking.md)); only
+the host names it, the invite tells the others. A VPN that puts everyone into one network works too, without
+any change: the invite has the addresses of the host in all its networks.
+
+The connection is encrypted and the key in the invite proves the host, also through a server. All need the same version of
+Spark; another one is refused with a message that names both.
 
 - **The open scene** is one document for everyone who has it open. Moving, creating, deleting, reparenting, components and prefabs
   appear at the others at once. Two changes of the same property: the later one stays. An object that was deleted stays deleted.

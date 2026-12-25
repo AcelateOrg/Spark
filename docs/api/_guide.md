@@ -4185,9 +4185,14 @@ of the editor, a game knows nothing about it.
 3. When copies differ, a list asks file by file whose version stays. A replaced file goes to `.spark/collab-backup/`. Files
    only the host has are received; files only you have stay with you until you save them again.
 
-The invite holds the address in the local network. Over the internet, put the public address of the host into it and forward the
-UDP port. The connection is encrypted and the key in the invite proves the host. All need the same version of Spark; another one
-is refused with a message that names both.
+In a local network the invite works at once. Over the internet the editor finds a way by itself: it asks the router to open the
+port, and with a **Meeting server** it also gets through routers that let nobody in. The panel says who can use the invite.
+The server is `spark relay` on a machine with a public address (see "Behind a router" under [Networking](networking.md)); only
+the host names it, the invite tells the others. A VPN that puts everyone into one network works too, without
+any change: the invite has the addresses of the host in all its networks.
+
+The connection is encrypted and the key in the invite proves the host, also through a server. All need the same version of
+Spark; another one is refused with a message that names both.
 
 - **The open scene** is one document for everyone who has it open. Moving, creating, deleting, reparenting, components and prefabs
   appear at the others at once. Two changes of the same property: the later one stays. An object that was deleted stays deleted.
@@ -4648,6 +4653,35 @@ end
   player's data cannot stop it for everybody. On a client and in `spark test` it is an error as usual.
 - **Encryption:** everything after the greeting is encrypted and signed, with new keys for every connection: others on the
   way can neither read, change nor repeat it. A host also checks that a player really is at the address it writes from.
+- **Behind a router:** other networks cannot reach a host at home by themselves. Two options of `net.host` change that, and
+  `net.invite` is the line a player sends to friends:
+
+  ```lua
+  net.host({ public = true, open_port = true, server = "meet.example.com:7790" })
+  function update()
+      if net.reach and net.reach.code then code_label.text = "Code: " .. net.reach.code end
+  end
+  -- the friend, with the invite from a chat or the code read out aloud
+  net.join(invite)
+  net.join("K7QPXM", { server = "meet.example.com:7790" })
+  ```
+
+  `open_port` asks the router to let the port through (UPnP) and closes it at the end. It needs nothing else, but some
+  routers refuse, and some providers give no public address. `server` names a meeting server, which works nearly always: it
+  tells both sides where the other one is, so that they connect directly, and carries the encrypted traffic itself when
+  that fails too (`net.relayed(peer)`). It cannot read or change anything. The players notice nothing of all this:
+  `net.join` tries every way and takes the first that works.
+
+  Spark runs no such server for you. Start one on any machine with a public address and an open UDP port, a small rented
+  one is enough:
+
+  ```
+  spark relay --port 7790
+  ```
+
+  `--password` (or `SPARK_RELAY_PASSWORD`) lets only hosts in that have `server = "password@meet.example.com:7790"`; guests
+  need none. Whoever has the game files can read a password in them. `--rate` limits each relayed player (1024 KB per
+  second), `--rooms` the hosts (1000), `--no-relay` turns the relay off. Traffic it carries counts twice, in and out.
 - **Whose host is it?** By default a client trusts whoever answers at the address. To be sure, give the host a lasting
   identity and the clients its public key:
 
@@ -4701,7 +4735,7 @@ end
   player others can reach at the address the host sees: in a local network that always works, over the internet that player
   needs a public address or a forwarded port. The new host learns the password and can decide anything, as any host does:
   for a ranked game use a dedicated server instead. `net.close({ migrate = false })` on the host ends the match for all.
-- **Transport:** UDP (datagrams of at most 1200 bytes, bigger messages are split and put together again). No NAT traversal or relay; the web build will use WebSocket behind the same API.
+- **Transport:** UDP (datagrams of at most 1200 bytes, bigger messages are split and put together again). Players in a browser come over WebSocket.
 - `restart()` and saving `main.luau` close the connections (a new game starts). The editor's preview (Edit mode) has
   no network: `net.host` / `net.join` are an error there until you press Play.
 

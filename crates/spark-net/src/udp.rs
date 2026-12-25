@@ -19,12 +19,13 @@
 //! - `BYE` reason (UTF-8)
 
 use std::collections::{BTreeMap, HashMap, VecDeque};
-use std::net::{SocketAddr, ToSocketAddrs, UdpSocket};
+use std::net::{IpAddr, Ipv4Addr, SocketAddr, SocketAddrV4, ToSocketAddrs, UdpSocket};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use web_time::Instant;
 
+use crate::meet::{self, Datagrams, Heard, Party, Room, ServerAddress, ServerState};
 use crate::secure::{COOKIE, Exchange, Greeting, HostKey, Identity, OVERHEAD, PUBLIC, SIGNATURE, Seal, random, same};
 use crate::transport::{Channel, LinkConditioner, LinkStats, MAX_PAYLOAD, NetError, PeerId, Transport, TransportEvent};
 
@@ -163,6 +164,8 @@ struct Conn {
     seal: Seal,
     /// Host: the answer to a repeated `CONNECT`.
     accept: Vec<u8>,
+    /// Something sealed arrived: the other side uses this way.
+    proven: bool,
     last_heard: Instant,
     last_sent: Instant,
     /// Next message number per channel.
@@ -202,6 +205,7 @@ impl Conn {
             nonce,
             seal,
             accept,
+            proven: false,
             last_heard: now,
             last_sent: now,
             next_msg: [0; 3],
@@ -257,16 +261,49 @@ enum Role {
         started: Instant,
     },
     Client {
-        server: SocketAddr,
+        ways: Vec<Way>,
+        /// The way that answered first, and when it last did: the others are quiet unless it falls silent.
+        chosen: Option<(SocketAddr, Instant)>,
         nonce: u64,
         accepted: bool,
         last_try: Instant,
         started: Instant,
         /// Used up by the connection.
         own: Option<Exchange>,
-        cookie: [u8; COOKIE],
         pin: Pin,
+        /// Why the meeting server could not help.
+        trouble: Option<String>,
     },
+}
+
+/// An address the host may answer at.
+struct Way {
+    to: SocketAddr,
+    /// Of the host, for this address.
+    cookie: [u8; COOKIE],
+    /// Not before this.
+    from: Instant,
+}
+
+impl Way {
+    fn new(to: SocketAddr, from: Instant) -> Self {
+        Self { to, cookie: [0; COOKIE], from }
+    }
+}
+
+/// Every way to a host (ADR 0020); they are tried together.
+#[derive(Clone, Debug, Default)]
+pub struct Route {
+    /// `host:port`, the most likely first.
+    pub addresses: Vec<String>,
+    /// The meeting server, and the name of the host there.
+    pub meeting: Option<(ServerAddress, Room)>,
+}
+
+impl Route {
+    pub fn to(address: &str) -> Self {
+        Self { addresses: vec![address.to_owned()], meeting: None }
+    }
 }
 
 /// A delayed outgoing datagram of the link conditioner.
@@ -282,7 +319,9 @@ pub type Pin = Arc<Mutex<Option<HostKey>>>;
 
 /// The UDP transport, host or client.
 pub struct Udp {
-    socket: UdpSocket,
+    socket: Box<dyn Datagrams>,
+    /// The way to the meeting server.
+    party: Option<Party>,
     role: Role,
     conns: BTreeMap<PeerId, Conn>,
     /// The connection of each address.
@@ -297,6 +336,55 @@ pub struct Udp {
 
 /// How long a client tries to connect before it gives up.
 pub const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
+/// ... when a meeting server has to introduce it first.
+const MEETING_TIMEOUT: Duration = Duration::from_secs(12);
+/// The other ways have this long to answer before the server carries everything.
+const RELAY_AFTER: Duration = Duration::from_millis(1200);
+const MAX_WAYS: usize = 24;
+/// A way that answered and then says nothing for this long is not the only one any more.
+const CHOICE: Duration = Duration::from_secs(1);
+
+/// More networks than this are not worth trying.
+const MAX_PLACES: usize = 5;
+
+/// The addresses of this computer in its networks, a VPN between players among them, the most likely first.
+pub fn local_ips() -> Vec<Ipv4Addr> {
+    #[cfg(unix)]
+    let all = nix::ifaddrs::getifaddrs().into_iter().flatten().filter_map(|i| Some(i.address?.as_sockaddr_in()?.ip()));
+    // Windows answers for its own name with every address it has.
+    #[cfg(windows)]
+    let all =
+        std::env::var("COMPUTERNAME").ok().and_then(|name| (name, 0).to_socket_addrs().ok()).into_iter().flatten().filter_map(|a| match a
+            .ip()
+        {
+            IpAddr::V4(ip) => Some(ip),
+            IpAddr::V6(_) => None,
+        });
+    let mut ips: Vec<Ipv4Addr> = all.chain(routed_ip()).filter(|ip| !ip.is_loopback() && !ip.is_link_local()).collect();
+    // Home routers use the first range; the last one is mostly that of virtual machines and tunnels.
+    ips.sort_by_key(|ip| (![192, 10].contains(&ip.octets()[0]), ip.octets()[0] == 172, *ip));
+    ips.dedup();
+    ips.truncate(MAX_PLACES);
+    ips
+}
+
+/// The address the way to the internet starts at, which may be a VPN. Nothing is sent to find it out.
+fn routed_ip() -> Option<Ipv4Addr> {
+    let socket = UdpSocket::bind("0.0.0.0:0").ok()?;
+    // A documentation address: only the route is looked up.
+    socket.connect("192.0.2.1:9").ok()?;
+    match socket.local_addr().ok()?.ip() {
+        IpAddr::V4(ip) if !ip.is_unspecified() => Some(ip),
+        _ => None,
+    }
+}
+
+/// Where others in the same networks reach this socket.
+fn places_of(socket: &dyn Datagrams) -> Vec<SocketAddrV4> {
+    let Ok(SocketAddr::V4(bound)) = socket.local_addr() else { return Vec::new() };
+    let ips = if bound.ip().is_unspecified() { local_ips() } else { vec![*bound.ip()] };
+    ips.into_iter().filter(|ip| !ip.is_loopback()).map(|ip| SocketAddrV4::new(ip, bound.port())).collect()
+}
 
 impl Udp {
     /// Listens on `addr` (`"0.0.0.0:7777"`, `"127.0.0.1:0"`). Clients get peer ids 2, 3, ...
@@ -311,8 +399,14 @@ impl Udp {
         // The system may give less.
         let _ = socket2::SockRef::from(&socket).set_recv_buffer_size(SOCKET_BUFFER);
         let _ = socket2::SockRef::from(&socket).set_send_buffer_size(SOCKET_BUFFER);
-        Ok(Self {
+        Ok(Self::host_over(Box::new(socket), max_peers, secret))
+    }
+
+    /// [`Udp::host_as`] on a socket that is there already.
+    pub fn host_over(socket: Box<dyn Datagrams>, max_peers: usize, secret: Option<[u8; 32]>) -> Self {
+        Self {
             socket,
+            party: None,
             role: Role::Host { max_peers, next_id: SERVER + 1, identity: Identity::new(secret), started: Instant::now() },
             conns: BTreeMap::new(),
             addrs: HashMap::new(),
@@ -320,7 +414,13 @@ impl Udp {
             conditioner: None,
             connect_tries: BTreeMap::new(),
             dropped: 0,
-        })
+        }
+    }
+
+    /// Tells a meeting server about this host, so that guests behind routers find it.
+    pub fn meet_at(&mut self, server: ServerAddress) {
+        let own = places_of(self.socket.as_ref());
+        self.party = Some(Party::host(server, own, Instant::now()));
     }
 
     /// Starts connecting to a host; `Connected(SERVER)` comes from `poll` when it answered, `Disconnected` when it
@@ -331,13 +431,28 @@ impl Udp {
 
     /// [`Udp::connect`] to the host with the key in `pin` only.
     pub fn connect_to(addr: &str, pin: Pin) -> Result<Self, NetError> {
-        let server = addr
-            .to_socket_addrs()
-            .map_err(|e| NetError::Io(format!("'{addr}': {e} (expected host:port)")))?
-            .next()
-            .ok_or_else(|| NetError::Io(format!("'{addr}' has no address")))?;
+        Self::connect_by(&Route::to(addr), pin)
+    }
+
+    /// Connects by whichever way answers first.
+    pub fn connect_by(route: &Route, pin: Pin) -> Result<Self, NetError> {
+        let mut found = Vec::new();
+        let mut why = None;
+        for addr in &route.addresses {
+            match addr.to_socket_addrs().map(|mut all| all.next()) {
+                Ok(Some(at)) if meet::channel_of(at).is_none() => found.push(at),
+                Ok(_) => why = Some(format!("'{addr}' has no address")),
+                Err(e) => why = Some(format!("'{addr}': {e} (expected host:port)")),
+            }
+        }
+        // One bad address does not matter while there is another way.
+        if let Some(why) = why.filter(|_| found.is_empty() && route.meeting.is_none()) {
+            return Err(NetError::Io(why));
+        }
         // A local match should not expose the client's ephemeral port on other interfaces.
-        let local = match (server.is_ipv4(), server.ip().is_loopback()) {
+        let here = !found.is_empty() && found.iter().all(|a| a.ip().is_loopback()) && route.meeting.is_none();
+        let old = route.meeting.is_some() || found.first().is_none_or(SocketAddr::is_ipv4);
+        let local = match (old, here) {
             (true, true) => "127.0.0.1:0",
             (false, true) => "[::1]:0",
             (true, false) => "0.0.0.0:0",
@@ -345,18 +460,33 @@ impl Udp {
         };
         let socket = UdpSocket::bind(local).map_err(|e| NetError::Io(e.to_string()))?;
         socket.set_nonblocking(true).map_err(|e| NetError::Io(e.to_string()))?;
+        Ok(Self::connect_over(Box::new(socket), found, route.meeting.clone(), pin))
+    }
+
+    /// [`Udp::connect_by`] on a socket that is there already.
+    pub fn connect_over(socket: Box<dyn Datagrams>, to: Vec<SocketAddr>, meeting: Option<(ServerAddress, Room)>, pin: Pin) -> Self {
         let now = Instant::now();
+        let old = socket.local_addr().is_ok_and(|a| a.is_ipv4());
+        let party = meeting.map(|(server, room)| Party::guest(server, room, places_of(socket.as_ref()), now));
+        let mut ways: Vec<Way> = Vec::new();
+        for to in to {
+            if to.is_ipv4() == old && ways.iter().all(|w| w.to != to) {
+                ways.push(Way::new(to, now));
+            }
+        }
         let mut udp = Self {
             socket,
+            party,
             role: Role::Client {
-                server,
+                ways,
+                chosen: None,
                 nonce: u64::from_le_bytes(random()),
                 accepted: false,
                 last_try: now.checked_sub(CONNECT_EVERY).unwrap_or(now),
                 started: now,
                 own: Some(Exchange::start()),
-                cookie: [0; COOKIE],
                 pin,
+                trouble: None,
             },
             conns: BTreeMap::new(),
             addrs: HashMap::new(),
@@ -366,7 +496,7 @@ impl Udp {
             dropped: 0,
         };
         udp.try_connect(now);
-        Ok(udp)
+        udp
     }
 
     /// Makes the outgoing datagrams suffer (tests): every datagram, also acknowledgements and handshakes, is lost,
@@ -441,7 +571,18 @@ impl Udp {
             }
             return;
         }
-        let _ = self.socket.send_to(bytes, to);
+        self.emit(to, bytes);
+    }
+
+    /// Puts a datagram on its way, a relayed one by the meeting server.
+    fn emit(&self, to: SocketAddr, bytes: &[u8]) {
+        let Some(channel) = meet::channel_of(to) else {
+            let _ = self.socket.send_to(bytes, to);
+            return;
+        };
+        if let Some(server) = self.party.as_ref().and_then(Party::server) {
+            let _ = self.socket.send_to(&meet::wrap(channel, bytes), server);
+        }
     }
 
     fn flush_delayed(&mut self, now: Instant, closing: Option<SocketAddr>) {
@@ -457,31 +598,124 @@ impl Udp {
         }
         due.sort_by_key(|d| d.due);
         for d in due {
-            let _ = self.socket.send_to(&d.bytes, d.to);
+            self.emit(d.to, &d.bytes);
         }
     }
 
     fn try_connect(&mut self, now: Instant) {
-        let Role::Client { server, nonce, accepted: false, last_try, own: Some(own), cookie, .. } = &mut self.role else { return };
+        let Role::Client { ways, chosen, nonce, accepted: false, last_try, own: Some(own), .. } = &mut self.role else { return };
         if now.duration_since(*last_try) < CONNECT_EVERY {
             return;
         }
         *last_try = now;
-        let mut d = vec![CONNECT];
-        d.extend_from_slice(MAGIC);
-        d.extend_from_slice(&UDP_PROTOCOL.to_le_bytes());
-        d.extend_from_slice(&nonce.to_le_bytes());
-        d.extend_from_slice(&own.public);
-        d.extend_from_slice(cookie);
-        d.resize(GREETING, 0);
-        let to = *server;
-        self.raw_send(to, &d);
+        *chosen = chosen.filter(|(_, answered)| now.duration_since(*answered) < CHOICE);
+        let mut out = Vec::new();
+        for way in ways.iter().filter(|w| w.from <= now && chosen.is_none_or(|(to, _)| to == w.to)) {
+            let mut d = vec![CONNECT];
+            d.extend_from_slice(MAGIC);
+            d.extend_from_slice(&UDP_PROTOCOL.to_le_bytes());
+            d.extend_from_slice(&nonce.to_le_bytes());
+            d.extend_from_slice(&own.public);
+            d.extend_from_slice(&way.cookie);
+            d.resize(GREETING, 0);
+            out.push((way.to, d));
+        }
+        for (to, d) in out {
+            self.raw_send(to, &d);
+        }
+    }
+
+    /// Sends what the meeting server has to hear, and what opens the own router.
+    fn tend_party(&mut self, now: Instant) {
+        let identity = match &self.role {
+            Role::Host { identity, .. } => Some(identity),
+            // Only until the guest is there; the relay needs no more than the traffic itself.
+            Role::Client { accepted: true, .. } => return,
+            Role::Client { .. } => None,
+        };
+        let Some(party) = &mut self.party else { return };
+        let (out, trouble) = party.poll(identity, now);
+        for (to, d) in out {
+            self.raw_send(to, &d);
+        }
+        if let Some(why) = trouble {
+            self.no_meeting(why);
+        }
+    }
+
+    fn no_meeting(&mut self, why: String) {
+        log::warn!("net: {why}");
+        let Role::Client { ways, accepted, trouble, .. } = &mut self.role else { return };
+        // Without another way there is nothing to wait for.
+        if ways.is_empty() && !std::mem::replace(accepted, true) {
+            self.events.push(TransportEvent::Disconnected(SERVER, why));
+        } else {
+            *trouble = Some(why);
+        }
+    }
+
+    /// A datagram of the meeting server.
+    fn on_meeting(&mut self, d: &[u8], now: Instant) {
+        let Some(party) = &mut self.party else { return };
+        match party.hear(d, now) {
+            Heard::Nothing => {}
+            Heard::Relayed(peer) => self.handle(peer, &d[9..], now),
+            Heard::Refused(why) => self.no_meeting(why),
+            Heard::Met { channel, key, addresses } => {
+                let Role::Client { ways, accepted: false, pin, .. } = &mut self.role else { return };
+                // Who came by a code has the key only from the server; an invite brought its own.
+                pin.lock().unwrap_or_else(|e| e.into_inner()).get_or_insert(key);
+                for to in addresses {
+                    if ways.iter().all(|w| w.to != to) {
+                        ways.push(Way::new(to, now));
+                    }
+                }
+                ways.push(Way::new(meet::relayed(channel), now + RELAY_AFTER));
+            }
+        }
+    }
+
+    /// What the meeting server said to this host; `None` without one.
+    pub fn meeting(&self) -> Option<&ServerState> {
+        self.party.as_ref()?.state()
+    }
+
+    /// Names one more address of this host to the meeting server.
+    pub fn offer(&mut self, address: SocketAddrV4) {
+        if let Some(party) = &mut self.party {
+            party.offer(address);
+        }
+    }
+
+    /// Whether the meeting server carries what goes to a peer.
+    pub fn is_relayed(&self, peer: PeerId) -> bool {
+        self.conns.get(&peer).is_some_and(|c| meet::channel_of(c.addr).is_some())
+    }
+
+    /// A datagram, from wherever it came.
+    fn arrived(&mut self, from: SocketAddr, d: &[u8], now: Instant) {
+        if self.party.as_ref().and_then(Party::server) == Some(from) {
+            self.on_meeting(d, now);
+        } else if let Role::Client { ways, accepted: false, .. } = &mut self.role
+            && self.party.as_ref().is_some_and(|p| p.is_punch(d))
+        {
+            // The router of the host used another port for this guest than for the server: here it is.
+            if ways.len() < MAX_WAYS && ways.iter().all(|w| w.to != from) {
+                ways.push(Way::new(from, now));
+            }
+        } else {
+            self.handle(from, d, now);
+        }
     }
 
     /// Drops a connection; false when there was none.
     fn forget(&mut self, peer: PeerId) -> bool {
         let Some(c) = self.conns.remove(&peer) else { return false };
-        self.addrs.remove(&c.addr);
+        if c.proven {
+            self.addrs.remove(&c.addr);
+        } else {
+            self.addrs.retain(|_, p| *p != peer);
+        }
         true
     }
 
@@ -551,6 +785,10 @@ impl Udp {
                 // Only the peer itself can keep its connection alive, send in it or end it.
                 let Some(plain) = c.seal.open(d) else { return };
                 c.last_heard = now;
+                if !std::mem::replace(&mut c.proven, true) {
+                    c.addr = from;
+                    self.addrs.retain(|at, p| *p != peer || *at == from);
+                }
                 c.stats.bytes_received += d.len() as u64;
                 let Some((&kind, rest)) = plain.split_first() else { return };
                 match kind {
@@ -614,6 +852,16 @@ impl Udp {
             self.raw_send(from, &d);
             return;
         }
+        // The same client by another way. The one it speaks on first stays: nobody who saw the greeting can pull the
+        // connection away.
+        if let Some((peer, c)) = self.conns.iter_mut().find(|(_, c)| c.nonce == nonce) {
+            if !c.proven {
+                let (peer, d) = (*peer, c.accept.clone());
+                self.addrs.insert(from, peer);
+                self.raw_send(from, &d);
+            }
+            return;
+        }
         // A restarted client takes over its own old place, so a full host still has room for it.
         if self.conns.len() >= max_peers && self.peer_of(from).is_none() {
             let d = answer(REFUSE, b"full");
@@ -642,20 +890,24 @@ impl Udp {
     }
 
     fn on_challenge(&mut self, from: SocketAddr, rest: &[u8], now: Instant) {
-        let Role::Client { server, nonce, accepted: false, last_try, cookie, .. } = &mut self.role else { return };
+        let Role::Client { ways, chosen, nonce, accepted: false, last_try, .. } = &mut self.role else { return };
         let Some(new) = rest.get(8..8 + COOKIE) else { return };
+        let Some(way) = ways.iter_mut().find(|w| w.to == from) else { return };
         // The same cookie again answers an older CONNECT: the next one is on its way.
-        if from != *server || read_u64_le(rest, 0) != Some(*nonce) || new == cookie {
+        if read_u64_le(rest, 0) != Some(*nonce) || new == way.cookie {
             return;
         }
-        cookie.copy_from_slice(new);
+        way.cookie.copy_from_slice(new);
+        if chosen.get_or_insert((from, now)).0 != from {
+            return;
+        }
         *last_try = now.checked_sub(CONNECT_EVERY).unwrap_or(now);
         self.try_connect(now);
     }
 
     fn on_answer(&mut self, kind: u8, from: SocketAddr, rest: &[u8], now: Instant) {
-        let Role::Client { server, nonce, accepted, own, pin, .. } = &mut self.role else { return };
-        if from != *server || *accepted || read_u64_le(rest, 0) != Some(*nonce) {
+        let Role::Client { ways, nonce, accepted, own, pin, .. } = &mut self.role else { return };
+        if ways.iter().all(|w| w.to != from) || *accepted || read_u64_le(rest, 0) != Some(*nonce) {
             return;
         }
         if kind == REFUSE {
@@ -675,6 +927,11 @@ impl Udp {
         {
             let mut pin = pin.lock().unwrap_or_else(|e| e.into_inner());
             if *pin.get_or_insert(greeting.host) != greeting.host {
+                // Another computer may have the address the host has in its own network: the right one is elsewhere.
+                if ways.len() > 1 || self.party.is_some() {
+                    ways.retain(|w| w.to != from);
+                    return;
+                }
                 *accepted = true; // no more tries
                 self.events.push(TransportEvent::Disconnected(SERVER, "another host answers at this address (its key differs)".into()));
                 return;
@@ -682,7 +939,7 @@ impl Udp {
         }
         let Some(seal) = own.take().and_then(|own| greeting.finish(own, &fresh)) else { return };
         *accepted = true;
-        let (addr, n) = (*server, *nonce);
+        let (addr, n) = (from, *nonce);
         self.addrs.insert(addr, SERVER);
         self.conns.insert(SERVER, Conn::new(addr, n, seal, Vec::new(), now));
         self.events.push(TransportEvent::Connected(SERVER));
@@ -826,13 +1083,16 @@ impl Udp {
 
     /// Resends, acknowledgements, heartbeats, timeouts.
     fn tick(&mut self, now: Instant) {
+        self.tend_party(now);
         self.try_connect(now);
-        let gave_up = matches!(&self.role, Role::Client { accepted: false, started, .. } if now.duration_since(*started) > CONNECT_TIMEOUT);
-        if gave_up {
-            if let Role::Client { accepted, .. } = &mut self.role {
-                *accepted = true; // no more tries
-            }
-            self.events.push(TransportEvent::Disconnected(SERVER, "the host did not answer".into()));
+        let patience = Transport::patience(self);
+        if let Role::Client { accepted, started, trouble, .. } = &mut self.role
+            && !*accepted
+            && now.duration_since(*started) > patience
+        {
+            *accepted = true; // no more tries
+            let why = trouble.take().map_or_else(|| "the host did not answer".into(), |why| format!("the host did not answer, and {why}"));
+            self.events.push(TransportEvent::Disconnected(SERVER, why));
         }
         let peers: Vec<PeerId> = self.conns.keys().copied().collect();
         for peer in peers {
@@ -944,7 +1204,7 @@ impl Transport for Udp {
         // Bounded: a flood of datagrams must not keep the frame here. The rest waits in the socket's buffer.
         for _ in 0..MAX_DATAGRAMS_PER_POLL + self.conns.len() * DATAGRAMS_PER_PEER {
             match self.socket.recv_from(&mut buf) {
-                Ok((n, from)) => self.handle(from, &buf[..n], now),
+                Ok((n, from)) => self.arrived(from, &buf[..n], now),
                 Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => break,
                 // An error belongs to one datagram, not to the socket. Windows reports an ICMP "port unreachable" of an
                 // earlier send and a datagram longer than the buffer this way: stopping there would let a stranger's
@@ -979,6 +1239,43 @@ impl Transport for Udp {
         self.conns.get(&peer).map(|c| c.addr.ip())
     }
 
+    fn patience(&self) -> Duration {
+        if self.party.is_some() { MEETING_TIMEOUT } else { CONNECT_TIMEOUT }
+    }
+
+    fn tend(&mut self) {
+        if self.party.is_none() {
+            return;
+        }
+        let now = Instant::now();
+        let mut buf = [0u8; MTU + 64];
+        for _ in 0..MAX_DATAGRAMS_PER_POLL {
+            match self.socket.recv_from(&mut buf) {
+                Ok((n, from)) if self.party.as_ref().and_then(Party::server) == Some(from) => {
+                    // Guests knock again when this host is ready for them.
+                    if !meet::is_relay(&buf[..n]) {
+                        self.on_meeting(&buf[..n], now);
+                    }
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => break,
+                _ => {}
+            }
+        }
+        self.tend_party(now);
+    }
+
+    fn is_relayed(&self, peer: PeerId) -> bool {
+        Udp::is_relayed(self, peer)
+    }
+
+    fn meeting(&self) -> Option<ServerState> {
+        Udp::meeting(self).cloned()
+    }
+
+    fn offer(&mut self, address: SocketAddrV4) {
+        Udp::offer(self, address);
+    }
+
     fn peers(&self) -> Vec<PeerId> {
         self.conns.keys().copied().collect()
     }
@@ -986,31 +1283,39 @@ impl Transport for Udp {
 
 /// [`crate::Links`] over UDP.
 pub struct Links {
-    pub addr: String,
+    pub route: Route,
     pub pin: Pin,
 }
 
 impl crate::Links for Links {
     fn dial(&mut self) -> Result<(Box<dyn Transport>, PeerId), String> {
-        let udp = Udp::connect_to(&self.addr, self.pin.clone()).map_err(|e| e.to_string())?;
+        let udp = Udp::connect_by(&self.route, self.pin.clone()).map_err(|e| e.to_string())?;
         Ok((Box::new(udp), SERVER))
     }
 
     fn aim(&mut self, addr: &str, key: Option<&str>) -> Result<(), String> {
         let key = key.ok_or("no key")?.parse()?;
-        self.addr = addr.to_string();
+        self.route.addresses = vec![addr.to_string()];
+        // Every successor registers with its own key.
+        if let Some((_, room)) = &mut self.route.meeting {
+            *room = Room::Key(key);
+        }
         self.pin = Arc::new(Mutex::new(Some(key)));
         Ok(())
     }
 
     fn listen(&mut self, players: u32, web: bool) -> Result<(Box<dyn Transport>, u16), String> {
         // A match on one machine stays on it.
-        let local = self.addr.to_socket_addrs().ok().and_then(|mut a| a.next()).is_some_and(|a| a.ip().is_loopback());
+        let first = self.route.addresses.first().filter(|_| self.route.meeting.is_none());
+        let local = first.and_then(|a| a.to_socket_addrs().ok()?.next()).is_some_and(|a| a.ip().is_loopback());
         let room = players as usize * 2 + 4;
         // The TCP port of the same number may be taken: another number is as good.
         let mut tries = 0;
         loop {
-            let udp = Udp::host(if local { "127.0.0.1:0" } else { "0.0.0.0:0" }, room).map_err(|e| e.to_string())?;
+            let mut udp = Udp::host(if local { "127.0.0.1:0" } else { "0.0.0.0:0" }, room).map_err(|e| e.to_string())?;
+            if let Some((server, _)) = &self.route.meeting {
+                udp.meet_at(server.clone());
+            }
             let port = udp.local_addr().ok_or("no port")?.port();
             if !web {
                 return Ok((Box::new(udp), port));

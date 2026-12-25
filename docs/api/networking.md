@@ -62,6 +62,35 @@ end
   player's data cannot stop it for everybody. On a client and in `spark test` it is an error as usual.
 - **Encryption:** everything after the greeting is encrypted and signed, with new keys for every connection: others on the
   way can neither read, change nor repeat it. A host also checks that a player really is at the address it writes from.
+- **Behind a router:** other networks cannot reach a host at home by themselves. Two options of `net.host` change that, and
+  `net.invite` is the line a player sends to friends:
+
+  ```lua
+  net.host({ public = true, open_port = true, server = "meet.example.com:7790" })
+  function update()
+      if net.reach and net.reach.code then code_label.text = "Code: " .. net.reach.code end
+  end
+  -- the friend, with the invite from a chat or the code read out aloud
+  net.join(invite)
+  net.join("K7QPXM", { server = "meet.example.com:7790" })
+  ```
+
+  `open_port` asks the router to let the port through (UPnP) and closes it at the end. It needs nothing else, but some
+  routers refuse, and some providers give no public address. `server` names a meeting server, which works nearly always: it
+  tells both sides where the other one is, so that they connect directly, and carries the encrypted traffic itself when
+  that fails too (`net.relayed(peer)`). It cannot read or change anything. The players notice nothing of all this:
+  `net.join` tries every way and takes the first that works.
+
+  Spark runs no such server for you. Start one on any machine with a public address and an open UDP port, a small rented
+  one is enough:
+
+  ```
+  spark relay --port 7790
+  ```
+
+  `--password` (or `SPARK_RELAY_PASSWORD`) lets only hosts in that have `server = "password@meet.example.com:7790"`; guests
+  need none. Whoever has the game files can read a password in them. `--rate` limits each relayed player (1024 KB per
+  second), `--rooms` the hosts (1000), `--no-relay` turns the relay off. Traffic it carries counts twice, in and out.
 - **Whose host is it?** By default a client trusts whoever answers at the address. To be sure, give the host a lasting
   identity and the clients its public key:
 
@@ -115,7 +144,7 @@ end
   player others can reach at the address the host sees: in a local network that always works, over the internet that player
   needs a public address or a forwarded port. The new host learns the password and can decide anything, as any host does:
   for a ranked game use a dedicated server instead. `net.close({ migrate = false })` on the host ends the match for all.
-- **Transport:** UDP (datagrams of at most 1200 bytes, bigger messages are split and put together again). No NAT traversal or relay; the web build will use WebSocket behind the same API.
+- **Transport:** UDP (datagrams of at most 1200 bytes, bigger messages are split and put together again). Players in a browser come over WebSocket.
 - `restart()` and saving `main.luau` close the connections (a new game starts). The editor's preview (Edit mode) has
   no network: `net.host` / `net.join` are an error there until you press Play.
 
@@ -266,8 +295,11 @@ net.tick: number?
 net.port: number?
 net.host_key: string?
 net.view_tick: number?
-net.host(options: { port: number?, max_players: number?, public: boolean?, password: string?, secret: string?, migrate: boolean?, web: boolean? }?) -> number
-net.join(address: string, options: { password: string?, key: string? }?)
+net.host(options: { port: number?, max_players: number?, public: boolean?, password: string?, secret: string?, migrate: boolean?, web: boolean?, open_port: boolean?, server: string? }?) -> number
+net.invite: string?
+net.reach: { asking: boolean, address: string?, code: string?, errors: { string } }?
+net.relayed(peer: number) -> boolean
+net.join(address: string, options: { password: string?, key: string?, server: string? }?)
 net.new_secret() -> string
 net.send(to: "all" | number, name: string, data: any, options: { channel: ("reliable" | "unreliable" | "sequenced")? }?)
 net.on(name: string, handler: ((peer: number, data: any) -> ())?)
@@ -299,8 +331,11 @@ net.stats(peer: number) -> { rtt: number, loss: number, bytes_sent: number, byte
 - `port`: Port the host listens on (a client: the host's port)
 - `host_key`: The public key of the host as text (a client: of its host): what `join` takes as `key`. nil in `spark test`.
 - `view_tick`: The tick a client shows the objects of others at (`interpolation` behind `tick`); the host: its tick
-- `host`: Starts hosting; returns the port. Only 127.0.0.1 unless `public = true`. Clients of another game (title) are refused. max_players counts clients (default 8); the host is always player 1 and is not counted. max_players: 1 to 1000. migrate: when the host is gone, a client goes on as the host, see net.on("migrate") secret: keeps `host_key` the same after a restart (from net.new_secret, saved by the game); never send it to anyone web: players in a browser can join too: the host also listens on the TCP port of the same number. A game in a browser cannot be the host
-- `join`: Starts joining "host:port"; net.on("join") runs when welcomed, net.on("leave") with the reason when refused or after 5 s key: only the host with this `host_key` is accepted, whoever answers at the address In a browser the host needs `web = true`, and the address may also be "wss://..." (see "Web" in the guide)
+- `host`: Starts hosting; returns the port. Only 127.0.0.1 unless `public = true`. Clients of another game (title) are refused. max_players counts clients (default 8); the host is always player 1 and is not counted. max_players: 1 to 1000. migrate: when the host is gone, a client goes on as the host, see net.on("migrate") secret: keeps `host_key` the same after a restart (from net.new_secret, saved by the game); never send it to anyone web: players in a browser can join too: the host also listens on the TCP port of the same number. A game in a browser cannot be the host open_port: asks the router (UPnP) to let the port through until the session ends. server: a meeting server ("host:port", "password@host:port", see `spark relay`) for players no open port helps. Both need public = true
+- `invite`: Host: one line with everything `join` needs (addresses, key, password, server). Read it when you show it: it gets better when the router answers. nil on a client and in `spark test`
+- `reach`: Host: who can reach it. asking: an answer is missing yet; address: public, the router let the port through; code: six characters for `join` with the same server; errors: what did not work. nil on a client
+- `relayed`: Whether the meeting server carries the traffic of this player, because no direct way was found
+- `join`: Starts joining "host:port"; net.on("join") runs when welcomed, net.on("leave") with the reason when refused or after 5 s key: only the host with this `host_key` is accepted, whoever answers at the address Also takes an `invite`, or with `server` a code: then it tries every way to the host for up to 12 s In a browser the host needs `web = true`, and the address may also be "wss://..." (see "Web" in the guide)
 - `new_secret`: A new secret for `host`
 - `send`: "all" (host: every client; client: the host) or a peer number. Data: numbers, strings, booleans, vectors, tables; <= 64 KiB
 - `on`: One handler per name: "join" (peer), "leave" (peer, reason), "migrate" (the number the new host had) or a message name (peer, data); nil removes it

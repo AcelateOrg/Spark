@@ -44,6 +44,9 @@ ring = "0.17"
 # The files a native module is written with.
 spark-native.workspace = true
 spark-middleware.workspace = true
+# `spark relay`: the meeting server.
+spark-net.workspace = true
+socket2 = "0.6"
 
 [target.'cfg(windows)'.dependencies]
 # `spark native build`: where Visual Studio keeps its compiler.

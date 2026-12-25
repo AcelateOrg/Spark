@@ -2842,6 +2842,7 @@ dependencies = [
  "cfg-if",
  "cfg_aliases",
  "libc",
+ "memoffset",
 ]
 
 [[package]]
@@ -4526,11 +4527,13 @@ dependencies = [
  "mlua",
  "ring",
  "serde_json",
+ "socket2",
  "spark",
  "spark-api",
  "spark-devtools",
  "spark-middleware",
  "spark-native",
+ "spark-net",
  "spark-project",
  "spark-scene",
  "tar",
@@ -4702,6 +4705,7 @@ version = "1.0.2"
 dependencies = [
  "js-sys",
  "log",
+ "nix 0.31.3",
  "opus-pure",
  "ring",
  "serde_json",

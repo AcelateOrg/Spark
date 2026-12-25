@@ -56,12 +56,26 @@ impl Collab {
             theme::form_row(ui, t("collab.password"), |ui| {
                 ui.add(egui::TextEdit::singleline(&mut self.form.password).desired_width(240.0).char_limit(64));
             });
-            theme::form_row(ui, t("collab.port"), |ui| {
-                ui.add(egui::TextEdit::singleline(&mut self.form.port).desired_width(80.0).char_limit(5))
-                    .on_hover_text(t("collab.port_hint"));
-            });
-            theme::form_row(ui, t("collab.local"), |ui| {
-                ui.checkbox(&mut self.form.local, "").on_hover_text(t("collab.local_hint"));
+            // Rarely needed: the settings that are there fit most people.
+            ui.collapsing(t("collab.network"), |ui| {
+                theme::form_row(ui, t("collab.port"), |ui| {
+                    ui.add(egui::TextEdit::singleline(&mut self.form.port).desired_width(80.0).char_limit(5))
+                        .on_hover_text(t("collab.port_hint"));
+                });
+                theme::form_row(ui, t("collab.local"), |ui| {
+                    ui.checkbox(&mut self.form.local, "").on_hover_text(t("collab.local_hint"));
+                });
+                if !self.form.local {
+                    theme::form_row(ui, t("collab.open_port"), |ui| {
+                        ui.checkbox(&mut self.form.open_port, "").on_hover_text(t("collab.open_port_hint"));
+                    });
+                    theme::form_row(ui, t("collab.server"), |ui| {
+                        ui.add(
+                            egui::TextEdit::singleline(&mut self.form.server).desired_width(240.0).hint_text("host:7790").char_limit(200),
+                        )
+                        .on_hover_text(t("collab.server_hint"));
+                    });
+                }
             });
             if ui.add(theme::primary_button(t("collab.host"))).clicked() {
                 deed = Some(Deed::Host);
@@ -115,7 +129,13 @@ impl Collab {
                 }
             });
             if !self.form.local {
-                ui.add(egui::Label::new(RichText::new(t("collab.internet_hint")).color(theme::TEXT_FAINT)).wrap());
+                let (tint, text) = reach_text(&live.reach);
+                ui.add(egui::Label::new(RichText::new(text).color(tint)).wrap());
+                // What failed, also when another way is open.
+                let failed = [&live.reach.router, &live.reach.server];
+                for why in failed.into_iter().filter_map(|r| r.as_ref()?.as_ref().err()) {
+                    ui.add(egui::Label::new(RichText::new(why).color(theme::TEXT_FAINT)).wrap().selectable(true));
+                }
             }
         }
         ui.add_space(6.0);
@@ -264,5 +284,19 @@ impl Collab {
             Ok(()) => self.join(&folder, invite, settings, ctx),
             Err(why) => self.form.error = Some(why),
         }
+    }
+}
+
+/// Who can use the invite now.
+fn reach_text(reach: &spark_collab::Reach) -> (egui::Color32, &'static str) {
+    let is = |way: &Option<Result<String, String>>| way.as_ref().is_some_and(Result::is_ok);
+    if is(&reach.server) {
+        (theme::OK, t("collab.reach_all"))
+    } else if is(&reach.router) {
+        (theme::OK, t("collab.reach_port"))
+    } else if reach.asking {
+        (theme::TEXT_FAINT, t("collab.reach_asking"))
+    } else {
+        (theme::WARN, t("collab.reach_local"))
     }
 }
