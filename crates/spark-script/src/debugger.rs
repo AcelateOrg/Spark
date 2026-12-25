@@ -70,7 +70,6 @@ const FIRST_TASK: u64 = 1000;
 
 /// Chunk names of the debugger's own Luau code.
 const GUARD: &str = "=spark.debug";
-const PCALL: &str = "=spark.pcall";
 
 struct Point {
     spec: Breakpoint,
@@ -382,7 +381,7 @@ impl Debugger {
                      end\n\
                      return pcall, wrapped",
                 )
-                .set_name(PCALL)
+                .set_name(crate::PCALL)
                 .call((xpcall, failed(self, false)?))?;
             globals.raw_set("pcall", pcall)?;
             globals.raw_set("xpcall", xpcall)?;
@@ -684,7 +683,8 @@ impl Debugger {
             let frames = vm::frames(lua, t, MAX_FRAMES).unwrap_or_default();
             frames.windows(2).enumerate().any(|(i, pair)| {
                 let protected = pair[0].source == "=[C]" && matches!(pair[0].name.as_deref(), Some("pcall" | "xpcall" | "resume"));
-                let by = if pair[1].source == PCALL { frames.get(i + 2) } else { Some(&pair[1]) };
+                // Around the original there are Spark's own functions of that name.
+                let by = frames[i + 1..].iter().find(|f| f.source != crate::PCALL);
                 protected && by.is_some_and(|f| f.source.starts_with('@'))
             })
         })

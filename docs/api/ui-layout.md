@@ -29,9 +29,9 @@ space as `ui.split`). `options` keys:
 
 ```lua
 -- menu row: File and Edit start at 80 px and grow by one share, Help by two; 8 px gaps
-local file, edit, help = ui.flex(16, 16, 480, 32, { gap = 8, items = {
+local file, edit, help = table.unpack(ui.flex(16, 16, 480, 32, { gap = 8, items = {
     { basis = 80, grow = 1 }, { basis = 80, grow = 1 }, { grow = 2 },
-} })
+} }))
 ui.button("file", file.x, file.y, file.w, file.h, "File")
 ui.button("edit", edit.x, edit.y, edit.w, edit.h, "Edit")
 ui.button("help", help.x, help.y, help.w, help.h, "Help")

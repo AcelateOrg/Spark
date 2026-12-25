@@ -249,6 +249,11 @@ define_codes! {
         "A script, scene, prefab or `game.toml` names an asset whose path differs from the file on disk only in letter case.",
         "Write the path exactly as the file is named; on a case-sensitive filesystem the current path is missing.";
 
+    UnreadableText => "SPK-1113", Check,
+        "File that is not text",
+        "A script, scene, prefab or `game.toml` is not UTF-8 or cannot be opened, so `spark lint` checked nothing in it.",
+        "Save the file as UTF-8, or make it readable.";
+
     SceneLoad => "SPK-1200", SceneLoad,
         "Scene or prefab cannot load",
         "A `.scene` or `.prefab` fails to parse, instantiate or resolve a nested prefab, model or script, even when the game does not use it.",

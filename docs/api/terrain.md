@@ -181,7 +181,9 @@ end)
   leaves what is inside of both. Move, turn or hide the child and the hole moves, turns or closes. A child that cuts or joins
   has no body and no look of its own; its paints are those of the parent. Solids inside of solids work the same way.
 - The component makes the mesh of the object, so `obj.mesh` is not yours to set. A body with the shape `auto` has every face,
-  a dynamic body the convex hull. Rays, navigation, shadows and baked light treat it like any other mesh.
+  a dynamic body one convex hull: a hole, an arch or the inside of a cup is closed for other bodies, and the log warns
+  about it. With `shape = "convex", pieces = 16` the body is made of several parts, which keeps them open. Rays,
+  navigation, shadows and baked light treat it like any other mesh.
 - `obj.color`, `obj.texture` and the rest are the material of all faces without a paint. Textures lie in metres and do not
   stretch when a face is pulled.
 - Equal solids share one mesh. Changing a shape builds it again, so animate `position` and `scale` and not the points.

@@ -44,7 +44,8 @@ spark-ui, spark-nav → spark-types → spark-reflect → spark-reflect-derive
 | `spark-collab` | several editors on one project ([ADR 0018](adr/0018-collaborative-editing.md)): shared scene documents, files and the session, without GUI |
 | `spark-editor` | egui scene/code/project editor and live link |
 | `spark-cli` | user-facing `spark` commands and MCP server |
-| `spark-scene`, `spark-project`, `spark-api`, `spark-devtools`, `spark-net` | file formats, projects/packages, API metadata, live protocol and networking |
+| `spark-scene`, `spark-project`, `spark-api`, `spark-devtools` | file formats, projects/packages, API metadata and live protocol |
+| `spark-net` | networking for games and shared editing, and the ways to a host behind a router: port opening, the meeting server, relaying ([ADR 0020](adr/0020-reaching-a-host.md)) |
 | `spark-reflect`, `spark-reflect-derive` | reflective components and generated metadata |
 | `spark-discord` | optional rich presence, with no dependency from the core |
 

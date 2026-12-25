@@ -78,10 +78,12 @@ graphics.post = { vhs }                            -- chain of full-screen passe
     scene that needs more than the budget is drawn coarser, never with holes.
   - Built-in materials, custom shaders, normal maps, `alpha_cutoff`, all shadows, outlines, TAA, split screen and moving
     or scaled objects work as with any mesh, and traced shadows, reflections and light fall on every detail. The coarse
-    stand-in is used for physics shapes, ray casts, what traced rays hit (a virtual mesh in a mirror is the coarse one),
-    blended materials, baked light, reflection probes, skinned and cloth meshes, and on devices that cannot do it (the
-    browser, GPUs without enough storage buffers). `virtualize({ fallback = n })` sets its triangles (default 32768).
-    A game in the browser cannot build clusters: `mesh:virtualize()` is ready at once there and the mesh stays as it is.
+    stand-in is used for physics shapes, ray casts, blended materials, baked light, reflection probes, skinned and cloth
+    meshes, and on devices that cannot do it (GPUs with fewer than ten storage buffers per shader stage).
+    `virtualize({ fallback = n })` sets its triangles (default 32768). Traced rays (`graphics.rt_*`) hit a version of their own,
+    as fine as the nearest copy needs and at most 600,000 triangles; until it is read they hit the stand-in.
+    The browser draws the clusters of imported models too, but cannot build any: `mesh:virtualize()` is ready at once there
+    and the mesh stays as it is.
   - `graphics.debug_view = "clusters"` or `"cluster_levels"` shows the choice, `graphics.virtual_stats` and the debug
     overlay count it, `spark bench --json` has it under `virtual_geometry`.
   - It pays off for dense meshes. Below 1024 triangles `virtualize` refuses, and a scene of simple meshes is faster without.
@@ -132,7 +134,9 @@ graphics.post = { vhs }                            -- chain of full-screen passe
     than 3 lamps); about four times that at full resolution. The rays themselves depend on the card and the scene.
   - Rays see solid objects at the level of detail the camera would, copies of instance sets, skinned models in their
     current pose, and cutouts through their texture. They do not see transparent objects, crowds (`skin`) and what
-    a shader or the wind does to vertices or colors. They do not see hair either. Crowds and hair still cast their shadow-map shadows. Terrain has the average color of its layers.
+    a shader or the wind does to vertices or colors. Crowds still cast their shadow-map shadows. Terrain has the average color of its layers.
+    Hair and fur are seen as ribbons, fewer and wider than the strands on the screen: up to 240,000 triangles for a coat, 480,000
+    brought up to date per frame.
   - Limits: 32,768 objects and copies (the nearest), 768 MB of vertices and indices, 512 different textures (more are seen as plain colors),
     64 lamps lighting what a ray hits. New meshes are taken in at 1.5 million triangles per frame, moving skinned models at 300,000:
     past that, the ones that waited longest come first and the others keep their pose for some frames.
@@ -247,7 +251,8 @@ graphics.post = { vhs }                            -- chain of full-screen passe
 - `graphics.mirrors` (0..4, default 2) and `graphics.mirror_resolution` (0.1..1, default 0.5): how many flat mirrors
   (`mat:with_mirror()`) are drawn per frame and how large their picture is compared to the 3D image. Every mirror draws
   the scene again, with its shadows. Mirrors that lie in one plane share a picture, the largest on the screen come
-  first, and the rest reflect probes and the sky. Only the main camera sees them. In a shader of your own
+  first, and the rest reflect probes and the sky. Every camera has its own, up to this many; an extra camera with
+  `mirrors = false` has none. In a shader of your own
   `mirror_color(world_pos, normal, roughness)` returns the picture (rgb) and how much of it there is (a).
 - `graphics.debug_view` (default `"off"`): the default surface shader shows one input of the lighting instead of the lit
   image, to find why a surface looks wrong: `"albedo"` (color x texture), `"normals"` (world normal after the normal map,

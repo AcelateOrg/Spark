@@ -13,7 +13,7 @@ dynamic debris. The split is deterministic - the same seed and bounds give the s
 way on every run.
 
 ```lua
-local wall = spawn(Mesh.cube(4), "brick", { position = vec3(0, 2, 0), body = { mass = 80 } })
+local wall = spawn(Mesh.cube(4), "#a5503c", { position = vec3(0, 2, 0), body = { mass = 80 } })
 wall:destructible({ pieces = 24, strength = 300, debris_life = 8, seed = 7, inside = "#8a8078" })
 wall:on("broken", function(info) sound.play("sounds/crash.wav") end)
 

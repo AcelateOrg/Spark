@@ -5000,7 +5000,7 @@
     },
     {
       "name": "CameraOptions",
-      "def": "{ position: vector?, rotation: vector?, fov: number?, near: number?, far: number?, ortho: (number | false)?, layers: Layers?, object: Object?, target: Texture?, rect: { number }?, enabled: boolean?, every: number?, effects: boolean?, background: ColorLike?, order: number?, }",
+      "def": "{ position: vector?, rotation: vector?, fov: number?, near: number?, far: number?, ortho: (number | false)?, layers: Layers?, object: Object?, target: Texture?, rect: { number }?, enabled: boolean?, every: number?, effects: boolean?, mirrors: boolean?, background: ColorLike?, order: number?, }",
       "doc": "",
       "fields": [
         {
@@ -5067,6 +5067,11 @@
           "name": "effects",
           "ty": "boolean?",
           "doc": "run the post effects of `graphics` on this picture too (default false)"
+        },
+        {
+          "name": "mirrors",
+          "ty": "boolean?",
+          "doc": "flat mirrors show what this camera sees in them (default true); each of them draws the scene once more"
         },
         {
           "name": "background",
@@ -14737,6 +14742,11 @@
         },
         {
           "name": "effects",
+          "ty": "boolean",
+          "doc": ""
+        },
+        {
+          "name": "mirrors",
           "ty": "boolean",
           "doc": ""
         },

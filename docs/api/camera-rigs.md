@@ -58,8 +58,9 @@ second:look_at(player2)
 With `object` the camera moves with that object and `position` / `rotation` are relative to it. `every = n` draws every n-th
 frame. Every camera costs about as much as drawing the scene again at its size, so small targets are cheap and a second full screen
 is not. The 2D canvas (`draw`, `ui`) goes over all cameras. `graphics.taa`, GPU culling and the refresh of light and
-reflection probes stay with the main camera; a camera with `effects` uses FXAA in place of TAA. Extra cameras are not
-part of the scene file and are removed on restart.
+reflection probes stay with the main camera; a camera with `effects` uses FXAA in place of TAA. Flat mirrors
+(`mat:with_mirror()`) work for every camera, each with pictures of its own; `mirrors = false` saves them where nobody looks
+closely. Extra cameras are not part of the scene file and are removed on restart.
 
 ## API reference
 
@@ -179,6 +180,7 @@ extraCamera.rect: { number }?
 extraCamera.enabled: boolean
 extraCamera.every: number
 extraCamera.effects: boolean
+extraCamera.mirrors: boolean
 extraCamera.background: ColorLike?
 extraCamera.order: number
 extraCamera:look_at(target: vector | Object)
@@ -193,7 +195,7 @@ extraCamera:remove() -> boolean
 ### `CameraOptions` (type)
 
 ```luau
-type CameraOptions = { position: vector?, rotation: vector?, fov: number?, near: number?, far: number?, ortho: (number | false)?, layers: Layers?, object: Object?, target: Texture?, rect: { number }?, enabled: boolean?, every: number?, effects: boolean?, background: ColorLike?, order: number?, }
+type CameraOptions = { position: vector?, rotation: vector?, fov: number?, near: number?, far: number?, ortho: (number | false)?, layers: Layers?, object: Object?, target: Texture?, rect: { number }?, enabled: boolean?, every: number?, effects: boolean?, mirrors: boolean?, background: ColorLike?, order: number?, }
 ```
 
 - `position`: `vector?` - pose in the world, or relative to `object`; rotation in radians like `object.rotation`
@@ -209,6 +211,7 @@ type CameraOptions = { position: vector?, rotation: vector?, fov: number?, near:
 - `enabled`: `boolean?`
 - `every`: `number?` - draw every n-th frame only (default 1)
 - `effects`: `boolean?` - run the post effects of `graphics` on this picture too (default false)
+- `mirrors`: `boolean?` - flat mirrors show what this camera sees in them (default true); each of them draws the scene once more
 - `background`: `ColorLike?` - color behind the scene instead of the sky; a transparent one leaves a texture empty there
 - `order`: `number?` - views over the screen are drawn from the lowest to the highest
 

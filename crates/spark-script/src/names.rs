@@ -216,7 +216,7 @@ pub fn clean_error(msg: &str) -> String {
     let mut out: Vec<&str> = Vec::new();
     for line in msg.lines() {
         let t = line.trim();
-        if t == "[C]: in ?" || t.contains("__mlua_") {
+        if t == "[C]: in ?" || t.contains("__mlua_") || t.trim_start_matches('>').starts_with("spark.pcall:") {
             continue;
         }
         out.push(line);

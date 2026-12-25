@@ -139,7 +139,7 @@ pub(crate) fn prepare_output_root(requested: &Path) -> Result<PathBuf, String> {
 const ASSET_DETAIL_MAX: usize = 10;
 
 /// Never copied into a build.
-const SKIP_DIRS: &[&str] = &["tools", "dist", "screenshots", "target", ".git", ".vscode", ".idea"];
+const SKIP_DIRS: &[&str] = &["tests", "tools", "dist", "screenshots", "target", ".git", ".vscode", ".idea"];
 const SKIP_EXT: &[&str] = &["log", "tmp", "bak", "blend1", "spblend", "psd", "kra", "xcf"];
 
 /// A finished file or folder of a build.
@@ -693,6 +693,9 @@ fn build(args: &[String], log: &mut Log) -> Result<Vec<Artifact>, String> {
     if let Some(problem) = middleware_problem(&m, &files, platform.system()) {
         log.warn(problem);
     }
+    if let Some(problem) = uses_tests(&dir, &files) {
+        log.warn(problem);
+    }
     if let Some((mut assets, dependencies)) = pending_assets {
         dependencies.check(&files, &mut assets);
         report_assets(log, assets, allow_broken)?;
@@ -1073,6 +1076,14 @@ fn middleware_problem(m: &Manifest, files: &[PathBuf], system: &str) -> Option<S
     }
     let banks = files.iter().any(|f| f.starts_with(&settings.banks));
     (!banks).then(|| format!("[middleware]: no banks of {engine} in '{}/'", settings.banks))
+}
+
+/// The first script of a build that names a file in `tests/`, which is never shipped.
+pub(crate) fn uses_tests(dir: &Path, files: &[PathBuf]) -> Option<String> {
+    let named = |text: &str| ["\"tests/", "'tests/", "`tests/", "./tests/", "@game/tests/"].iter().any(|start| text.contains(start));
+    let mut scripts = files.iter().filter(|f| f.extension().is_some_and(|e| e == "luau"));
+    let script = scripts.find(|f| std::fs::read_to_string(dir.join(f)).is_ok_and(|text| named(&text)))?;
+    Some(format!("'{}' uses a file in tests/, which is NOT in the build; move that file elsewhere", crate::util::plain_path(script)))
 }
 
 fn skipped(rel: &Path, is_dir: bool, m: &Manifest, system: &str) -> bool {

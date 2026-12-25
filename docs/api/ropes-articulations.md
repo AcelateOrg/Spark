@@ -37,17 +37,23 @@ rope.length = 3                    -- winch: the crate comes up
 - `rope:cut(index?)` severs the joint at `index` (0..=`segments`) and destroys everything past it; the default index is
   the load joint, so `b` drops and the rope hangs from `a`. `index = 0` removes the whole rope, as does
   `rope:remove()` (it returns false when the handle is already gone). A cut rope cannot be winched.
-- At `stiffness = 1` the joints are articulated: Rapier solves the whole chain as one multibody, so a long rope carries a heavy load
-  without stretching like a spring. Links of one articulation do not collide with each other, but the rope still hits
-  the rest of the world. When a pair cannot be articulated (a body already hangs off another chain), that joint falls
-  back to a classic impulse joint with the same shape. `physics.joint(..., { multibody = true })` opts a single joint
-  into an articulation. A fixed or kinematic second body, coupled rope/spring limits and softened locked axes use
-  the impulse solver instead.
+- At `stiffness = 1` the rope keeps its length under a load thousands of times heavier than its links, also when it
+  swings or lies over a beam: besides the joint between neighbours, points 2, 4, 8... links apart are held no further
+  apart than the rope between them. A hard jerk opens the joints by a few centimetres for a moment. Links do not
+  collide with each other, but the rope hits the rest of the world. Only the rope and what hangs on it cost extra
+  solver steps, not the rest of the world.
+- `physics.joint(..., { multibody = true })` opts a single joint into an articulation. A fixed or kinematic second
+  body, coupled rope/spring limits and softened locked axes use the impulse solver instead. An articulation suits
+  doors, arms and short chains; while one exists, the whole world is solved as one group. For a heavy load on a long
+  chain take `physics.rope`.
 - With `stiffness < 1` the cable stretches along each link under load, then contracts on unloading. The links bend
   freely but cannot slide sideways at a joint. Extension is limited to 50% of rest length at stiffness 0, scaled by
   `1 - stiffness`. The material stiffness is scaled by segment length, so increasing `segments` refines the curve
   rather than making it softer. The `length` property still reports the unstretched length. Winching updates both
-  capsule sizes and the mass corresponding to the new length.
+  capsule sizes and the mass corresponding to the new length. A springy cable with a light load is an articulation
+  (see above) for exact springs, so it also has the whole world solved as one group. A swinging load of about 13 kg
+  stretches any springy cable to its limit; from there on the limit holds it, and the cable costs the world nothing.
+  The mass at the moment of `physics.rope` decides which of the two it is.
 - The rope is deterministic: anchors, length and fixed steps alone decide its shape; nothing reads a clock or a random
   source. The tube is rebuilt from the simulated centres every fixed step, so the drawing matches the physics.
 

@@ -36,7 +36,7 @@ they report, then raise `spark = "..."` in `game.toml`. Moving from an early pre
 - Upscaling: temporal upscaling was rewritten, `graphics.upscale = "fsr"` is a cheaper spatial one, and
   `graphics.sharpness` and `graphics.dynamic_resolution` go with both.
 - `graphics.transparent_layers` draws see-through surfaces in the right order for every pixel.
-- Mirrors: walls, polished floors and water that show the scene exactly (`Material:with_mirror`).
+- Mirrors: walls, polished floors and water that show the scene exactly, in every camera (`Material:with_mirror`).
 - Iridescent materials for bubbles, petrol and tempered steel, also from glTF.
 - Material graphs: `*.graph.toml` files become surface shaders, and shader parameters can have defaults.
 - Compute shaders with `GpuBuffer` and `Texture.compute`.
@@ -107,6 +107,7 @@ they report, then raise `spark = "..."` in `game.toml`. Moving from an early pre
 - `spark build --sign` and `--notarize`.
 - `WGPU_ADAPTER_NAME` chooses the graphics card by a part of its name.
 - `spark merge` joins two versions of a scene object by object, and `spark diff` shows how two scenes differ.
+- Textures and cubemaps saved while the game runs are updated in it.
 - Models from `.blend` files through an installed Blender, a second UV set and texture transforms in glTF.
 - `spark publish-index-entry --into` writes an entry into a package index. Packages can have a description, author,
   license, tags and a picture, and can consist of assets only.
@@ -146,6 +147,8 @@ they report, then raise `spark = "..."` in `game.toml`. Moving from an early pre
 - `ReverbZone.preset` can be nil in strict Luau: a zone can now describe its own room.
 - The graphics card has to bind 26 textures at once in a shader. Cards that cannot are refused with a message.
 - Spark Editor: saved views open with Shift+B, because B shapes solids.
+- `spark build` leaves out `tests/` at the top of the game folder and warns about a script that needs a file from it.
+- Negative damping and bounciness are errors.
 - The hash of a package is made from the committed files. A hash made by 1.0.1 on a system that changes line ends can
   differ: publish the entry again.
 
@@ -175,6 +178,18 @@ they report, then raise `spark = "..."` in `game.toml`. Moving from an early pre
   longer fill the log.
 - `net.join("localhost:7777")` works, and looking up the name of a host no longer holds up a frame.
 - `spark scores` refuses a file it does not understand instead of writing over it.
+- Ropes carry heavy swinging loads, lie over beams, and rigid ones no longer slow down the whole world.
+- A dynamic object whose collision shape closes a hole of its mesh is reported.
+- One late sound buffer no longer stops all sounds of the game.
+- macOS and Linux builds made on Windows can be started after unpacking, and games with a title in Cyrillic get an
+  identifier of their own on macOS.
+- An error caught with `pcall` is text, so `"failed: " .. err` and `assert(pcall(...))` work, and errors of `wait` can be
+  caught too. Errors of scripts name types plainly, and `--json` prints valid JSON when a
+  command fails.
+- Plural forms for Welsh, Czech, Slovak, Lithuanian and Slovenian.
+- Very small and flattened objects are lit correctly.
+- `spark bench` measures all cameras of a game, not only the main one.
+- `spark lint` reports files it cannot read (`SPK-1113`) instead of skipping them.
 
 ## 1.0.1 - 2026-12-22
 

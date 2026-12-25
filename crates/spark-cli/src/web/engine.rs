@@ -236,18 +236,30 @@ fn cargo(root: &Path, emsdk: &Path) -> Result<PathBuf, String> {
     let emscripten = emsdk.join("upstream/emscripten");
     let target_dir = web_target_dir(root, std::env::var_os("CARGO_TARGET_DIR").map(PathBuf::from));
     let sysroot = emscripten.join("cache/sysroot/lib/wasm32-emscripten");
-    let cxxflags = "-std=c++17 -fexceptions -fwasm-exceptions -O2";
+    let mut cxxflags = String::from("-std=c++17 -fexceptions -fwasm-exceptions -O2");
+    let mut rust_flags = Vec::new();
+    for (path, name) in private_paths(root) {
+        let path = path.display().to_string();
+        // `cc` splits its flags at spaces.
+        if !path.contains(char::is_whitespace) {
+            cxxflags.push_str(&format!(" -ffile-prefix-map={path}={name}"));
+        }
+        rust_flags.push(format!("--remap-path-prefix={path}={name}"));
+    }
+    // Joined with the flags of `.cargo/config.toml`; the environment variable would replace them.
+    let rust_flags = format!("target.wasm32-unknown-unknown.rustflags={}", serde_json::json!(rust_flags));
     let mut cmd = Command::new("cargo");
     cmd.current_dir(root)
         .args(["rustc", "--locked", "--message-format=json", "-p", "spark-web", "--profile", "web", "--target", "wasm32-unknown-unknown"])
+        .args(["--config", &rust_flags])
         .env("CARGO_TARGET_DIR", target_dir)
         .env("CC_wasm32_unknown_unknown", emscripten.join(emxx()))
         .env("CXX_wasm32_unknown_unknown", emscripten.join(emxx()))
         .env("AR_wasm32_unknown_unknown", emscripten.join(emar()))
         .env("CXXSTDLIB_wasm32_unknown_unknown", "c++-legacyexcept")
         .env("CRATE_CC_NO_DEFAULTS", "1")
-        .env("CFLAGS_wasm32_unknown_unknown", cxxflags)
-        .env("CXXFLAGS_wasm32_unknown_unknown", cxxflags)
+        .env("CFLAGS_wasm32_unknown_unknown", &cxxflags)
+        .env("CXXFLAGS_wasm32_unknown_unknown", &cxxflags)
         .arg("--")
         .arg("-C")
         .arg(format!("link-arg=--initial-memory={INITIAL_MEMORY}"))
@@ -264,6 +276,18 @@ fn cargo(root: &Path, emsdk: &Path) -> Result<PathBuf, String> {
         return Err(format!("cargo finished but '{}' is missing", wasm.display()));
     }
     Ok(wasm)
+}
+
+/// Folders whose names must not end up in a module that is shipped (error messages name source files), and what is written
+/// instead. Of several that match, compilers take the last.
+fn private_paths(root: &Path) -> Vec<(PathBuf, &'static str)> {
+    let folder = |name: &str| std::env::var_os(name).map(PathBuf::from).filter(|p| p.is_absolute());
+    let home = folder("USERPROFILE").or_else(|| folder("HOME"));
+    let cargo = folder("CARGO_HOME").or_else(|| home.as_ref().map(|h| h.join(".cargo")));
+    // `root` may be the long form of a Windows path, which is another text.
+    let plain = PathBuf::from(util::plain_path(root));
+    let named = [(home, "/home"), (cargo, "/cargo"), (Some(root.to_path_buf()), "/spark"), (Some(plain), "/spark")];
+    named.into_iter().filter_map(|(path, name)| Some((path?, name))).collect()
 }
 
 fn emxx() -> &'static str {

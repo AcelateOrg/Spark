@@ -230,6 +230,8 @@ end
   else can change it. Only the boards named with `--board` exist
 - It listens on this computer only (`--listen 0.0.0.0` opens it) and speaks plain HTTP: put it behind a web server with a
   certificate (Caddy, nginx), the game accepts only `https://` outside of localhost
+- One address has at most 8 requests open at a time, and each may take 10 seconds. A web server on the same computer or in
+  the same local network has no such limit
 - The score is what the game says, and a changed game can say anything. Where that matters, let your game server count and
   submit the results
 - Any server can take its place: `GET /boards/<name>?limit=10[&around=<player>]` answers a list of

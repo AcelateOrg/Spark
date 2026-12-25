@@ -14,7 +14,7 @@ scene starts one with no script. Camera-facing trails suit sword swings and spar
 marks and footprints.
 
 ```luau
-local sword = spawn(Mesh.cube(0.1), "silver")
+local sword = spawn(Mesh.cube(0.1), "#c0c0c8")
 sword:trail({ length_seconds = 0.35, width = 0.25, color = "cyan" })
 
 local car = spawn(Mesh.box(2, 0.5, 4), "red")

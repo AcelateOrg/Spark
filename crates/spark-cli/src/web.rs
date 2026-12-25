@@ -223,6 +223,9 @@ fn build(args: &[String]) -> Result<Report, String> {
         }
         names.push(name);
     }
+    if let Some(problem) = crate::dist::uses_tests(&dir, &files) {
+        eprintln!("spark build --web: warning: {problem}");
+    }
     for link in &links {
         eprintln!("spark build --web: warning: '{}' is a symbolic link; links are not followed", link.display());
     }

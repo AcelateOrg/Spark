@@ -34,6 +34,7 @@ extra command.
 | `SPK-1110` | an orbit rig (`mode = "orbit"`) sets `damping`, `look_damping` or `look_ahead` | smooth the target yourself, or use `mode = "follow"` |
 | `SPK-1111` | a joint or vehicle is attached to an object spawned without a `body` | pass `body = "static"` or a dynamic BodySpec to `spawn`, or call `obj:add_body` first |
 | `SPK-1112` | an asset path differs from the file on disk only in letter case | write the path exactly as the file is named |
+| `SPK-1113` | a script, scene, prefab or `game.toml` is not UTF-8 or cannot be opened, so nothing in it was checked | save it as UTF-8, or make it readable |
 
 The scan is deliberately conservative. An action name built at run time, a handle passed to another function, a path
 from save data and a `spawn` whose props come from a variable are left alone: a finding names real code, so a clean

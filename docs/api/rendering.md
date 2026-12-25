@@ -22,7 +22,7 @@ Primitives are centered at the origin (a cube of size 1 spans -0.5..0.5). Same p
 | `Mesh.cylinder(radius=0.5, height=1, segments=24)` | |
 | `Mesh.triangles({p1, p2, p3, ...})` | counter-clockwise triangles, flat normals |
 | `Mesh.custom(positions, indices, uvs?, normals?)` | indexed mesh: `positions` = `{vector}`, `indices` = 1-based, 3 per triangle, counter-clockwise seen from the side that shows (the back side is culled: a reversed triangle is invisible unless the material is `double_sided`), `uvs` = flat `{u1, v1, u2, v2, ...}`, `normals` = `{vector}` (smooth normals are computed when omitted). For swept tunnels, terrain, any generated geometry |
-| `Texture.load("img.png")` | PNG, JPEG, BMP or WebP, path relative to the game folder, cached |
+| `Texture.load("img.png")` | PNG, JPEG, BMP or WebP, path relative to the game folder, cached; the picture changes in the running game when the file is saved |
 | `Texture.checker(a="white", b="gray", cells=8, size=64)` | |
 | `Texture.solid(color)` | |
 | `texture:free()` | drops the pixels when a level is left; what still uses it is drawn without a texture, `Texture.load` reads the file again |
@@ -112,7 +112,7 @@ name:set_label({ color = "red" })
 
 spawn(Mesh.quad(2, 3), Material.texture("tree.png"):with_billboard("upright"))       -- turns to the camera
 flame.material = Material.texture("fire.png"):with_unlit():with_frame(8, 4, frame)      -- one frame of a sprite sheet
-chest.material = chest.material:with_outline("gold", 4)                                  -- seen where the chest is
+chest.material = chest.material:with_outline("yellow", 4)                                -- seen where the chest is
 enemy.material = enemy.material:with_outline("red", 3, true)                             -- also through walls
 ```
 

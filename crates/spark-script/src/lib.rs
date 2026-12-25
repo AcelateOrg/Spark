@@ -918,6 +918,8 @@ fn sandbox(lua: &Lua) -> mlua::Result<()> {
             _ => false,
         })
         .map(|(k, _)| k)
+        // The game has its own of these (`plain_errors`); baked in, the originals would be called.
+        .chain(["pcall".to_string(), "xpcall".to_string()])
         .collect();
     let stat: std::collections::HashSet<String> =
         lua.globals().pairs::<String, Value>().filter_map(Result::ok).map(|(k, _)| k).filter(|k| !dynamic.contains(k)).collect();
@@ -925,7 +927,46 @@ fn sandbox(lua: &Lua) -> mlua::Result<()> {
     lua.set_app_data(ChunkNames { stat });
     lua.sandbox(true)?;
     let user = lua.globals();
-    user.raw_set("_G", user.clone())
+    user.raw_set("_G", user.clone())?;
+    plain_errors(lua, &user)
+}
+
+/// Name of the chunk around `pcall` and `xpcall`.
+const PCALL: &str = "=spark.pcall";
+
+/// An error of the engine is a value of its own kind, which `..`, `assert` and `string.find` refuse. `pcall` and `xpcall` of
+/// the game hand out its text instead, as Luau does with errors of its own. Spark's libraries keep the originals: what they
+/// pass on needs its traceback.
+fn plain_errors(lua: &Lua, user: &mlua::Table) -> mlua::Result<()> {
+    let text = lua.create_function(|_, error: Value| {
+        Ok(match error {
+            Value::Error(e) => {
+                let text = clean_error(&e.to_string());
+                let text = text.split("\nstack traceback:").next().unwrap_or_default();
+                text.strip_prefix("runtime error: ").unwrap_or(text).to_string()
+            }
+            _ => String::new(),
+        })
+    })?;
+    let (pcall, xpcall): (Function, Function) = lua
+        .load(
+            "local pcall, xpcall, typeof, text = ...\n\
+             local function given(...)\n\
+                 local ok, e = ...\n\
+                 if ok or typeof(e) ~= 'error' then return ... end\n\
+                 return false, text(e)\n\
+             end\n\
+             local function plain_pcall(...) return given(pcall(...)) end\n\
+             local function plain_xpcall(f, handler, ...)\n\
+                 if type(handler) ~= 'function' then return xpcall(f, handler, ...) end\n\
+                 return xpcall(f, function(e) return handler(if typeof(e) == 'error' then text(e) else e) end, ...)\n\
+             end\n\
+             return plain_pcall, plain_xpcall",
+        )
+        .set_name(PCALL)
+        .call((user.get::<Function>("pcall")?, user.get::<Function>("xpcall")?, user.get::<Function>("typeof")?, text))?;
+    user.raw_set("pcall", pcall)?;
+    user.raw_set("xpcall", xpcall)
 }
 
 /// Names of the read-only built-ins, for `chunk`.
