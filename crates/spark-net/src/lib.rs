@@ -54,6 +54,8 @@ const HANDSHAKE: Duration = Duration::from_secs(5);
 pub const RECONNECT: Duration = Duration::from_secs(10);
 /// A failed attempt to create a new transport should neither spin nor end the session.
 const REDIAL_DELAY: Duration = Duration::from_millis(250);
+/// Connections of one address that have not said hello yet. More would let one computer take every place.
+const MAX_PENDING_FROM_ONE: usize = 16;
 /// Reliable messages kept for a peer whose link is lost, until it is back (more: it leaves with `"too slow"`).
 const MAX_BACKLOG_BYTES: usize = 1 << 20;
 /// Limit catch-up work per peer and poll, leaving room for new traffic.
@@ -67,6 +69,8 @@ const CLOCK_EVERY: Duration = Duration::from_millis(250);
 pub const MAX_PLAYERS: u32 = 1000;
 /// How long clients of a session that migrates try to get back to a silent host before they turn to its successor.
 const GIVE_UP: Duration = Duration::from_secs(3);
+/// ... when a meeting server has to introduce them again.
+const GIVE_UP_MEETING: Duration = Duration::from_secs(5);
 /// ... and how long they wait for one successor. Longer than a link takes to time out: a successor that missed the goodbye
 /// of the host notices only then.
 const HEIR_WAIT: Duration = Duration::from_secs(15);
@@ -400,6 +404,13 @@ fn encode(v: &Value) -> Vec<u8> {
     serde_json::to_vec(v).unwrap_or_default()
 }
 
+/// Connections a transport takes for this many players. More than the game: a full game can still answer "full", players
+/// coming back after a lost link need their slot, and somebody who only connects must not fill it.
+#[cfg(not(target_arch = "wasm32"))]
+fn room_for(players: u32) -> usize {
+    players as usize * 2 + 4 + 2 * MAX_PENDING_FROM_ONE
+}
+
 /// A new [`HostConfig::secret`].
 pub fn new_secret() -> String {
     keys::HostKey(keys::random()).to_string()
@@ -436,13 +447,11 @@ impl Net {
             return Err(format!("max_players must be 1 to {MAX_PLAYERS}, got {}", cfg.max_players));
         }
         let ip = if cfg.public { "0.0.0.0" } else { "127.0.0.1" };
-        // The transport accepts more than the game: a full game can still answer "full", and players coming back
-        // after a lost link need their slot.
         let secret = match &cfg.secret {
             Some(text) => Some(secure::hex(text).ok_or("the secret of a host is 64 hexadecimal digits (net.new_secret() makes one)")?),
             None => None,
         };
-        let room = cfg.max_players as usize * 2 + 4;
+        let room = room_for(cfg.max_players);
         let server = cfg.server.as_deref().filter(|_| cfg.public).map(str::parse::<meet::ServerAddress>).transpose()?;
         let mut udp = udp::Udp::host_as(&format!("{ip}:{}", cfg.port), room, secret).map_err(|e| e.to_string())?;
         let port = udp.local_addr().map(|a| a.port()).unwrap_or(cfg.port);
@@ -856,7 +865,7 @@ impl Net {
         // A delayed welcome must not revive an expired session just because polling
         // was paused. Retrying an overlapping connection never extends this deadline.
         if let Side::Client { lost_since: Some(since), next, .. } = &self.side
-            && self.transport.now().duration_since(*since) > next.patience()
+            && self.transport.now().duration_since(*since) > next.patience(self.transport.patience() > HANDSHAKE)
         {
             self.end_or_migrate("timeout".into(), &mut out);
             if self.closed || self.is_host() {
@@ -936,8 +945,15 @@ impl Net {
     fn host_event(&mut self, e: TransportEvent, out: &mut Vec<Event>) {
         match e {
             TransportEvent::Connected(link) => {
-                if let Side::Host { pending, .. } = &mut self.side {
-                    pending.insert(link, self.transport.now());
+                let Side::Host { pending, .. } = &mut self.side else { return };
+                pending.insert(link, self.transport.now());
+                let Some(ip) = self.transport.address(link) else { return };
+                let same = || pending.keys().filter(|l| self.transport.address(**l) == Some(ip));
+                if same().count() > MAX_PENDING_FROM_ONE
+                    && let Some(oldest) = same().min_by_key(|l| pending[l]).copied()
+                {
+                    pending.remove(&oldest);
+                    self.transport.disconnect(oldest, "no hello");
                 }
             }
             TransportEvent::Disconnected(link, reason) => {
@@ -1295,15 +1311,16 @@ impl Net {
     fn tell_heirs(&mut self) {
         let Side::Host { players, next_player, max_players, .. } = &mut self.side else { return };
         let here = |h: &Heir| h.addr.starts_with("127.") || h.addr.starts_with("[::1]");
+        // Who is relayed can hardly be reached directly by the others: last, and nobody who came without a meeting server
+        // finds such a host.
+        let relayed: Vec<u32> =
+            players.iter().filter(|(_, p)| p.link.is_some_and(|l| self.transport.is_relayed(l))).map(|(id, _)| *id).collect();
         // A player on the host's own machine is of no use to the others.
         let afar = players.values().filter_map(|p| p.seat.as_ref()).any(|h| !here(h));
-        let heirs: Vec<Heir> = players
-            .values()
-            .filter(|p| p.link.is_some())
-            .filter_map(|p| p.seat.clone())
-            .filter(|h| !(afar && here(h)))
-            .take(HEIRS)
-            .collect();
+        let mut heirs: Vec<Heir> =
+            players.values().filter(|p| p.link.is_some()).filter_map(|p| p.seat.clone()).filter(|h| !(afar && here(h))).collect();
+        heirs.sort_by_key(|h| relayed.contains(&h.id));
+        heirs.truncate(HEIRS);
         let list: Vec<Value> = heirs.iter().map(|h| json!([h.id, h.addr, h.key])).collect();
         let passes: Vec<Value> = players.iter().map(|(id, p)| json!([id, p.pass])).collect();
         for (id, p) in players {
@@ -1451,10 +1468,11 @@ impl Net {
 
 impl Succession {
     /// How long a client looks for the host it lost.
-    fn patience(&self) -> Duration {
+    fn patience(&self, meeting: bool) -> Duration {
         match self.trying {
             Some(_) => HEIR_WAIT,
             None if self.heirs.is_empty() => RECONNECT,
+            None if meeting => GIVE_UP_MEETING,
             None => GIVE_UP,
         }
     }

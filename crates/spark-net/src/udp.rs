@@ -20,6 +20,7 @@
 
 use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::net::{IpAddr, Ipv4Addr, SocketAddr, SocketAddrV4, ToSocketAddrs, UdpSocket};
+use std::sync::mpsc::{Receiver, TryRecvError, channel};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -271,9 +272,69 @@ enum Role {
         /// Used up by the connection.
         own: Option<Exchange>,
         pin: Pin,
-        /// Why the meeting server could not help.
+        /// Addresses of the host that are names, until all of them are looked up.
+        names: Option<Names>,
+        /// Why a way did not lead to the host.
         trouble: Option<String>,
+        /// What a host said that does not want this client, and when.
+        refused: Option<(String, Instant)>,
     },
+}
+
+/// Names that are being looked up, which can take seconds and must not hold up a frame.
+struct Names {
+    answers: Receiver<Result<SocketAddr, String>>,
+    left: usize,
+}
+
+impl Names {
+    fn look_up(names: Vec<String>) -> Option<Self> {
+        let (tell, answers) = channel();
+        let left = names.len();
+        for name in names {
+            let tell = tell.clone();
+            let look = move || {
+                let found = name.to_socket_addrs().map(|all| all.collect::<Vec<_>>());
+                let _ = tell.send(match found {
+                    // Hosts listen on IPv4.
+                    Ok(all) => {
+                        let best = all.iter().find(|a| a.is_ipv4()).or(all.first()).copied();
+                        best.ok_or_else(|| format!("'{name}' has no address"))
+                    }
+                    Err(e) => Err(format!("'{name}' was not found: {e}")),
+                });
+            };
+            // Without a thread the answer is missing, and `answers` says so when it is closed.
+            let _ = std::thread::Builder::new().name("spark lookup".into()).spawn(look);
+        }
+        (left > 0).then_some(Self { answers, left })
+    }
+}
+
+/// A socket for datagrams to `to`.
+fn socket_for(to: Option<SocketAddr>, only_here: bool) -> Result<UdpSocket, NetError> {
+    let local = match (to.is_none_or(|a| a.is_ipv4()), only_here) {
+        (true, true) => "127.0.0.1:0",
+        (false, true) => "[::1]:0",
+        (true, false) => "0.0.0.0:0",
+        (false, false) => "[::]:0",
+    };
+    let socket = UdpSocket::bind(local).map_err(|e| NetError::Io(e.to_string()))?;
+    socket.set_nonblocking(true).map_err(|e| NetError::Io(e.to_string()))?;
+    Ok(socket)
+}
+
+/// The address in a text without asking anybody; `None` = a name. `Err` = neither.
+fn address_of(text: &str) -> Result<Option<SocketAddr>, String> {
+    if let Ok(at) = text.parse() {
+        return Ok(Some(at));
+    }
+    let port = text.rsplit_once(':').filter(|(host, _)| !host.is_empty()).and_then(|(host, port)| Some((host, port.parse::<u16>().ok()?)));
+    match port {
+        Some(("localhost", port)) => Ok(Some((Ipv4Addr::LOCALHOST, port).into())),
+        Some(_) => Ok(None),
+        None => Err(format!("'{text}' is no address (expected host:port)")),
+    }
 }
 
 /// An address the host may answer at.
@@ -341,6 +402,8 @@ const MEETING_TIMEOUT: Duration = Duration::from_secs(12);
 /// The other ways have this long to answer before the server carries everything.
 const RELAY_AFTER: Duration = Duration::from_millis(1200);
 const MAX_WAYS: usize = 24;
+/// One host refused: the others have this long, for it may not be the right one.
+const REFUSED: Duration = Duration::from_secs(3);
 /// A way that answered and then says nothing for this long is not the only one any more.
 const CHOICE: Duration = Duration::from_secs(1);
 
@@ -436,31 +499,77 @@ impl Udp {
 
     /// Connects by whichever way answers first.
     pub fn connect_by(route: &Route, pin: Pin) -> Result<Self, NetError> {
-        let mut found = Vec::new();
+        let (mut found, mut names) = (Vec::new(), Vec::new());
         let mut why = None;
         for addr in &route.addresses {
-            match addr.to_socket_addrs().map(|mut all| all.next()) {
+            match address_of(addr) {
                 Ok(Some(at)) if meet::channel_of(at).is_none() => found.push(at),
-                Ok(_) => why = Some(format!("'{addr}' has no address")),
-                Err(e) => why = Some(format!("'{addr}': {e} (expected host:port)")),
+                Ok(Some(_)) => why = Some(format!("'{addr}' is no address of a host")),
+                Ok(None) => names.push(addr.clone()),
+                Err(e) => why = Some(e),
             }
         }
         // One bad address does not matter while there is another way.
-        if let Some(why) = why.filter(|_| found.is_empty() && route.meeting.is_none()) {
+        if let Some(why) = why.filter(|_| found.is_empty() && names.is_empty() && route.meeting.is_none()) {
             return Err(NetError::Io(why));
         }
         // A local match should not expose the client's ephemeral port on other interfaces.
         let here = !found.is_empty() && found.iter().all(|a| a.ip().is_loopback()) && route.meeting.is_none();
-        let old = route.meeting.is_some() || found.first().is_none_or(SocketAddr::is_ipv4);
-        let local = match (old, here) {
-            (true, true) => "127.0.0.1:0",
-            (false, true) => "[::1]:0",
-            (true, false) => "0.0.0.0:0",
-            (false, false) => "[::]:0",
-        };
-        let socket = UdpSocket::bind(local).map_err(|e| NetError::Io(e.to_string()))?;
-        socket.set_nonblocking(true).map_err(|e| NetError::Io(e.to_string()))?;
-        Ok(Self::connect_over(Box::new(socket), found, route.meeting.clone(), pin))
+        let here = here && names.is_empty();
+        let socket = socket_for(found.first().copied().filter(|_| route.meeting.is_none()), here)?;
+        let mut udp = Self::connect_over(Box::new(socket), found, route.meeting.clone(), pin);
+        if let Role::Client { names: waiting, .. } = &mut udp.role {
+            *waiting = Names::look_up(names);
+        }
+        Ok(udp)
+    }
+
+    /// Adds the ways that needed a look at the name.
+    fn hear_names(&mut self, now: Instant) {
+        let Role::Client { ways, names, trouble, accepted: false, .. } = &mut self.role else { return };
+        let Some(waiting) = names else { return };
+        loop {
+            let answer = match waiting.answers.try_recv() {
+                Ok(answer) => answer,
+                Err(TryRecvError::Empty) => return,
+                Err(TryRecvError::Disconnected) => {
+                    waiting.left = 0;
+                    Err("the address of the host cannot be looked up".into())
+                }
+            };
+            waiting.left = waiting.left.saturating_sub(1);
+            let old = self.socket.local_addr().is_ok_and(|a| a.is_ipv4());
+            match answer {
+                Ok(to) if ways.iter().any(|w| w.to == to) => {}
+                Ok(to) if to.is_ipv4() == old => ways.push(Way::new(to, now)),
+                // Nothing was sent from this socket yet: it may be one for IPv6 as well.
+                Ok(to) if ways.is_empty() && self.party.is_none() => match socket_for(Some(to), false) {
+                    Ok(socket) => {
+                        self.socket = Box::new(socket);
+                        ways.push(Way::new(to, now));
+                    }
+                    Err(e) => *trouble = Some(e.to_string()),
+                },
+                Ok(_) => {}
+                Err(why) => *trouble = Some(why),
+            }
+            if waiting.left == 0 {
+                *names = None;
+                break;
+            }
+        }
+        if ways.is_empty() && self.party.is_none() {
+            let why = trouble.take().unwrap_or_else(|| "the host has no address".into());
+            self.give_up(why);
+        }
+    }
+
+    /// The end of an attempt to connect.
+    fn give_up(&mut self, why: String) {
+        let Role::Client { accepted, .. } = &mut self.role else { return };
+        if !std::mem::replace(accepted, true) {
+            self.events.push(TransportEvent::Disconnected(SERVER, why));
+        }
     }
 
     /// [`Udp::connect_by`] on a socket that is there already.
@@ -486,7 +595,9 @@ impl Udp {
                 started: now,
                 own: Some(Exchange::start()),
                 pin,
+                names: None,
                 trouble: None,
+                refused: None,
             },
             conns: BTreeMap::new(),
             addrs: HashMap::new(),
@@ -630,7 +741,7 @@ impl Udp {
         let identity = match &self.role {
             Role::Host { identity, .. } => Some(identity),
             // Only until the guest is there; the relay needs no more than the traffic itself.
-            Role::Client { accepted: true, .. } => return,
+            Role::Client { accepted: true, .. } if !self.party.as_ref().is_some_and(Party::is_lost) => return,
             Role::Client { .. } => None,
         };
         let Some(party) = &mut self.party else { return };
@@ -645,9 +756,9 @@ impl Udp {
 
     fn no_meeting(&mut self, why: String) {
         log::warn!("net: {why}");
-        let Role::Client { ways, accepted, trouble, .. } = &mut self.role else { return };
+        let Role::Client { ways, accepted, names, trouble, .. } = &mut self.role else { return };
         // Without another way there is nothing to wait for.
-        if ways.is_empty() && !std::mem::replace(accepted, true) {
+        if ways.is_empty() && names.is_none() && !std::mem::replace(accepted, true) {
             self.events.push(TransportEvent::Disconnected(SERVER, why));
         } else {
             *trouble = Some(why);
@@ -906,14 +1017,19 @@ impl Udp {
     }
 
     fn on_answer(&mut self, kind: u8, from: SocketAddr, rest: &[u8], now: Instant) {
-        let Role::Client { ways, nonce, accepted, own, pin, .. } = &mut self.role else { return };
+        let Role::Client { ways, chosen, nonce, accepted, own, pin, names, refused, .. } = &mut self.role else { return };
         if ways.iter().all(|w| w.to != from) || *accepted || read_u64_le(rest, 0) != Some(*nonce) {
             return;
         }
         if kind == REFUSE {
-            let reason = String::from_utf8_lossy(&rest[8..]).into_owned();
-            *accepted = true; // no more tries
-            self.events.push(TransportEvent::Disconnected(SERVER, format!("refused: {reason}")));
+            let reason: String = String::from_utf8_lossy(&rest[8..]).chars().filter(|c| !c.is_control()).take(200).collect();
+            // Not signed: it may be the game of somebody else at an address the host has in its own network.
+            ways.retain(|w| w.to != from);
+            *chosen = chosen.filter(|(to, _)| *to != from);
+            refused.get_or_insert_with(|| (format!("refused: {reason}"), now));
+            if ways.is_empty() && names.is_none() && self.party.as_ref().is_none_or(Party::is_met) {
+                self.give_up(format!("refused: {reason}"));
+            }
             return;
         }
         let part = |at: usize| -> Option<[u8; PUBLIC]> { rest.get(at..at + PUBLIC)?.try_into().ok() };
@@ -930,10 +1046,11 @@ impl Udp {
                 // Another computer may have the address the host has in its own network: the right one is elsewhere.
                 if ways.len() > 1 || self.party.is_some() {
                     ways.retain(|w| w.to != from);
+                    *chosen = chosen.filter(|(to, _)| *to != from);
                     return;
                 }
-                *accepted = true; // no more tries
-                self.events.push(TransportEvent::Disconnected(SERVER, "another host answers at this address (its key differs)".into()));
+                drop(pin);
+                self.give_up("another host answers at this address (its key differs)".into());
                 return;
             }
         }
@@ -1083,16 +1200,19 @@ impl Udp {
 
     /// Resends, acknowledgements, heartbeats, timeouts.
     fn tick(&mut self, now: Instant) {
+        self.hear_names(now);
         self.tend_party(now);
         self.try_connect(now);
         let patience = Transport::patience(self);
-        if let Role::Client { accepted, started, trouble, .. } = &mut self.role
-            && !*accepted
-            && now.duration_since(*started) > patience
+        if let Role::Client { started, names, trouble, refused, .. } = &mut self.role
+            && (now.duration_since(*started) > patience || refused.as_ref().is_some_and(|(_, at)| now.duration_since(*at) > REFUSED))
         {
-            *accepted = true; // no more tries
-            let why = trouble.take().map_or_else(|| "the host did not answer".into(), |why| format!("the host did not answer, and {why}"));
-            self.events.push(TransportEvent::Disconnected(SERVER, why));
+            if names.is_some() {
+                *trouble = Some("its name is still being looked up".into());
+            }
+            let silent = || trouble.take().map_or_else(|| "the host did not answer".into(), |why| format!("the host did not answer, and {why}"));
+            let why = refused.take().map(|(why, _)| why).unwrap_or_else(silent);
+            self.give_up(why);
         }
         let peers: Vec<PeerId> = self.conns.keys().copied().collect();
         for peer in peers {
@@ -1289,6 +1409,10 @@ pub struct Links {
 
 impl crate::Links for Links {
     fn dial(&mut self) -> Result<(Box<dyn Transport>, PeerId), String> {
+        // Who came by a code comes back to this very host, even if the code belongs to another one by now.
+        if let (Some((_, room)), Some(key)) = (&mut self.route.meeting, *self.pin.lock().unwrap_or_else(|e| e.into_inner())) {
+            *room = Room::Key(key);
+        }
         let udp = Udp::connect_by(&self.route, self.pin.clone()).map_err(|e| e.to_string())?;
         Ok((Box::new(udp), SERVER))
     }
@@ -1307,8 +1431,8 @@ impl crate::Links for Links {
     fn listen(&mut self, players: u32, web: bool) -> Result<(Box<dyn Transport>, u16), String> {
         // A match on one machine stays on it.
         let first = self.route.addresses.first().filter(|_| self.route.meeting.is_none());
-        let local = first.and_then(|a| a.to_socket_addrs().ok()?.next()).is_some_and(|a| a.ip().is_loopback());
-        let room = players as usize * 2 + 4;
+        let local = first.and_then(|a| address_of(a).ok()?).is_some_and(|a| a.ip().is_loopback());
+        let room = crate::room_for(players);
         // The TCP port of the same number may be taken: another number is as good.
         let mut tries = 0;
         loop {
@@ -1334,6 +1458,11 @@ impl Drop for Udp {
     fn drop(&mut self) {
         for p in self.peers() {
             self.disconnect(p, "closed");
+        }
+        if let (Role::Host { identity, .. }, Some(party)) = (&self.role, &self.party)
+            && let Some((to, d)) = party.leave(identity)
+        {
+            let _ = self.socket.send_to(&d, to);
         }
     }
 }

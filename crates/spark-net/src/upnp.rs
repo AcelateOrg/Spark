@@ -1,8 +1,10 @@
 //! Asks the router of a home network to let a UDP port through (UPnP Internet Gateway Device), and takes it back at the
 //! end. Runs on its own thread, because routers take seconds to answer.
 
+use std::collections::HashMap;
 use std::io::{Read as _, Write as _};
 use std::net::{Ipv4Addr, SocketAddr, SocketAddrV4, TcpStream, UdpSocket};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -16,6 +18,12 @@ const MAX_ANSWER: u64 = 512 * 1024;
 /// The router forgets the port by itself when Spark cannot take it back.
 const LEASE: u32 = 3600;
 const RENEW: Duration = Duration::from_secs(1500);
+/// A router that did not answer may be starting again, and has forgotten the port then.
+const RETRY: Duration = Duration::from_secs(60);
+/// Whose the ports of the router are in this process. A session that ends must not close the port of the next one, which
+/// may have asked for the same before the router answered the first. Held while the router is asked.
+static OWNERS: Mutex<Option<HashMap<u16, u64>>> = Mutex::new(None);
+static NEXT_OWNER: AtomicU64 = AtomicU64::new(1);
 const KINDS: [&str; 3] = [
     "urn:schemas-upnp-org:service:WANIPConnection:2",
     "urn:schemas-upnp-org:service:WANIPConnection:1",
@@ -73,29 +81,42 @@ impl OpenPort {
 }
 
 fn keep(own: &[Ipv4Addr], port: u16, search: SocketAddrV4, set: &dyn Fn(PortState), stopped: &Receiver<()>) {
+    let me = NEXT_OWNER.fetch_add(1, Ordering::Relaxed);
     let gone = || !matches!(stopped.try_recv(), Err(std::sync::mpsc::TryRecvError::Empty));
-    let found = find(own, search).and_then(|(ip, router)| {
+    let start = || {
+        let (ip, router) = find(own, search)?;
+        if gone() {
+            return Err("the session is over".to_owned());
+        }
         let local = SocketAddrV4::new(ip, port);
-        Ok((router.open_as(local, port)?, local, router))
-    });
-    let (mut open, local, router) = match found {
+        Ok((router.open_as(local, port, me)?, local, router))
+    };
+    let (mut open, mut local, mut router) = match start() {
         Ok(found) => found,
         Err(why) => return set(PortState::Failed(why)),
     };
-    if !gone() {
-        set(PortState::Open(open));
-        while let Err(RecvTimeoutError::Timeout) = stopped.recv_timeout(RENEW) {
-            // After a restart the router may have another address, or need the port again.
-            match router.open_as(local, open.port()) {
-                Ok(new) => {
-                    open = new;
-                    set(PortState::Open(new));
+    let mut wait = RENEW;
+    set(PortState::Open(open));
+    while let Err(RecvTimeoutError::Timeout) = stopped.recv_timeout(wait) {
+        // After a restart the router may have another address, need the port again, or listen somewhere else.
+        let again = router.open_as(local, open.port(), me).or_else(|_| {
+            let (new, at, found) = start()?;
+            (local, router) = (at, found);
+            Ok(new)
+        });
+        wait = if again.is_ok() { RENEW } else { RETRY };
+        match again {
+            Ok(new) => {
+                if new.port() != open.port() {
+                    router.close(open.port(), me);
                 }
-                Err(why) => set(PortState::Failed(why)),
+                open = new;
+                set(PortState::Open(new));
             }
+            Err(why) => set(PortState::Failed(why)),
         }
     }
-    router.close(open.port());
+    router.close(open.port(), me);
 }
 
 struct Router {
@@ -109,11 +130,16 @@ struct Router {
 fn find(own: &[Ipv4Addr], search: SocketAddrV4) -> Result<(Ipv4Addr, Router), String> {
     let io = |e: std::io::Error| format!("cannot look for the router: {e}");
     // The way to the internet may be a VPN, and the router is somewhere else: asks in every network.
-    let mut sockets = Vec::new();
+    let (mut sockets, mut failed) = (Vec::new(), None);
     for ip in own {
-        let socket = UdpSocket::bind((*ip, 0)).map_err(io)?;
-        socket.set_nonblocking(true).map_err(io)?;
-        sockets.push((*ip, socket));
+        // One of the networks may be gone since the addresses were read.
+        match UdpSocket::bind((*ip, 0)).and_then(|socket| socket.set_nonblocking(true).map(|()| socket)) {
+            Ok(socket) => sockets.push((*ip, socket)),
+            Err(e) => failed = Some(e),
+        }
+    }
+    if sockets.is_empty() {
+        return Err(failed.map_or_else(|| "this computer is in no network".to_owned(), io));
     }
     let start = Instant::now();
     let mut asked: Option<Instant> = None;
@@ -213,11 +239,19 @@ fn http(at: SocketAddrV4, request: &str) -> Result<(u16, String), String> {
     let mut bytes = Vec::new();
     let start = Instant::now();
     let mut buf = [0u8; 4096];
+    // In bytes: the name of a router may be in another encoding than UTF-8.
+    let parts = |bytes: &[u8]| {
+        let at = bytes.windows(4).position(|w| w == b"\r\n\r\n")?;
+        Some((String::from_utf8_lossy(&bytes[..at]).into_owned(), at + 4))
+    };
+    let chunked = |head: &str| header(head, "transfer-encoding").is_some_and(|how| how.eq_ignore_ascii_case("chunked"));
     let whole = |bytes: &[u8]| {
-        let text = String::from_utf8_lossy(bytes);
-        let (head, body) = text.split_once("\r\n\r\n")?;
-        let length = header(head, "content-length")?.parse::<usize>().ok()?;
-        Some(body.len() >= length)
+        let (head, at) = parts(bytes)?;
+        if chunked(&head) {
+            return Some(bytes.ends_with(b"0\r\n\r\n"));
+        }
+        let length = header(&head, "content-length")?.parse::<usize>().ok()?;
+        Some(bytes.len() - at >= length)
     };
     // Some routers keep the connection open in spite of `close`.
     while bytes.len() as u64 <= MAX_ANSWER && start.elapsed() < PATIENCE && whole(&bytes) != Some(true) {
@@ -228,23 +262,24 @@ fn http(at: SocketAddrV4, request: &str) -> Result<(u16, String), String> {
             Err(e) => return Err(io(e)),
         }
     }
-    let text = String::from_utf8_lossy(&bytes);
-    let status = text.split_whitespace().nth(1).and_then(|s| s.parse().ok());
-    let (Some(status), Some((head, body))) = (status, text.split_once("\r\n\r\n")) else {
+    let answer = parts(&bytes).and_then(|(head, at)| Some((head.split_whitespace().nth(1)?.parse().ok()?, head, &bytes[at..])));
+    let Some((status, head, body)) = answer else {
         return Err(format!("the router {at} gave no proper answer"));
     };
-    let chunked = header(head, "transfer-encoding").is_some_and(|how| how.eq_ignore_ascii_case("chunked"));
-    Ok((status, if chunked { join_chunks(body) } else { body.to_owned() }))
+    let body = if chunked(&head) { join_chunks(body) } else { body.to_vec() };
+    Ok((status, String::from_utf8_lossy(&body).into_owned()))
 }
 
 /// A body in pieces, each with its length in front.
-fn join_chunks(mut body: &str) -> String {
-    let mut out = String::new();
-    while let Some((length, rest)) = body.split_once("\r\n") {
-        let length = usize::from_str_radix(length.split(';').next().unwrap_or_default().trim(), 16).unwrap_or(0);
+fn join_chunks(mut body: &[u8]) -> Vec<u8> {
+    let mut out = Vec::new();
+    while let Some(line) = body.windows(2).position(|w| w == b"\r\n") {
+        let text = String::from_utf8_lossy(&body[..line]);
+        let length = usize::from_str_radix(text.split(';').next().unwrap_or_default().trim(), 16).unwrap_or(0);
+        let rest = &body[line + 2..];
         let Some(piece) = rest.get(..length).filter(|p| !p.is_empty()) else { break };
-        out.push_str(piece);
-        body = rest[length..].trim_start_matches("\r\n");
+        out.extend_from_slice(piece);
+        body = rest[length..].strip_prefix(b"\r\n").unwrap_or(&rest[length..]);
     }
     out
 }
@@ -276,7 +311,7 @@ impl Router {
     }
 
     /// Opens `port`, or one of the next when another computer has it.
-    fn open_as(&self, local: SocketAddrV4, port: u16) -> Result<SocketAddrV4, String> {
+    fn open_as(&self, local: SocketAddrV4, port: u16, owner: u64) -> Result<SocketAddrV4, String> {
         let answer = self.call("GetExternalIPAddress", "").map_err(|(_, why)| why)?;
         let ip = tag(&answer, "NewExternalIPAddress").and_then(|t| t.parse::<Ipv4Addr>().ok());
         let ip = ip.filter(|ip| !ip.is_unspecified()).ok_or("the router has no connection to the internet")?;
@@ -284,11 +319,16 @@ impl Router {
             return Err(format!("the provider gives this network no public address (the router has {ip})"));
         }
         let mut last = String::new();
+        let mut owners = OWNERS.lock().unwrap_or_else(|e| e.into_inner());
+        let owners = owners.get_or_insert_default();
         for port in (0..8).filter_map(|n| port.checked_add(n)) {
             // Some routers know only ports that stay open until they are closed.
             for lease in [LEASE, 0] {
                 match self.call("AddPortMapping", &mapping(local, port, lease)) {
-                    Ok(_) => return Ok(SocketAddrV4::new(ip, port)),
+                    Ok(_) => {
+                        owners.insert(port, owner);
+                        return Ok(SocketAddrV4::new(ip, port));
+                    }
                     Err((code, why)) => {
                         last = why;
                         if code != 725 {
@@ -304,7 +344,13 @@ impl Router {
         Err(last)
     }
 
-    fn close(&self, port: u16) {
+    fn close(&self, port: u16, owner: u64) {
+        let mut owners = OWNERS.lock().unwrap_or_else(|e| e.into_inner());
+        let owners = owners.get_or_insert_default();
+        if owners.get(&port) != Some(&owner) {
+            return;
+        }
+        owners.remove(&port);
         let which = format!("<NewRemoteHost></NewRemoteHost><NewExternalPort>{port}</NewExternalPort><NewProtocol>UDP</NewProtocol>");
         if let Err((_, why)) = self.call("DeletePortMapping", &which) {
             log::warn!("net: port {port} of the router was not given back: {why}");

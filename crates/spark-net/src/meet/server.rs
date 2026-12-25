@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 use ring::signature;
 
 use super::*;
-use crate::secure::{Identity, random, same};
+use crate::secure::{Identity, same};
 
 /// A room whose host says nothing for this long is gone; hosts say something every 10 seconds.
 const ROOM_TTL: Duration = Duration::from_secs(35);
@@ -16,6 +16,10 @@ const CHANNEL_TTL: Duration = Duration::from_secs(30);
 /// A cookie is good for one to two of these.
 const SLOT: Duration = Duration::from_secs(15);
 const SWEEP: Duration = Duration::from_secs(1);
+/// Guests repeat a call every 300 ms until they are connected.
+const SAME_CALL: Duration = Duration::from_millis(150);
+/// Signatures checked for one address per minute: each costs far more than sending it.
+const MAX_CHECKS: u32 = 1200;
 /// Addresses the limits of a minute are kept for; when there are more, the oldest is forgotten.
 const MAX_CALLERS: usize = 16 * 1024;
 
@@ -24,8 +28,11 @@ pub struct Limits {
     pub rooms: usize,
     /// Of one address: many people may share it.
     pub rooms_per_address: usize,
-    /// New guests of one address per minute.
+    /// New guests of one address per minute, and codes it may get wrong.
     pub calls_per_minute: u32,
+    /// Guests that are introduced or relayed at the same time.
+    pub channels: usize,
+    pub channels_per_address: usize,
     /// Bytes per second of one relayed player, in both directions together.
     pub rate: u32,
     /// Off: only introduces.
@@ -34,7 +41,7 @@ pub struct Limits {
 
 impl Default for Limits {
     fn default() -> Self {
-        Self { rooms: 1000, rooms_per_address: 20, calls_per_minute: 60, rate: 1024 * 1024, relay: true }
+        Self { rooms: 1000, rooms_per_address: 50, calls_per_minute: 60, channels: 10_000, channels_per_address: 100, rate: 1024 * 1024, relay: true }
     }
 }
 
@@ -53,6 +60,8 @@ pub struct Tally {
 
 struct Hosted {
     at: SocketAddr,
+    /// Of its registration. Only the host knows it, so a call with it comes from this server.
+    nonce: u64,
     code: Code,
     addresses: Vec<SocketAddrV4>,
     heard: Instant,
@@ -61,13 +70,20 @@ struct Hosted {
 struct Channel {
     room: HostKey,
     guest: SocketAddr,
-    nonce: u64,
+    called: Instant,
     heard: Instant,
     /// Carried something.
     used: bool,
     /// Bytes it may send now.
     credit: f64,
     since: Instant,
+}
+
+/// What an address did in the last minute.
+struct Caller {
+    since: Instant,
+    calls: u32,
+    checks: u32,
 }
 
 pub struct Server {
@@ -80,9 +96,7 @@ pub struct Server {
     rooms: BTreeMap<[u8; 32], Hosted>,
     codes: HashMap<Code, HostKey>,
     channels: HashMap<u64, Channel>,
-    /// The channel of a guest's call.
-    calls: HashMap<(SocketAddr, u64), u64>,
-    callers: HashMap<IpAddr, (Instant, u32)>,
+    callers: HashMap<IpAddr, Caller>,
     swept: Instant,
     tally: Tally,
 }
@@ -99,7 +113,6 @@ impl Server {
             rooms: BTreeMap::new(),
             codes: HashMap::new(),
             channels: HashMap::new(),
-            calls: HashMap::new(),
             callers: HashMap::new(),
             swept: now,
             tally: Tally::default(),
@@ -139,15 +152,9 @@ impl Server {
             }
             keep
         });
-        let (rooms, calls) = (&self.rooms, &mut self.calls);
-        self.channels.retain(|_, c| {
-            let keep = now.duration_since(c.heard) < CHANNEL_TTL && rooms.contains_key(&c.room.0);
-            if !keep {
-                calls.remove(&(c.guest, c.nonce));
-            }
-            keep
-        });
-        self.callers.retain(|_, (since, _)| now.duration_since(*since) < Duration::from_secs(60));
+        let rooms = &self.rooms;
+        self.channels.retain(|_, c| now.duration_since(c.heard) < CHANNEL_TTL && rooms.contains_key(&c.room.0));
+        self.callers.retain(|_, c| now.duration_since(c.since) < Duration::from_secs(60));
     }
 
     fn send(&self, to: SocketAddr, bytes: &[u8]) {
@@ -189,6 +196,7 @@ impl Server {
         let _ = match kind {
             HELLO if d.len() >= FULL => self.on_hello(from, fields, now),
             HOST => self.on_host(from, fields, now),
+            LEAVE => self.on_leave(from, fields, now),
             CALL if d.len() >= FULL => self.on_call(from, fields, now),
             RELAY => self.on_relay(from, fields, d, now),
             _ => None,
@@ -214,6 +222,9 @@ impl Server {
         if !self.is_proven(from, nonce, &cookie, now) {
             return None;
         }
+        if !self.may(from.ip(), now, |c| &mut c.checks, MAX_CHECKS) {
+            return None;
+        }
         let text = signed(&cookie, nonce, &key, &addresses);
         if let Some(password) = &self.password
             && !same(&proof(password, &text), &shown)
@@ -224,7 +235,7 @@ impl Server {
         signature::UnparsedPublicKey::new(&signature::ED25519, key.0).verify(&text, signature).ok()?;
         let addresses = addresses.into_iter().filter(|a| is_fair(*a, ip)).take(MAX_ADDRESSES).collect();
         let code = if let Some(room) = self.rooms.get_mut(&key.0) {
-            (room.at, room.addresses, room.heard) = (from, addresses, now);
+            (room.at, room.nonce, room.addresses, room.heard) = (from, nonce, addresses, now);
             room.code
         } else {
             let here = self.rooms.values().filter(|r| r.at.ip() == from.ip()).count();
@@ -234,7 +245,7 @@ impl Server {
             }
             let code = (0..).map(|salt| Code::of(&key, salt)).find(|code| !self.codes.contains_key(code))?;
             self.codes.insert(code, key);
-            self.rooms.insert(key.0, Hosted { at: from, code, addresses, heard: now });
+            self.rooms.insert(key.0, Hosted { at: from, nonce, code, addresses, heard: now });
             code
         };
         let mut d = vec![HOSTING];
@@ -244,20 +255,38 @@ impl Server {
         Some(())
     }
 
-    /// Counts a new call; `false` = too many of this address.
-    fn may_call(&mut self, from: IpAddr, now: Instant) -> bool {
+    /// A host goes: its guests hear it from the host itself, and nobody is sent to it any more.
+    fn on_leave(&mut self, from: SocketAddr, mut fields: Fields<'_>, now: Instant) -> Option<()> {
+        let (nonce, key) = (fields.number()?, HostKey(fields.bytes()?));
+        let signature = fields.take(crate::secure::SIGNATURE)?;
+        // A late one of an earlier registration closes nothing.
+        self.rooms.get(&key.0).filter(|room| room.nonce == nonce && room.at == from)?;
+        if !self.may(from.ip(), now, |c| &mut c.checks, MAX_CHECKS) {
+            return None;
+        }
+        signature::UnparsedPublicKey::new(&signature::ED25519, key.0).verify(&signed_leave(nonce), signature).ok()?;
+        let room = self.rooms.remove(&key.0)?;
+        self.codes.remove(&room.code);
+        self.channels.retain(|_, c| c.room != key);
+        Some(())
+    }
+
+    /// Counts something an address does; `false` = more than `most` in this minute.
+    fn may(&mut self, from: IpAddr, now: Instant, what: fn(&mut Caller) -> &mut u32, most: u32) -> bool {
         if self.callers.len() >= MAX_CALLERS
             && !self.callers.contains_key(&from)
-            && let Some(oldest) = self.callers.iter().min_by_key(|(_, (since, _))| *since).map(|(ip, _)| *ip)
+            && let Some(oldest) = self.callers.iter().min_by_key(|(_, c)| c.since).map(|(ip, _)| *ip)
         {
             self.callers.remove(&oldest);
         }
-        let (since, count) = self.callers.entry(from).or_insert((now, 0));
-        if now.duration_since(*since) >= Duration::from_secs(60) {
-            (*since, *count) = (now, 0);
+        let new = || Caller { since: now, calls: 0, checks: 0 };
+        let caller = self.callers.entry(from).or_insert_with(new);
+        if now.duration_since(caller.since) >= Duration::from_secs(60) {
+            *caller = new();
         }
-        *count += 1;
-        *count <= self.limits.calls_per_minute
+        let count = what(caller);
+        *count = count.saturating_add(1);
+        *count <= most
     }
 
     fn on_call(&mut self, from: SocketAddr, mut fields: Fields<'_>, now: Instant) -> Option<()> {
@@ -267,22 +296,43 @@ impl Server {
         if !self.is_proven(from, nonce, &cookie, now) {
             return None;
         }
-        // A repeated call is no new one: an answer was lost.
-        let known = self.calls.get(&(from, nonce)).copied();
-        if known.is_none() && !self.may_call(from.ip(), now) {
-            self.refuse(from, nonce, "too many tries, wait a minute");
-            return None;
-        }
         let key = match room {
             Room::Key(key) => Some(key),
             Room::Code(code) => self.codes.get(&code).copied(),
         };
-        let Some((key, host)) = key.and_then(|key| Some((key, self.rooms.get(&key.0)?))) else {
+        let key = key.filter(|key| self.rooms.contains_key(&key.0));
+        let channel = key.map(|key| channel_for(nonce, &key));
+        // A repeated call is no new one: an answer was lost, or the guest has another address now. Nor is one for a key
+        // nobody hosts under: a key cannot be found by trying, and the host may be back in a moment.
+        let known = channel.is_some_and(|channel| self.channels.contains_key(&channel));
+        let guess = matches!(room, Room::Code(_));
+        let calls = self.limits.calls_per_minute;
+        if !known && (key.is_some() || guess) && !self.may(from.ip(), now, |c| &mut c.calls, calls) {
+            self.refuse(from, nonce, "too many tries, wait a minute");
+            return None;
+        }
+        let (Some(key), Some(channel)) = (key, channel) else {
             self.refuse(from, nonce, "nobody hosts under this invite or code now");
             return None;
         };
+        if let Some(old) = self.channels.get_mut(&channel) {
+            if old.guest == from && now.duration_since(old.called) < SAME_CALL {
+                return None;
+            }
+            (old.guest, old.called) = (from, now);
+        } else {
+            let here = self.channels.values().filter(|c| c.guest.ip() == from.ip()).count();
+            if self.channels.len() >= self.limits.channels || here >= self.limits.channels_per_address {
+                self.refuse(from, nonce, "the meeting server is full");
+                return None;
+            }
+            let credit = f64::from(self.limits.rate);
+            let new = Channel { room: key, guest: from, called: now, heard: now, used: false, credit, since: now };
+            self.channels.insert(channel, new);
+            self.tally.calls += 1;
+        }
+        let host = self.rooms.get(&key.0)?;
         let SocketAddr::V4(host_seen) = host.at else { return None };
-        let channel = known.unwrap_or_else(|| u64::from_le_bytes(random()));
 
         let mut meet = vec![MEET];
         meet.extend_from_slice(&nonce.to_le_bytes());
@@ -293,34 +343,31 @@ impl Server {
 
         let addresses: Vec<_> = addresses.into_iter().filter(|a| is_fair(*a, ip)).take(MAX_ADDRESSES).collect();
         let mut called = vec![CALLED];
+        called.extend_from_slice(&host.nonce.to_le_bytes());
         called.extend_from_slice(&channel.to_le_bytes());
         put_addresses(&mut called, &[&[seen], addresses.as_slice()].concat());
         self.send(host.at, &called);
-
-        if known.is_none() {
-            let credit = f64::from(self.limits.rate);
-            let new = Channel { room: key, guest: from, nonce, heard: now, used: false, credit, since: now };
-            self.channels.insert(channel, new);
-            self.calls.insert((from, nonce), channel);
-            self.tally.calls += 1;
-        }
         Some(())
     }
 
     fn on_relay(&mut self, from: SocketAddr, mut fields: Fields<'_>, d: &[u8], now: Instant) -> Option<()> {
-        let channel = self.channels.get_mut(&fields.number()?)?;
-        let host = self.rooms.get(&channel.room.0)?.at;
-        // Only the two themselves; the number alone opens nothing.
-        let to = if from == channel.guest {
-            host
-        } else if from == host {
-            channel.guest
-        } else {
-            return None;
-        };
         if !self.limits.relay {
             return None;
         }
+        let number = fields.number()?;
+        // Only the two themselves; the number alone opens nothing.
+        let known = self.channels.get_mut(&number).and_then(|channel| {
+            let host = self.rooms.get(&channel.room.0)?.at;
+            let to = if from == channel.guest { Some(host) } else { (from == host).then_some(channel.guest) };
+            to.map(|to| (channel, to))
+        });
+        let Some((channel, to)) = known else {
+            // Never longer than what came: there is something behind the number.
+            if !fields.0.is_empty() {
+                self.send(from, &wrap_as(LOST, number, &[]));
+            }
+            return None;
+        };
         let rate = f64::from(self.limits.rate);
         channel.credit = (channel.credit + now.duration_since(channel.since).as_secs_f64() * rate).min(rate);
         channel.since = now;

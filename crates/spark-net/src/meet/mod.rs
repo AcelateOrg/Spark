@@ -11,10 +11,13 @@
 //! - `HOSTING` nonce, code (6)
 //! - `CALL` cookie, nonce, room (1 + 32), addresses, zeros up to [`FULL`] bytes
 //! - `MEET` nonce, channel `u64`, key of the host (32), addresses of the host: to the guest
-//! - `CALLED` channel, addresses of the guest: to the host
+//! - `CALLED` nonce of the host, channel, addresses of the guest: to the host
 //! - `NO` nonce, reason (UTF-8)
 //! - `PUNCH` channel: from a host to a guest, to open its own router; if it arrives, the guest answers there
 //! - `RELAY` channel, a datagram of [`crate::udp`]
+//! - `LOST` channel: the server does not carry this channel for the address a `RELAY` came from. It was restarted, or
+//!   the address is new: a host registers again, a guest calls again, and the connection goes on
+//! - `LEAVE` nonce, key, signature: the host closes its room
 
 mod party;
 mod server;
@@ -45,6 +48,8 @@ const CALLED: u8 = 0x46;
 const NO: u8 = 0x47;
 const PUNCH: u8 = 0x48;
 const RELAY: u8 = 0x49;
+const LOST: u8 = 0x4A;
+const LEAVE: u8 = 0x4B;
 
 const COOKIE: usize = crate::secure::COOKIE;
 /// Addresses one side may name: of its networks, and the one the router opened.
@@ -122,11 +127,18 @@ impl std::str::FromStr for Code {
 }
 
 /// `host:port`, `host`, or `password@host:port` for a server that asks its hosts for one.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct ServerAddress {
     /// With a port.
     pub at: String,
     pub password: Option<String>,
+}
+
+/// Without the password: this may end up in a log.
+impl std::fmt::Debug for ServerAddress {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}{}", if self.password.is_some() { "***@" } else { "" }, self.at)
+    }
 }
 
 impl std::str::FromStr for ServerAddress {
@@ -268,6 +280,20 @@ fn signed(cookie: &[u8; COOKIE], nonce: u64, key: &HostKey, addresses: &[SocketA
     text.extend_from_slice(&key.0);
     put_addresses(&mut text, addresses);
     text
+}
+
+/// What the host signs to close its room.
+fn signed_leave(nonce: u64) -> Vec<u8> {
+    let mut text = b"spark meet leave".to_vec();
+    text.extend_from_slice(&nonce.to_le_bytes());
+    text
+}
+
+/// The channel of a call. It follows from the call, so a server that was restarted gives out the same again; only the
+/// guest and the server know the nonce, so nobody else can ask for it.
+fn channel_for(nonce: u64, room: &HostKey) -> u64 {
+    let hash = digest::digest(&digest::SHA256, &[b"spark meet channel".as_slice(), &nonce.to_le_bytes(), &room.0].concat());
+    u64::from_le_bytes(hash.as_ref()[..8].try_into().expect("a hash has 32 bytes"))
 }
 
 /// Shows that a host knows the password of the server without sending it.

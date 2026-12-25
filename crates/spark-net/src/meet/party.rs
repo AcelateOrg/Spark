@@ -12,7 +12,11 @@ const STAY: Duration = Duration::from_secs(10);
 /// Between tries while an answer is missing.
 const AGAIN: Duration = Duration::from_millis(300);
 /// ... of a host whose server refused it or is gone.
-const AGAIN_LATER: Duration = Duration::from_secs(5);
+const AGAIN_LATER: Duration = Duration::from_secs(2);
+/// ... of a guest whose host is not there; it may come back in a moment.
+const AGAIN_REFUSED: Duration = Duration::from_secs(1);
+/// A server that cannot be used may have moved to another address.
+const LOOK_AGAIN: Duration = Duration::from_secs(30);
 /// No answer for this long: the server is not there.
 const SILENCE: Duration = Duration::from_secs(6);
 /// How long, and how often, a host opens its router for a guest.
@@ -32,12 +36,6 @@ pub enum ServerState {
     Failed(String),
 }
 
-enum Place {
-    Asked(Receiver<Result<SocketAddr, String>>),
-    At(SocketAddr),
-    Nowhere,
-}
-
 struct Punch {
     to: Vec<SocketAddrV4>,
     channel: u64,
@@ -46,7 +44,14 @@ struct Punch {
 
 enum Job {
     Host { password: Option<String>, state: ServerState, punches: Vec<Punch>, punched: Instant },
-    Guest { room: Room, met: Option<u64> },
+    Guest {
+        room: Room,
+        met: Option<u64>,
+        /// The server lost the channel this guest is connected by.
+        lost: bool,
+        /// The server cannot help, for this reason.
+        trouble: Option<String>,
+    },
 }
 
 /// What came from the server.
@@ -64,10 +69,16 @@ pub(crate) enum Heard {
 }
 
 pub(crate) struct Party {
-    place: Place,
+    at: Option<SocketAddr>,
+    /// Of the server, if it has no number, and the answer to where that is.
+    name: Option<String>,
+    answer: Option<Receiver<Result<SocketAddr, String>>>,
+    looked: Instant,
     nonce: u64,
     cookie: Option<[u8; COOKIE]>,
     addresses: Vec<SocketAddrV4>,
+    /// The one the router opened.
+    offered: Option<SocketAddrV4>,
     asked: Option<Instant>,
     started: Instant,
     heard: Option<Instant>,
@@ -76,26 +87,43 @@ pub(crate) struct Party {
 
 impl Party {
     fn new(at: String, addresses: Vec<SocketAddrV4>, job: Job, now: Instant) -> Self {
-        let place = match at.parse::<SocketAddr>() {
-            Ok(at) => Place::At(at),
-            Err(_) => {
-                // A name can take seconds to look up.
-                let (tell, told) = channel();
-                let look = move || {
-                    let found = at.to_socket_addrs().map(|mut all| all.find(SocketAddr::is_ipv4));
-                    let _ = tell.send(match found {
-                        Ok(Some(address)) => Ok(address),
-                        Ok(None) => Err(format!("the meeting server {at} has no IPv4 address")),
-                        Err(e) => Err(format!("the meeting server {at} was not found: {e}")),
-                    });
-                };
-                // Without a thread the receiver is closed, which is an answer too.
-                let _ = std::thread::Builder::new().name("spark lookup".into()).spawn(look);
-                Place::Asked(told)
-            }
+        let (at, name) = match at.parse::<SocketAddr>() {
+            Ok(at) => (Some(at), None),
+            Err(_) => (None, Some(at)),
         };
-        let nonce = u64::from_le_bytes(random());
-        Self { place, nonce, cookie: None, addresses, asked: None, started: now, heard: None, job }
+        let mut party = Self {
+            at,
+            name,
+            answer: None,
+            looked: now,
+            nonce: u64::from_le_bytes(random()),
+            cookie: None,
+            addresses,
+            offered: None,
+            asked: None,
+            started: now,
+            heard: None,
+            job,
+        };
+        party.look_up(now);
+        party
+    }
+
+    /// Asks where the server is. A name can take seconds to look up.
+    fn look_up(&mut self, now: Instant) {
+        let Some(name) = self.name.clone() else { return };
+        let (tell, told) = channel();
+        let look = move || {
+            let found = name.to_socket_addrs().map(|mut all| all.find(SocketAddr::is_ipv4));
+            let _ = tell.send(match found {
+                Ok(Some(address)) => Ok(address),
+                Ok(None) => Err(format!("the meeting server {name} has no IPv4 address")),
+                Err(e) => Err(format!("the meeting server {name} was not found: {e}")),
+            });
+        };
+        // Without a thread the receiver is closed, which is an answer too.
+        let _ = std::thread::Builder::new().name("spark lookup".into()).spawn(look);
+        (self.answer, self.looked) = (Some(told), now);
     }
 
     pub fn host(server: ServerAddress, addresses: Vec<SocketAddrV4>, now: Instant) -> Self {
@@ -104,7 +132,7 @@ impl Party {
     }
 
     pub fn guest(server: ServerAddress, room: Room, addresses: Vec<SocketAddrV4>, now: Instant) -> Self {
-        Self::new(server.at, addresses, Job::Guest { room, met: None }, now)
+        Self::new(server.at, addresses, Job::Guest { room, met: None, lost: false, trouble: None }, now)
     }
 
     pub fn state(&self) -> Option<&ServerState> {
@@ -115,10 +143,12 @@ impl Party {
     }
 
     pub fn server(&self) -> Option<SocketAddr> {
-        match self.place {
-            Place::At(at) => Some(at),
-            _ => None,
-        }
+        self.at
+    }
+
+    /// A guest that is connected needs nothing more from the server, unless that lost its channel.
+    pub fn is_lost(&self) -> bool {
+        matches!(self.job, Job::Guest { lost: true, .. })
     }
 
     /// Whether a datagram is the knock of the host this guest was sent to: only the server told anybody that number.
@@ -126,36 +156,68 @@ impl Party {
         matches!(self.job, Job::Guest { met: Some(channel), .. } if d == wrap_as(PUNCH, channel, &[]))
     }
 
+    /// A guest that heard from the server where the host is.
+    pub fn is_met(&self) -> bool {
+        matches!(self.job, Job::Guest { met: Some(_), .. })
+    }
+
     /// Another address guests can try.
     pub fn offer(&mut self, address: SocketAddrV4) {
-        if !self.addresses.contains(&address) && self.addresses.len() < MAX_ADDRESSES {
-            self.addresses.push(address);
-            self.asked = None;
+        // The router may have got another address since the last time.
+        if self.offered == Some(address) {
+            return;
         }
+        let old = self.offered.replace(address);
+        self.addresses.retain(|a| Some(*a) != old && *a != address);
+        self.addresses.truncate(MAX_ADDRESSES - 1);
+        self.addresses.push(address);
+        self.asked = None;
+    }
+
+    /// The last words of a host: its room is free at once.
+    pub fn leave(&self, identity: &Identity) -> Option<(SocketAddr, Vec<u8>)> {
+        if !matches!(self.state(), Some(ServerState::Ready { .. })) {
+            return None;
+        }
+        let mut d = vec![LEAVE];
+        d.extend_from_slice(&self.nonce.to_le_bytes());
+        d.extend_from_slice(&identity.key().0);
+        d.extend_from_slice(&identity.sign(&signed_leave(self.nonce)));
+        Some((self.at?, d))
     }
 
     /// What has to be sent now, and why the server cannot be used, once.
     pub fn poll(&mut self, identity: Option<&Identity>, now: Instant) -> (Vec<(SocketAddr, Vec<u8>)>, Option<String>) {
         let mut out = Vec::new();
-        if let Place::Asked(told) = &self.place {
+        if let Some(told) = &self.answer {
             let answer = match told.try_recv() {
-                Ok(answer) => answer,
-                Err(TryRecvError::Empty) => return (out, None),
-                Err(TryRecvError::Disconnected) => Err("the address of the meeting server cannot be looked up".into()),
+                Ok(answer) => Some(answer),
+                Err(TryRecvError::Empty) => None,
+                Err(TryRecvError::Disconnected) => Some(Err("the address of the meeting server cannot be looked up".into())),
             };
+            if answer.is_some() {
+                self.answer = None;
+            }
             match answer {
-                Ok(at) => self.place = Place::At(at),
-                Err(why) => {
-                    self.place = Place::Nowhere;
+                Some(Ok(at)) if self.at != Some(at) => {
+                    (self.at, self.cookie, self.asked, self.heard, self.started) = (Some(at), None, None, None, now);
+                }
+                Some(Err(why)) if self.at.is_none() => return (out, self.fail(why)),
+                None if self.at.is_none() && now.duration_since(self.looked) >= SILENCE => {
+                    let why = format!("the address of the meeting server {} is still being looked up", self.name.as_deref().unwrap_or_default());
                     return (out, self.fail(why));
                 }
+                _ => {}
             }
+        } else if matches!(self.state(), Some(ServerState::Failed(_))) && now.duration_since(self.looked) >= LOOK_AGAIN {
+            self.look_up(now);
         }
-        let Place::At(server) = self.place else { return (out, None) };
+        let Some(server) = self.at else { return (out, None) };
         let quiet = now.duration_since(self.heard.unwrap_or(self.started));
         let every = match &self.job {
             Job::Host { state: ServerState::Ready { .. }, .. } if quiet < STAY => STAY,
             Job::Host { state: ServerState::Failed(_), .. } => AGAIN_LATER,
+            Job::Guest { trouble: Some(_), .. } if self.cookie.is_some() => AGAIN_REFUSED,
             // The host may have missed that it was called.
             _ => AGAIN,
         };
@@ -179,14 +241,13 @@ impl Party {
 
     /// `None` when that was known.
     fn fail(&mut self, why: String) -> Option<String> {
-        if let Job::Host { state, .. } = &mut self.job {
-            let new = ServerState::Failed(why.clone());
-            if *state == new {
-                return None;
+        match &mut self.job {
+            Job::Host { state, .. } => {
+                let new = ServerState::Failed(why.clone());
+                (std::mem::replace(state, new.clone()) != new).then_some(why)
             }
-            *state = new;
+            Job::Guest { trouble, .. } => (trouble.replace(why.clone()).as_ref() != Some(&why)).then_some(why),
         }
-        Some(why)
     }
 
     fn question(&self, identity: Option<&Identity>) -> Vec<u8> {
@@ -234,7 +295,25 @@ impl Party {
         let number = fields.number()?;
         match kind {
             RELAY => return Some(Heard::Relayed(relayed(number))),
+            LOST => {
+                // At most this often: every datagram of every player is answered this way.
+                let soon = self.asked.is_some_and(|asked| now.duration_since(asked) < AGAIN);
+                match &mut self.job {
+                    Job::Host { .. } if !soon => self.asked = None,
+                    Job::Guest { met: Some(channel), lost, .. } if *channel == number => {
+                        if !std::mem::replace(lost, true) {
+                            (self.heard, self.asked) = (Some(now), None);
+                        }
+                    }
+                    _ => {}
+                }
+                return None;
+            }
+            _ if number != self.nonce => return None,
+            // Only the server knows the nonce: a stranger who writes its address on a datagram could otherwise make this
+            // host send to anybody.
             CALLED => {
+                let number = fields.number()?;
                 let addresses = fields.addresses()?;
                 let Job::Host { punches, .. } = &mut self.job else { return None };
                 self.heard = Some(now);
@@ -247,7 +326,6 @@ impl Party {
                 }
                 return None;
             }
-            _ if number != self.nonce => return None,
             _ => {}
         }
         match kind {
@@ -269,7 +347,8 @@ impl Party {
             MEET => {
                 let (channel, key, addresses) = (fields.number()?, HostKey(fields.bytes()?), fields.addresses()?);
                 self.heard = Some(now);
-                let Job::Guest { room, met } = &mut self.job else { return None };
+                let Job::Guest { room, met, lost, trouble } = &mut self.job else { return None };
+                (*lost, *trouble) = (false, None);
                 if met.is_some() || matches!(room, Room::Key(asked) if *asked != key) {
                     return None;
                 }
