@@ -37,6 +37,8 @@ pub struct CameraView {
     pub effects: bool,
     /// Color behind the scene instead of the sky (`None` = the sky). Transparent leaves the background of a texture empty.
     pub background: Option<Color>,
+    /// Flat mirrors show what this camera sees in them. Every mirror draws the scene once more.
+    pub mirrors: bool,
     /// Views over the screen are drawn from the lowest to the highest.
     pub order: f32,
 }
@@ -51,6 +53,7 @@ impl Default for CameraView {
             every: 1,
             effects: false,
             background: None,
+            mirrors: true,
             order: 0.0,
         }
     }

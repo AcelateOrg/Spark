@@ -1,7 +1,8 @@
 //! Flat mirrors (`Material::mirror`): the scene drawn once more from behind the surface, exact where screen-space
 //! reflections and probes can only guess.
 //!
-//! The pictures are drawn before the main one, for the mirrors the last frame saw. The camera is reflected in the plane
+//! The pictures are drawn before the one of the camera that looks into them, for the mirrors the last frame saw; every
+//! camera has pictures of its own. The camera is reflected in the plane
 //! of the surface; its right-hand side stays right-handed, so the picture comes out swapped left to right and nothing
 //! about winding or culling changes. The near plane is laid into the mirror: what is behind it does not appear.
 

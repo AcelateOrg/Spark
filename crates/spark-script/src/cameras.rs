@@ -44,7 +44,8 @@ impl Zone for CameraView {
     const TABLE: &'static str = "cameras";
 
     fn keys() -> String {
-        "position, rotation, fov, near, far, ortho, layers, object, target, rect, enabled, every, effects, background, order".into()
+        "position, rotation, fov, near, far, ortho, layers, object, target, rect, enabled, every, effects, background, mirrors, order"
+            .into()
     }
 
     fn list(world: &mut World) -> &mut Zones<Self> {
@@ -95,6 +96,7 @@ impl Zone for CameraView {
             "enabled" => self.enabled = to_bool(v, what)?,
             "every" => self.every = in_range(to_num(v, what)?, 1.0, 1000.0, what, " frames")? as u32,
             "effects" => self.effects = to_bool(v, what)?,
+            "mirrors" => self.mirrors = to_bool(v, what)?,
             "background" => self.background = if v.is_nil() { None } else { Some(to_color(v, what)?) },
             "order" => self.order = to_num(v, what)?,
             _ => return Ok(false),
@@ -123,6 +125,7 @@ impl Zone for CameraView {
             "enabled" => Value::Boolean(self.enabled),
             "every" => return number(self.every as f32),
             "effects" => Value::Boolean(self.effects),
+            "mirrors" => Value::Boolean(self.mirrors),
             "background" => match self.background {
                 Some(c) => Value::UserData(lua.create_userdata(LuaColor(c))?),
                 None => Value::Nil,

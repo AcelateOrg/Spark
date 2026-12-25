@@ -149,6 +149,7 @@ impl Renderer {
         self.level_fresh = true;
         self.mirrors.known = None;
         self.views.clear();
+        self.view_mirrors.clear();
         self.object_slots = Default::default();
         self.object_mirror.clear();
         self.instance_store.clear();
@@ -721,7 +722,7 @@ impl Renderer {
                     continue;
                 }
                 let in_view = m.layers & cam.layers != 0 && !outside_frustum(&(view_proj * model), &bounds);
-                // A mirror is not in its own picture. In the others it shows probes and the sky.
+                // A mirror is not in its own picture. In those of other mirrors it shows probes and the sky.
                 let mut shows = 0.0;
                 if m.mirror {
                     let slot = self.mirrors.slot(id);
@@ -730,6 +731,8 @@ impl Renderer {
                     }
                     if !extra {
                         mirrors.push(id);
+                    }
+                    if mirror.is_none() {
                         shows = slot.map_or(0.0, |(picture, axis)| (picture + 1 + axis * 8) as f32);
                     }
                 }

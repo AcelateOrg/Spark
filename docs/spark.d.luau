@@ -3682,6 +3682,8 @@ export type CameraOptions = {
     every: number?,
     -- run the post effects of `graphics` on this picture too (default false)
     effects: boolean?,
+    -- flat mirrors show what this camera sees in them (default true); each of them draws the scene once more
+    mirrors: boolean?,
     -- color behind the scene instead of the sky; a transparent one leaves a texture empty there
     background: ColorLike?,
     -- views over the screen are drawn from the lowest to the highest
@@ -3704,6 +3706,7 @@ declare extern type ExtraCamera with
     enabled: boolean
     every: number
     effects: boolean
+    mirrors: boolean
     background: ColorLike?
     order: number
     function look_at(self, target: vector | Object): ()
