@@ -732,12 +732,14 @@ impl TabViewer for Viewer<'_> {
             self.hovered = Some(tab.clone());
             self.actions.push(Action::Cmd(Cmd::Maximize));
         }
+        // A tab scrolled out of its bar must not draw over the panel next to it.
+        let visible = response.rect.intersect(response.interact_rect);
         if self.is_pinned(tab) {
-            let paint = response.ctx.layer_painter(response.layer_id).with_clip_rect(response.rect);
+            let paint = response.ctx.layer_painter(response.layer_id).with_clip_rect(visible);
             theme::symbol(&paint, response.rect.left_top() + egui::vec2(7., 7.), icon::MARKER, 9., theme::ACCENT);
         }
         if self.current.as_ref() == Some(&*tab) || self.drawer.as_ref().is_some_and(|(active, folded)| !*folded && *active == *tab) {
-            let paint = response.ctx.layer_painter(response.layer_id).with_clip_rect(response.rect);
+            let paint = response.ctx.layer_painter(response.layer_id).with_clip_rect(visible);
             paint.hline(response.rect.x_range().shrink(1.), response.rect.top() + 1., (2., theme::ACCENT));
         }
         if let Some((active, folded)) = &self.drawer

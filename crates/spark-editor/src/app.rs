@@ -507,6 +507,32 @@ impl eframe::App for EditorApp {
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
+        let quiet = self.shot.is_some() || self.smoke.is_some();
+        crate::crash::guard(self, quiet, |app| app.frame(ui, frame), Self::keep_unsaved);
+    }
+
+    fn on_exit(&mut self) {
+        if let Screen::Workspace(ws) = &mut self.screen {
+            ws.remember(&mut self.settings);
+        }
+        self.save_settings();
+    }
+
+    fn clear_color(&self, _visuals: &egui::Visuals) -> [f32; 4] {
+        theme::BG.to_normalized_gamma_f32()
+    }
+}
+
+impl EditorApp {
+    /// After a crash: the drafts are written, and leaving the project ends the game it started.
+    fn keep_unsaved(&mut self) {
+        if let Screen::Workspace(ws) = &mut self.screen {
+            ws.write_drafts();
+        }
+        self.screen = Screen::Welcome(WelcomeScreen::new(&self.settings));
+    }
+
+    fn frame(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
         if ctx.input_mut(|input| input.consume_key(egui::Modifiers::COMMAND, egui::Key::Num0)) {
             self.settings.ui_scale = 1.;
@@ -559,17 +585,6 @@ impl eframe::App for EditorApp {
         self.toasts.show(&ctx);
         self.smoke_frame(&ctx);
         self.shot_frame(&ctx);
-    }
-
-    fn on_exit(&mut self) {
-        if let Screen::Workspace(ws) = &mut self.screen {
-            ws.remember(&mut self.settings);
-        }
-        self.save_settings();
-    }
-
-    fn clear_color(&self, _visuals: &egui::Visuals) -> [f32; 4] {
-        theme::BG.to_normalized_gamma_f32()
     }
 }
 

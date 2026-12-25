@@ -1,6 +1,6 @@
 //! Keep keystrokes outside the scene history. Dragging still produces one continuous edit.
 use super::math::{self, Typed};
-use super::{Cx, Meta, drag_speed, from_shown, shown_range, t, theme, to_shown, unit_suffix};
+use super::{Cx, Meta, Value, drag_speed, from_shown, shown_range, t, theme, to_shown, unit_suffix};
 use eframe::egui;
 use std::collections::HashMap;
 
@@ -295,4 +295,54 @@ pub(super) fn number(
     }
     (!meta.read_only && accepted && (mixed || response.changed()))
         .then(|| (from_shown(meta, shown), response.dragged() || response.has_focus()))
+}
+
+/// Fields that hold render layers, one bit each.
+pub(super) fn is_layer_mask(path: &str) -> bool {
+    matches!(path, "material.layers" | "light.layers" | "camera.layers" | "decal.layers" | "sun.layers")
+}
+
+/// Render layers by number, as scripts name them, instead of the number their bits make.
+pub(super) fn layer_mask(ui: &mut egui::Ui, cx: &mut Cx, path: &str, value: i64) {
+    use engine::material::{ALL_LAYERS, MAX_RENDER_LAYERS};
+    let all = i64::from(ALL_LAYERS);
+    let on = |bit: u32| value & (1 << bit) != 0;
+    let text = if cx.mixed.contains(path) {
+        t("inspect_ui.mixed").to_owned()
+    } else if value & all == all {
+        t("inspect_ui.layers_all").to_owned()
+    } else if value & all == 0 {
+        t("inspect_ui.layers_none").to_owned()
+    } else {
+        (0..MAX_RENDER_LAYERS).filter(|bit| on(*bit)).map(|bit| (bit + 1).to_string()).collect::<Vec<_>>().join(", ")
+    };
+    let button = egui::Button::new(text).truncate().min_size(egui::vec2(ui.available_width(), theme::CONTROL_HEIGHT));
+    let button = ui.add_enabled(!cx.read_only, button);
+    let mut next = value;
+    egui::Popup::menu(&button).id(ui.id().with(("layers", path))).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside).show(
+        |ui| {
+            egui::Grid::new("layers").spacing([4.0, 4.0]).show(ui, |ui| {
+                for bit in 0..MAX_RENDER_LAYERS {
+                    let cell = egui::Button::selectable(on(bit), (bit + 1).to_string()).min_size(egui::vec2(32.0, 24.0));
+                    if ui.add(cell).clicked() {
+                        next ^= 1 << bit;
+                    }
+                    if bit % 5 == 4 {
+                        ui.end_row();
+                    }
+                }
+            });
+            ui.horizontal(|ui| {
+                if ui.button(t("inspect_ui.layers_all")).clicked() {
+                    next |= all;
+                }
+                if ui.button(t("inspect_ui.layers_none")).clicked() {
+                    next &= !all;
+                }
+            });
+        },
+    );
+    if next != value {
+        cx.push(path, Value::Int(next), false);
+    }
 }

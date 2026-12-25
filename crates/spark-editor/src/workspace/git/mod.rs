@@ -508,7 +508,7 @@ impl GitPanel {
             Detail::Text(text) => text_diff(ui, &text),
             Detail::Scene(changes) => scene_diff(ui, &changes),
             Detail::Binary(before, after) => {
-                let size = |s: Option<u64>| s.map_or("-".to_string(), |s| format!("{:.1} KB", s as f64 / 1024.0));
+                let size = |s: Option<u64>| s.map_or("-".to_string(), crate::i18n::file_size);
                 ui.label(tf("git.binary", &[("before", &size(before)), ("after", &size(after))]));
             }
             Detail::Conflict(stages) => self.conflict(ui, &path, &stages, actions),

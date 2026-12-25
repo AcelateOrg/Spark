@@ -364,7 +364,7 @@ impl InspectorPanel {
                 selection.len() == 1 && script.as_deref().is_some_and(|s| rest.split_once('#').is_some_and(|(path, _)| path == s))
             } else {
                 let name = key.split('.').next().unwrap_or_default();
-                registry().component(name).is_some_and(|c| selection.iter().all(|id| has_component(doc, id, c)))
+                registry().component(name).is_some_and(|c| self.shared.count(doc, selection, c) == selection.len())
             };
             if shown {
                 rows.push((i, key.clone()));
@@ -466,10 +466,8 @@ impl InspectorPanel {
                 }
             }
         } else {
-            for id in selection.iter().rev().skip(1) {
-                if let Some(other) = doc.object(id).and_then(|o| (component.get)(&doc.world.scene[o])) {
-                    super::mixed_values(name, &value, &other, &mut cx.mixed);
-                }
+            if cx.multiple {
+                cx.mixed = self.shared.differences(doc, selection, component, &value).0;
             }
             let path = &key[name.len() + 1..];
             if name == "material" && engine::MATERIAL_ASSETS.contains(&path) {

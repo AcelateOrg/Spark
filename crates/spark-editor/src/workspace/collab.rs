@@ -274,7 +274,7 @@ impl Workspace {
         }
     }
 
-    /// Screenshot steps: `collab`, `collab:host:<name>:<port>:<password>[:<meeting server>]`, `collab:join:<name>:<invite>`,
+    /// Screenshot steps: `collab`, `collab:network`, `collab:host:<name>:<port>:<password>[:<meeting server>]`, `collab:join:<name>:<invite>`,
     /// `collab:people:<count>`, `collab:node:<name>` and `collab:gone:<name>` (wait for them), `collab:wait:<seconds>`,
     /// `collab:select:<name>`, `collab:move:<name>:<x>:<y>:<z>`, `collab:say:<text>`, `collab:follow`, `collab:lock`,
     /// `collab:save`, `collab:undo`, `collab:redo`, `collab:delete:<name>`, `collab:leave`, `collab:look:<x>:<y>:<z>:<yaw>:<pitch>[:<height>]`, `collab:asks` (waits for a question),
@@ -299,6 +299,10 @@ impl Workspace {
                     self.collab.prepare_server(server);
                 }
                 deed = Some(Deed::Host);
+            }
+            "network" => {
+                self.collab.prepare_network(settings);
+                self.show_tab(super::Tab::Collab);
             }
             "join" => {
                 let (name, invite) = rest.split_once(':').unwrap_or((rest, ""));

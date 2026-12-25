@@ -47,50 +47,83 @@ impl Collab {
             }
             self.error_line(ui);
             ui.add(egui::Label::new(RichText::new(t("collab.intro")).color(theme::TEXT_DIM)).wrap());
-            ui.add_space(8.0);
-            ui.set_max_width(ui.available_width().min(760.0));
-            theme::form_row(ui, t("collab.name"), |ui| {
-                ui.add(egui::TextEdit::singleline(&mut self.form.name).desired_width(240.0).char_limit(40));
-            });
-            theme::subsection(ui, t("collab.host_title"));
-            theme::form_row(ui, t("collab.password"), |ui| {
-                ui.add(egui::TextEdit::singleline(&mut self.form.password).desired_width(240.0).char_limit(64));
-            });
-            // Rarely needed: the settings that are there fit most people.
-            ui.collapsing(t("collab.network"), |ui| {
-                theme::form_row(ui, t("collab.port"), |ui| {
-                    ui.add(egui::TextEdit::singleline(&mut self.form.port).desired_width(80.0).char_limit(5))
-                        .on_hover_text(t("collab.port_hint"));
+            ui.add_space(6.0);
+            ui.set_max_width(ui.available_width().min(1100.0));
+            // Side by side both ways fit into the drawer without scrolling.
+            if ui.available_width() > 800.0 {
+                ui.spacing_mut().item_spacing.x = 24.0;
+                ui.columns(2, |columns| {
+                    for (i, ui) in columns.iter_mut().enumerate() {
+                        ui.spacing_mut().item_spacing.x = 8.0;
+                        // Columns stretch what is in them; here everything keeps its own width.
+                        ui.with_layout(egui::Layout::top_down(egui::Align::Min), |ui| match i {
+                            0 => self.host_ui(ui, &mut deed),
+                            _ => self.join_ui(ui, &mut deed),
+                        });
+                    }
                 });
-                theme::form_row(ui, t("collab.local"), |ui| {
-                    ui.checkbox(&mut self.form.local, "").on_hover_text(t("collab.local_hint"));
-                });
-                if !self.form.local {
-                    theme::form_row(ui, t("collab.open_port"), |ui| {
-                        ui.checkbox(&mut self.form.open_port, "").on_hover_text(t("collab.open_port_hint"));
-                    });
-                    theme::form_row(ui, t("collab.server"), |ui| {
-                        ui.add(
-                            egui::TextEdit::singleline(&mut self.form.server).desired_width(240.0).hint_text("host:7790").char_limit(200),
-                        )
-                        .on_hover_text(t("collab.server_hint"));
-                    });
-                }
-            });
-            if ui.add(theme::primary_button(t("collab.host"))).clicked() {
-                deed = Some(Deed::Host);
-            }
-            ui.add_space(8.0);
-            theme::subsection(ui, t("collab.join_title"));
-            theme::form_row(ui, t("collab.invite"), |ui| {
-                ui.add(egui::TextEdit::singleline(&mut self.form.invite).desired_width(f32::INFINITY).hint_text("spark-collab://…"));
-            });
-            ui.add(egui::Label::new(RichText::new(t("collab.join_hint")).color(theme::TEXT_DIM)).wrap());
-            if ui.add_enabled(!self.form.invite.trim().is_empty(), theme::primary_button(t("collab.join"))).clicked() {
-                deed = Some(Deed::Join);
+            } else {
+                self.host_ui(ui, &mut deed);
+                ui.add_space(8.0);
+                self.join_ui(ui, &mut deed);
             }
         });
         deed
+    }
+
+    fn host_ui(&mut self, ui: &mut egui::Ui, deed: &mut Option<Deed>) {
+        theme::subsection(ui, t("collab.host_title"));
+        theme::form_row(ui, t("collab.name"), |ui| {
+            ui.add(egui::TextEdit::singleline(&mut self.form.name).desired_width(240.0).char_limit(40));
+        });
+        theme::form_row(ui, t("collab.password"), |ui| {
+            ui.add(egui::TextEdit::singleline(&mut self.form.password).desired_width(240.0).char_limit(64));
+        });
+        // Rarely needed: the settings that are there fit most people.
+        let open = self.form.network;
+        let caret = if open { icon::CARET_DOWN } else { icon::CARET_RIGHT };
+        let title = RichText::new(format!("{caret}  {}", t("collab.network"))).color(theme::TEXT_DIM);
+        if ui.add(egui::Button::new(title).frame(false)).clicked() {
+            self.form.network = !open;
+        }
+        if open {
+            self.network_ui(ui);
+        }
+        ui.add_space(2.0);
+        if ui.add(theme::primary_button(t("collab.host"))).clicked() {
+            *deed = Some(Deed::Host);
+        }
+    }
+
+    fn network_ui(&mut self, ui: &mut egui::Ui) {
+        theme::form_row(ui, t("collab.port"), |ui| {
+            ui.add(egui::TextEdit::singleline(&mut self.form.port).desired_width(80.0).char_limit(5)).on_hover_text(t("collab.port_hint"));
+        });
+        theme::form_row(ui, t("collab.local"), |ui| {
+            theme::switch(ui, &mut self.form.local, false, "", t("collab.local")).on_hover_text(t("collab.local_hint"));
+        });
+        if self.form.local {
+            return;
+        }
+        theme::form_row(ui, t("collab.open_port"), |ui| {
+            theme::switch(ui, &mut self.form.open_port, false, "", t("collab.open_port")).on_hover_text(t("collab.open_port_hint"));
+        });
+        theme::form_row(ui, t("collab.server"), |ui| {
+            ui.add(egui::TextEdit::singleline(&mut self.form.server).desired_width(240.0).hint_text("host:7790").char_limit(200))
+                .on_hover_text(t("collab.server_hint"));
+        });
+    }
+
+    fn join_ui(&mut self, ui: &mut egui::Ui, deed: &mut Option<Deed>) {
+        theme::subsection(ui, t("collab.join_title"));
+        theme::form_row(ui, t("collab.invite"), |ui| {
+            ui.add(egui::TextEdit::singleline(&mut self.form.invite).desired_width(f32::INFINITY).hint_text("spark-collab://…"));
+        });
+        ui.add(egui::Label::new(RichText::new(t("collab.join_hint")).color(theme::TEXT_DIM)).wrap());
+        ui.add_space(2.0);
+        if ui.add_enabled(!self.form.invite.trim().is_empty(), theme::primary_button(t("collab.join"))).clicked() {
+            *deed = Some(Deed::Join);
+        }
     }
 
     fn error_line(&self, ui: &mut egui::Ui) {

@@ -129,3 +129,13 @@ pub fn tf(key: &'static str, args: &[(&str, &dyn std::fmt::Display)]) -> String 
     }
     s
 }
+
+/// The size of a file as people read it.
+pub fn file_size(bytes: u64) -> String {
+    let n = bytes as f64;
+    match bytes {
+        0..1024 => tf("units.bytes", &[("n", &bytes)]),
+        1024..1_048_576 => tf("units.kilobytes", &[("n", &format!("{:.1}", n / 1024.0))]),
+        _ => tf("units.megabytes", &[("n", &format!("{:.1}", n / 1_048_576.0))]),
+    }
+}

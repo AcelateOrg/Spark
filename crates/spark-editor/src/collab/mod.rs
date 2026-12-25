@@ -46,6 +46,8 @@ struct Form {
     name: String,
     port: String,
     password: String,
+    /// The rarely needed fields are shown.
+    network: bool,
     /// Only this computer: two editors next to each other.
     local: bool,
     /// The router is asked to let the port through.
@@ -226,6 +228,7 @@ impl Collab {
         let name = self.my_name(settings);
         let Ok(port) = self.form.port.trim().parse::<u16>() else {
             self.form.error = Some(t("collab.bad_port").to_owned());
+            self.form.network = true;
             return;
         };
         settings.collab_port = port;
@@ -403,6 +406,13 @@ impl Collab {
         if let Some(invite) = invite {
             self.form.invite = invite.to_owned();
         }
+    }
+
+    /// For the screenshot mode: the fields of the network, without the router.
+    pub(crate) fn prepare_network(&mut self, settings: &Settings) {
+        self.fill(settings);
+        self.form.network = true;
+        self.form.open_port = false;
     }
 
     /// For the screenshot mode: also for other computers, by a meeting server, but not through the router.

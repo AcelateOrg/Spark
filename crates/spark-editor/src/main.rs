@@ -25,6 +25,7 @@ mod ai;
 mod app;
 mod brand;
 mod collab;
+mod crash;
 mod dnd;
 mod drafts;
 mod extensions;
@@ -93,6 +94,7 @@ fn main() -> eframe::Result {
         return Err(eframe::Error::AppCreation("usage: spark-editor --smoke path/to/scene-project".into()));
     }
 
+    crash::install();
     let mut viewport = egui::ViewportBuilder::default();
     if smoke.is_some() || std::env::var_os("SPARK_EDITOR_SCREENSHOT").is_some() {
         // Automated checks need a real render target, not keyboard focus.

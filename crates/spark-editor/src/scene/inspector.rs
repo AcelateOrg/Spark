@@ -188,7 +188,21 @@ pub fn unit_suffix(meta: &Meta) -> String {
     match meta.unit {
         None => String::new(),
         Some(Unit::Radians | Unit::Degrees) => "°".into(),
-        Some(u) => format!(" {}", u.symbol()),
+        Some(u) => format!(" {}", unit_symbol(u)),
+    }
+}
+
+/// The unit as people write it in the language of the editor.
+fn unit_symbol(unit: Unit) -> &'static str {
+    match unit {
+        Unit::Meters => t("units.m"),
+        Unit::Seconds => t("units.s"),
+        Unit::Kilograms => t("units.kg"),
+        Unit::MetersPerSecond => t("units.m_s"),
+        Unit::MetersPerSecondSquared => t("units.m_s2"),
+        Unit::RadiansPerSecond => t("units.rad_s"),
+        Unit::Hertz => t("units.hz"),
+        Unit::Radians | Unit::Degrees | Unit::Percent => unit.symbol(),
     }
 }
 
@@ -356,7 +370,7 @@ struct Cx<'a> {
     color_dirty: &'a mut bool,
     /// Mixed values across the selection: the property path or a specific vector axis.
     mixed: HashSet<String>,
-    colors: std::collections::HashMap<String, [u8; 4]>,
+    colors: Colors,
     affected: String,
     overrides: std::collections::HashMap<String, (String, String)>,
     revert: Option<String>,
@@ -894,6 +908,7 @@ fn simple_widget(ui: &mut egui::Ui, cx: &mut Cx, ty: &FieldType, meta: &Meta, pa
                 cx.push(path, Value::Bool(on), false);
             }
         }
+        (FieldType::Int, Value::Int(mask)) if input::is_layer_mask(path) => input::layer_mask(ui, cx, path, *mask),
         (FieldType::Int, v) if as_f64(v).is_some() => {
             if let Some((x, continuous)) = number(ui, cx, meta, path, true, as_f64(v).unwrap_or_default(), "", true) {
                 cx.push(path, Value::Int(x.round() as i64), continuous);
@@ -1492,6 +1507,7 @@ fn collider_widgets(ui: &mut egui::Ui, cx: &mut Cx, field: &FieldInfo, parts: &[
 /// The Inspector panel. Holds only what must survive between frames of one interaction.
 #[derive(Default)]
 pub struct InspectorPanel {
+    shared: Shared,
     /// The text field being typed into.
     text: TextBuffer,
     /// An open color picker has uncommitted changes.
@@ -2354,6 +2370,7 @@ impl InspectorPanel {
         let reveal = self.reveal.take();
         // Keep related appearance controls next to the mesh and the script in reach, rather than
         // below an unbounded stack of parameters. New registry components still work automatically.
+        let mut shared = std::mem::take(&mut self.shared);
         let mut common: Vec<_> = registry()
             .components
             .iter()
@@ -2372,7 +2389,7 @@ impl InspectorPanel {
                 }
                 Some((c, value))
             })
-            .filter(|(c, _)| c.required || selection.iter().all(|other| other == id || has_component(doc, other, c)))
+            .filter(|(c, _)| c.required || shared.count(doc, selection, c) == selection.len())
             .filter(|(c, value)| {
                 if !needle.is_empty() {
                     return true;
@@ -2397,7 +2414,7 @@ impl InspectorPanel {
                 .iter()
                 .filter(|c| !c.required && component_matches(c, &filter))
                 .filter_map(|c| {
-                    let count = selection.iter().filter(|id| has_component(doc, id, c)).count();
+                    let count = shared.count(doc, selection, c);
                     (count > 0 && count < selection.len()).then_some((c, count))
                 })
                 .collect::<Vec<_>>();
@@ -2414,6 +2431,7 @@ impl InspectorPanel {
                 });
             }
         }
+        self.shared = shared;
         for (component, value) in common {
             shown += 1;
             let name = component.name;
@@ -2743,19 +2761,8 @@ impl InspectorPanel {
             }
         }
         cx.highlight = self.filter.trim().rsplit_once('.').and_then(|(_, axis)| axis_index(axis));
-        for id in selection.iter().rev().skip(1) {
-            if let Some(other) = doc.object(id).and_then(|o| (component.get)(&doc.world.scene[o])) {
-                mixed_values(component.name, value, &other, &mut cx.mixed);
-                if let Value::Map(fields) = &other {
-                    for (field, color) in fields {
-                        if let Value::Color(rgba) = color
-                            && value.field(field) != Some(color)
-                        {
-                            cx.colors.entry(join_path(component.name, field)).or_insert_with(|| color_to_u8(*rgba));
-                        }
-                    }
-                }
-            }
+        if cx.multiple {
+            (cx.mixed, cx.colors) = self.shared.differences(doc, selection, component, value);
         }
         let needle = self.filter.trim().to_lowercase();
         let term = property_term(component.name, &needle).unwrap_or_default();
@@ -3138,6 +3145,59 @@ impl InspectorPanel {
         if let Err(error) = result {
             events.push(SceneEvent::Error(error));
         }
+    }
+}
+
+type Colors = std::collections::HashMap<String, [u8; 4]>;
+
+/// What the selected nodes have in common. Read once per change: with ten thousand of them it is too slow for every frame.
+#[derive(Default)]
+struct Shared {
+    scene: std::path::PathBuf,
+    revision: u64,
+    selection: Vec<NodeId>,
+    counts: std::collections::HashMap<&'static str, usize>,
+    differences: std::collections::HashMap<&'static str, (HashSet<String>, Colors)>,
+}
+
+impl Shared {
+    fn refresh(&mut self, doc: &SceneDocument, selection: &[NodeId]) {
+        if self.revision != doc.revision() || self.scene != doc.path() || self.selection != selection {
+            *self = Self { scene: doc.path().into(), revision: doc.revision(), selection: selection.to_vec(), ..Default::default() };
+        }
+    }
+
+    fn count(&mut self, doc: &SceneDocument, selection: &[NodeId], component: &ComponentInfo) -> usize {
+        self.refresh(doc, selection);
+        *self.counts.entry(component.name).or_insert_with(|| selection.iter().filter(|id| has_component(doc, id, component)).count())
+    }
+
+    /// The properties that differ from `value` (the primary node's), and one other color of each that is a color.
+    fn differences(
+        &mut self,
+        doc: &SceneDocument,
+        selection: &[NodeId],
+        component: &ComponentInfo,
+        value: &Value,
+    ) -> (HashSet<String>, Colors) {
+        self.refresh(doc, selection);
+        let read = || {
+            let (mut mixed, mut colors) = (HashSet::new(), Colors::new());
+            for id in selection.iter().rev().skip(1) {
+                let Some(other) = doc.object(id).and_then(|o| (component.get)(&doc.world.scene[o])) else { continue };
+                mixed_values(component.name, value, &other, &mut mixed);
+                let Value::Map(fields) = &other else { continue };
+                for (field, color) in fields {
+                    if let Value::Color(rgba) = color
+                        && value.field(field) != Some(color)
+                    {
+                        colors.entry(join_path(component.name, field)).or_insert_with(|| color_to_u8(*rgba));
+                    }
+                }
+            }
+            (mixed, colors)
+        };
+        self.differences.entry(component.name).or_insert_with(read).clone()
     }
 }
 

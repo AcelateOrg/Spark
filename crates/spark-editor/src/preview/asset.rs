@@ -23,7 +23,7 @@ pub fn kind(path: &Path) -> Option<Kind> {
     Some(match ext.as_str() {
         "png" | "jpg" | "jpeg" | "bmp" | "gif" | "tga" | "webp" | "hdr" | "exr" => Kind::Image,
         "wav" | "ogg" | "mp3" | "flac" => Kind::Sound,
-        "glb" | "gltf" | "blend" => Kind::Model,
+        "glb" | "gltf" | "fbx" | "blend" => Kind::Model,
         _ => return None,
     })
 }

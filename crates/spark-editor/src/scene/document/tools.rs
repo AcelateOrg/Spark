@@ -639,7 +639,7 @@ impl SceneDocument {
 
     /// Forgets how the scene got here. The scene and what is unsaved in it stay.
     pub fn clear_history(&mut self) {
-        let clean = !self.is_dirty();
+        let clean = !self.is_edited();
         self.history.clear();
         self.saved_state = if clean { self.history.state_id() } else { u64::MAX };
         self.prefab_steps.clear();

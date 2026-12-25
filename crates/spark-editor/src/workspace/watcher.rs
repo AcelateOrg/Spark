@@ -22,6 +22,8 @@ pub struct Watcher {
     _watcher: notify::RecommendedWatcher,
     events: Receiver<Seen>,
     root: PathBuf,
+    /// The same folder as the system had to be asked for it, when its path is too long for the plain way (Windows).
+    long: Option<PathBuf>,
 }
 
 impl Watcher {
@@ -40,14 +42,27 @@ impl Watcher {
             }
         })
         .map_err(|e| e.to_string())?;
-        watcher.watch(root, RecursiveMode::Recursive).map_err(|e| e.to_string())?;
-        Ok(Self { _watcher: watcher, events: rx, root: root.to_path_buf() })
+        let mut long = None;
+        if let Err(error) = watcher.watch(root, RecursiveMode::Recursive) {
+            let full = std::fs::canonicalize(root).ok().filter(|full| full != root).ok_or_else(|| error.to_string())?;
+            watcher.watch(&full, RecursiveMode::Recursive).map_err(|e| e.to_string())?;
+            long = Some(full);
+        }
+        Ok(Self { _watcher: watcher, events: rx, root: root.to_path_buf(), long })
     }
 
     /// Paths changed since the last call (deduplicated, ignored folders removed). After lost events every file of the
     /// project counts as changed, so nothing that changed meanwhile stays unnoticed.
     pub fn changes(&self) -> HashSet<PathBuf> {
-        collect(&self.root, self.events.try_iter())
+        let plain = |path: PathBuf| match self.long.as_ref().and_then(|long| path.strip_prefix(long).ok()) {
+            Some(inside) => self.root.join(inside),
+            None => path,
+        };
+        let seen = self.events.try_iter().map(|seen| match seen {
+            Seen::Paths(paths) => Seen::Paths(paths.into_iter().map(plain).collect()),
+            lost => lost,
+        });
+        collect(&self.root, seen)
     }
 }
 

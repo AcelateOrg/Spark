@@ -86,7 +86,7 @@ fn is_model_file(asset: &str) -> bool {
     Path::new(asset)
         .extension()
         .and_then(|e| e.to_str())
-        .is_some_and(|e| ["glb", "gltf", "blend"].iter().any(|known| e.eq_ignore_ascii_case(known)))
+        .is_some_and(|e| ["glb", "gltf", "fbx", "blend"].iter().any(|known| e.eq_ignore_ascii_case(known)))
 }
 
 /// The state the node's saved `animator` starts in: what the game would play first.
@@ -583,7 +583,7 @@ impl AnimationPreview {
                         && ui.add(theme::primary_button(format!("{}  {}", icon::PLUS, t("studio.add_rig")))).clicked()
                         && let Some(path) = rfd::FileDialog::new()
                             .set_directory(doc.root())
-                            .add_filter("glTF, Blender", &["glb", "gltf", "blend"])
+                            .add_filter("glTF, FBX, Blender", &["glb", "gltf", "fbx", "blend"])
                             .pick_file()
                     {
                         match rig::insert(doc, &path, None) {

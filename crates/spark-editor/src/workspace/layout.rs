@@ -372,6 +372,10 @@ impl Workspace {
                 Err(e) => toasts.error(e),
             },
             DiskChange::Conflict => doc.conflict = true,
+            DiskChange::Removed => {
+                doc.file_removed();
+                toasts.warning(tf("scene.removed", &[("name", &doc.file_name())]));
+            }
         }
         for error in doc.refresh_render_assets(changes) {
             toasts.error(error);

@@ -171,7 +171,7 @@ commands! {
     ViewSide, "view_side", Camera, View, "Shift+2";
     ViewTop, "view_top", Camera, View, "Shift+3";
     SaveBookmark, "save_bookmark", Camera, View, "";
-    Bookmarks, "bookmarks", Camera, View, "B";
+    Bookmarks, "bookmarks", Camera, View, "Shift+B";
 
     Isolate, "isolate", Visibility, View, "Slash";
     IsolateAdd, "isolate_add", Visibility, View, "Shift+Slash";

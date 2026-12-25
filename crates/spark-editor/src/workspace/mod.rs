@@ -1098,7 +1098,7 @@ impl Workspace {
                 {
                     match self.drafts.write_scene(doc.path(), SceneDraftKind::Visual, &text, doc.disk_revision(), true) {
                         Ok(()) => self.drafted = doc.revision(),
-                        Err(e) => toasts.error(format!("Cannot keep a recovery draft: {e}")),
+                        Err(e) => toasts.error(tf("scene.draft_failed", &[("error", &e)])),
                     }
                 }
                 if conflict {
@@ -1240,7 +1240,7 @@ impl Workspace {
     }
 
     /// Writes what is unsaved as drafts (for the case that the editor does not get to ask).
-    fn write_drafts(&mut self) {
+    pub fn write_drafts(&mut self) {
         for doc in self.docs.iter().filter(|d| d.is_dirty()) {
             if let Err(e) = doc.write_draft(&self.drafts, false) {
                 log::warn!("draft: {e}");

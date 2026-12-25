@@ -151,6 +151,8 @@ pub enum DiskChange {
     Reload,
     /// Its own file changed under edits: the user chooses.
     Conflict,
+    /// Its own file is gone: what is open is the only copy.
+    Removed,
 }
 
 /// The history step of a prefab made from a node: it owns the prefab file as well as the world state.
@@ -224,6 +226,8 @@ pub struct SceneDocument {
     disk: Option<Revision>,
     /// The file changed on disk and the user has not decided yet which version to keep.
     pub conflict: bool,
+    /// Another program deleted the file: unsaved until it is written again.
+    removed: bool,
     /// The moment of a sequence the scene view shows instead of the scene as it is.
     pub(crate) moment: Option<crate::workspace::Moment>,
     /// Members of prefab instances -> their root, for the revision it was built at ([`SceneDocument::prefab_role`]).
@@ -291,6 +295,7 @@ impl SceneDocument {
             saved_state: 0,
             disk: None,
             conflict: false,
+            removed: false,
             moment: None,
             member_of: Default::default(),
             creation_names: Default::default(),
@@ -391,7 +396,12 @@ impl SceneDocument {
 
     /// [`SceneDocument::open`] for text already in memory (also used to restore an autosave).
     pub fn from_text(root: &Path, path: &Path, text: &str) -> Result<Self, String> {
-        let loaded = spark_scene::parse(text).map_err(|e| format!("{}: {e}", game_path(root, path)))?;
+        let loaded = spark_scene::parse(text).map_err(|e| {
+            // The markers of git are no TOML: say what happened instead of what the parser makes of them.
+            let merging = text.lines().any(|line| line.starts_with("<<<<<<< ")) && text.lines().any(|line| line.starts_with(">>>>>>> "));
+            let name = game_path(root, path);
+            if merging { crate::i18n::tf("scene.merging", &[("name", &name)]) } else { format!("{name}: {e}") }
+        })?;
         let file = loaded.file;
         let mut doc = Self::empty(root, path, file.kind);
         doc.name = file.name.clone();
@@ -461,10 +471,18 @@ impl SceneDocument {
         }
         match file_tx::read_revision(&self.path) {
             Ok(revision) if revision == self.disk => DiskChange::Nothing,
-            _ if self.is_dirty() => DiskChange::Conflict,
-            Ok(None) => DiskChange::Nothing, // a removed document stays open and can be saved again
+            Ok(None) => DiskChange::Removed,
+            _ if self.is_edited() => DiskChange::Conflict,
             _ => DiskChange::Reload,
         }
+    }
+
+    /// The file was deleted: nothing on the disk is left to choose from, so the next save simply writes it again.
+    pub fn file_removed(&mut self) {
+        self.disk = None;
+        self.conflict = false;
+        self.removed = true;
+        self.revision += 1; // the drafts keep a copy of it now
     }
 
     pub fn refresh_render_assets(&mut self, changes: &HashSet<PathBuf>) -> Vec<String> {
@@ -530,6 +548,10 @@ impl SceneDocument {
         if let Some(dirty) = self.shared_dirty() {
             return dirty;
         }
+        self.removed || self.is_edited()
+    }
+
+    fn is_edited(&self) -> bool {
         self.history.state_id() != self.saved_state
     }
 
@@ -584,6 +606,7 @@ impl SceneDocument {
         };
         self.disk = Some(revision);
         self.conflict = false;
+        self.removed = false;
         self.warnings = warnings;
         // A later assistant command must not merge across this saved state.
         self.end_group();

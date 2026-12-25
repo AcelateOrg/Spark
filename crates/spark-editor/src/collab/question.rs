@@ -24,10 +24,6 @@ pub(crate) enum Question {
     Offline,
 }
 
-fn size(bytes: u64) -> String {
-    if bytes >= 1 << 20 { format!("{:.1} MB", bytes as f64 / 1_048_576.0) } else { format!("{:.1} KB", bytes as f64 / 1024.0) }
-}
-
 impl Question {
     pub fn differences(list: Vec<Difference>) -> Self {
         Self::Differences(list.into_iter().map(|d| (d, false)).collect())
@@ -63,8 +59,12 @@ impl Question {
                     for (file, mine) in list.iter_mut() {
                         ui.horizontal(|ui| {
                             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                ui.selectable_value(mine, true, format!("{} · {}", t("collab.mine"), size(file.mine)));
-                                ui.selectable_value(mine, false, format!("{} · {}", t("collab.theirs"), size(file.theirs)));
+                                ui.selectable_value(mine, true, format!("{} · {}", t("collab.mine"), crate::i18n::file_size(file.mine)));
+                                ui.selectable_value(
+                                    mine,
+                                    false,
+                                    format!("{} · {}", t("collab.theirs"), crate::i18n::file_size(file.theirs)),
+                                );
                                 ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
                                     ui.add(egui::Label::new(&file.path).truncate()).on_hover_text(&file.path);
                                 });
