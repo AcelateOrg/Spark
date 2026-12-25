@@ -238,6 +238,8 @@ fn build(args: &[String]) -> Result<Report, String> {
     std::fs::write(folder.join("index.html"), page(&title, manifest.icon.as_deref()))
         .map_err(|e| format!("cannot write index.html: {e}"))?;
     std::fs::write(folder.join("bootstrap.js"), BOOTSTRAP_JS).map_err(|e| format!("cannot write bootstrap.js: {e}"))?;
+    std::fs::write(folder.join(crate::dist::NOTICE_FILE), crate::THIRD_PARTY_LICENSES)
+        .map_err(|e| format!("cannot write {}: {e}", crate::dist::NOTICE_FILE))?;
 
     mark_output(&folder, WEB_OWNER)?;
     // Compilation may take several minutes. Do not rely on the preflight alone.

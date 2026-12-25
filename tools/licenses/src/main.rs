@@ -1,9 +1,11 @@
 //! Generates `THIRD_PARTY_LICENSES.md`: a compact notice for everything that is compiled into the shipped binaries
-//! (`spark`, `spark-editor`, and with them every game made by `spark build`).
+//! (`spark`, `spark-editor`, the engine for browsers, and with them every game made by `spark build`).
 //!
-//! The file groups package versions into one index and preserves shared license terms and component-specific notices.
+//! The file has to ship with the binaries: MIT, BSD, Apache-2.0 and the font licenses ask for their notices in every copy.
+//! To keep it short, crates with the same source, license and holders share a line, a text that several components
+//! use is printed once, and licenses that do not ask for their text ([`LINKED_TEXTS`]) are links.
 //!
-//! Package selection: the normal (non-dev, non-build) dependency graph of `spark-cli` and `spark-editor` from
+//! Package selection: the normal (non-dev, non-build) dependency graph of the packages in [`ROOTS`] from
 //! `cargo metadata`, all target platforms and the default feature set the workspace builds with, minus the
 //! workspace's own crates. Dev-dependencies and build-scripts-only dependencies are not shipped and are left out,
 //! except the crates in `LINKED_BUILD_DEPENDENCIES`, whose code is compiled and linked into the binaries.
@@ -18,7 +20,7 @@ use std::process::Command;
 use serde_json::Value;
 
 /// Workspace packages whose dependency graph is shipped.
-const ROOTS: &[&str] = &["spark-cli", "spark-editor"];
+const ROOTS: &[&str] = &["spark-cli", "spark-editor", "spark-web"];
 /// Build dependencies whose compiled output is linked into the binaries. `luau0-src` builds the Luau runtime that
 /// `mlua` links, so the Luau license ships even though cargo classifies the crate as a build dependency.
 const LINKED_BUILD_DEPENDENCIES: &[&str] = &["luau0-src"];
@@ -38,6 +40,38 @@ const ASSETS: &[(&str, &str, &str, &str, &str)] = &[
         "https://github.com/GPUOpen-Effects/FidelityFX-FSR",
         "crates/spark-core/src/shaders/postfx/upscale.LICENSE.txt",
     ),
+];
+/// Linked by the toolchains, so no package lists them: (name, license, source, holders).
+/// The LLVM runtimes in the engine for browsers need no notice: their exception to Apache-2.0 waives it for compiled code.
+const RUNTIMES: &[(&str, &str, &str, &[&str])] = &[
+    ("Rust standard library", "MIT OR Apache-2.0", "https://github.com/rust-lang/rust", &["The Rust Project Contributors"]),
+    (
+        "Emscripten system libraries (engine for browsers)",
+        "MIT",
+        "https://github.com/emscripten-core/emscripten",
+        &["2010-2014 Emscripten authors"],
+    ),
+    (
+        "musl libc (engine for browsers)",
+        "MIT AND BSD-2-Clause",
+        "https://musl.libc.org",
+        &[
+            "2005-2020 Rich Felker, et al.",
+            "2001-2008 Ville Laurikari",
+            "1993, 2004 Sun Microsystems",
+            "2003-2011 David Schultz",
+            "2003-2009 Steven G. Kargl",
+            "2003-2009 Bruce D. Evans",
+            "2008 Stephen L. Moshier",
+            "2011 Lynn Ochs",
+            "1999-2019 Arm Limited",
+        ],
+    ),
+];
+/// Licenses that ask for a pointer to their text and to the source (MPL-2.0) or for nothing (CC0-1.0): (SPDX id, title, link).
+const LINKED_TEXTS: &[(&str, &str, &str)] = &[
+    ("MPL-2.0", "Mozilla Public License 2.0", "https://www.mozilla.org/MPL/2.0/"),
+    ("CC0-1.0", "CC0 1.0 Universal", "https://creativecommons.org/publicdomain/zero/1.0/legalcode"),
 ];
 /// Used instead of the copyright line in the canonical texts below.
 const PLACEHOLDER: &str = "Copyright notices: see the list above.";
@@ -158,11 +192,9 @@ fn templates() -> Vec<(&'static str, &'static str, String)> {
 /// Licenses whose full text is taken from a package that ships it: (SPDX id, title, marker that identifies the text).
 const SHIPPED: &[(&str, &str, &str)] = &[
     ("Apache-2.0", "Apache License 2.0", "Version 2.0, January 2004"),
-    ("MPL-2.0", "Mozilla Public License 2.0", "Mozilla Public License Version 2.0"),
     ("Unicode-3.0", "Unicode License v3", "UNICODE LICENSE V3"),
     ("OFL-1.1", "SIL Open Font License 1.1", "SIL OPEN FONT LICENSE Version 1.1"),
     ("Ubuntu-font-1.0", "Ubuntu Font License 1.0", "UBUNTU FONT LICENCE"),
-    ("CC0-1.0", "CC0 1.0 Universal", "CC0 1.0 Universal"),
     (
         "CDLA-Permissive-2.0",
         "Community Data License Agreement – Permissive – Version 2.0",
@@ -286,6 +318,37 @@ fn component_notices(dir: &Path, name: &str) -> Result<Vec<(String, String)>, St
 
 fn clean_notice(text: &str) -> String {
     text.trim_end().lines().map(str::trim_end).collect::<Vec<_>>().join("\n")
+}
+
+/// The words of a license without its title and copyright lines, to find copies that differ only in layout and holder.
+/// The holders of such a copy are in the component index.
+fn wording(text: &str) -> String {
+    let kept: Vec<String> = text
+        .lines()
+        .map(|line| line.split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).collect::<Vec<_>>().join(" ").to_lowercase())
+        .filter(|line| !line.starts_with("copyright ") || line.starts_with("copyright notice") || line.starts_with("copyright holder"))
+        .filter(|line| !matches!(line.as_str(), "" | "all rights reserved" | "mit license" | "the mit license" | "the mit license mit"))
+        .collect();
+    kept.join(" ")
+}
+
+const APACHE_END: &str = "END OF TERMS AND CONDITIONS";
+
+/// What a notice says beyond the shared license texts, or `None` when it only repeats one of them.
+fn own_part(text: &str, common: &BTreeSet<String>) -> Option<String> {
+    if common.contains(&wording(text)) {
+        return None;
+    }
+    // Apache-2.0 is followed by an optional appendix on how to apply it, and in some files by terms of other parts.
+    if let Some((terms, rest)) = text.split_once(APACHE_END)
+        && common.contains(&wording(terms))
+    {
+        let rest = rest.trim();
+        let last = "limitations under the License.";
+        let rest = if rest.starts_with("APPENDIX: How to apply") { rest.split_once(last).map_or(rest, |(_, r)| r.trim()) } else { rest };
+        return (!rest.is_empty()).then(|| format!("Apache License 2.0 (see the shared text above), and:\n\n{rest}"));
+    }
+    Some(text.to_string())
 }
 
 fn fenced_text(out: &mut String, text: &str) {
@@ -487,6 +550,17 @@ fn generate(root: &Path, warnings: &mut Vec<String>) -> Result<String, String> {
             notices: vec![(file.to_string(), text)],
         });
     }
+    for (name, license, source, holders) in RUNTIMES {
+        entries.push(Entry {
+            name: name.to_string(),
+            version: String::new(),
+            license: license.to_string(),
+            repository: source.to_string(),
+            authors: holders.iter().map(|h| h.to_string()).collect(),
+            files: Vec::new(),
+            notices: Vec::new(),
+        });
+    }
     entries.sort_by(|a, b| (a.name.to_lowercase(), &a.version).cmp(&(b.name.to_lowercase(), &b.version)));
 
     // Copyright holders per entry; a crate published without license files borrows from a sibling of the same repository.
@@ -561,6 +635,9 @@ fn generate(root: &Path, warnings: &mut Vec<String>) -> Result<String, String> {
     let templates = templates();
     let mut texts: Vec<(String, String, String)> = Vec::new();
     for id in &used {
+        if LINKED_TEXTS.iter().any(|(i, _, _)| i == id) {
+            continue;
+        }
         if let Some((_, title, text)) = templates.iter().find(|(i, _, _)| i == id) {
             texts.push((id.clone(), title.to_string(), text.clone()));
         } else if let Some((_, title, marker)) = SHIPPED.iter().find(|(i, _, _)| i == id) {
@@ -580,49 +657,55 @@ fn generate(root: &Path, warnings: &mut Vec<String>) -> Result<String, String> {
         }
     }
 
+    // Crates of one source with the same license and holders share a line.
+    let mut groups: Vec<(String, Vec<String>)> = Vec::new();
+    for l in &lines {
+        let name = if l.versions.is_empty() { l.name.clone() } else { format!("{} {}", l.name, l.versions.join(", ")) };
+        let mut terms = format!(" \u{2014} {} \u{2014} {}", l.licenses.join(", "), l.repository);
+        if !l.copyright.is_empty() {
+            terms.push_str(&format!(" \u{2014} \u{a9} {}", l.copyright.join("; ")));
+        }
+        match groups.iter_mut().find(|(t, _)| *t == terms) {
+            Some((_, names)) => names.push(name),
+            None => groups.push((terms, vec![name])),
+        }
+    }
+
     let mut out = String::new();
     out.push_str("<!-- Generated by `cargo run -p licenses`; do not edit. -->\n");
     out.push_str("# Third-party licenses and notices\n\n");
     out.push_str(
-        "Spark’s own source code is licensed under MPL-2.0 (see [LICENSE](LICENSE)). Third-party libraries and fonts keep \
-         their own terms. This inventory covers the dependency graph used by Spark’s desktop CLI and editor across targets, \
-         including the native player produced by `spark build`. Not every component is present in every binary. \
-         It does not cover the game files or extras you supply.\n\n",
+        "Spark is licensed under the [Mozilla Public License 2.0](https://www.mozilla.org/MPL/2.0/). Its source code is at \
+         https://github.com/AcelateOrg/Spark. The libraries and fonts in Spark, Spark Editor and the games made with them keep \
+         their own terms, listed here: the [components](#components), the [license texts](#license-texts) they share and the \
+         [notices of single components](#component-specific-notices). Not every component is in every program. The files of a \
+         game are not covered.\n\nWhere a component offers a choice of licenses, the text of one of them is included.\n\n",
     );
-    out.push_str(
-        "Use the component index below, the [shared license texts](#license-texts) and the \
-         [component-specific notices](#component-specific-notices) together. The original component terms govern. \
-         For an SPDX choice (`A OR B`), the generator lists shared terms for an available permissive option; \
-         all parts of an `A AND B` expression are kept.\n\n",
-    );
-    out.push_str(&format!("## Components ({})\n\n", lines.len()));
-    for l in &lines {
-        let mut line = format!("- {}", l.name);
-        if !l.versions.is_empty() {
-            line.push_str(&format!(" {}", l.versions.join(", ")));
-        }
-        line.push_str(&format!(" \u{2014} {} \u{2014} {}", l.licenses.join(", "), l.repository));
-        if !l.copyright.is_empty() {
-            line.push_str(&format!(" \u{2014} \u{a9} {}", l.copyright.join("; ")));
-        }
-        out.push_str(&line);
-        out.push('\n');
+    out.push_str(&format!("## Components\n\n{} components.\n\n", lines.len()));
+    for (terms, names) in &groups {
+        out.push_str(&format!("- {}{terms}\n", names.join("; ")));
     }
-    out.push_str("\n## License texts\n");
+    out.push_str("\n## License texts\n\n");
+    for (id, title, link) in LINKED_TEXTS.iter().filter(|(id, _, _)| used.contains(*id)) {
+        out.push_str(&format!("- [{title}]({link}) ({id})\n"));
+    }
     for (id, title, text) in &texts {
         out.push_str(&format!("\n### {title} ({id})\n\n"));
         fenced_text(&mut out, text);
     }
 
     // Shared upstream files occupy one block with every applicable package and path next to it.
-    let common: BTreeSet<_> = texts.iter().map(|(_, _, text)| clean_notice(text)).collect();
+    let common: BTreeSet<_> = texts
+        .iter()
+        .map(|(_, _, text)| {
+            let text = text.replace(PLACEHOLDER, "");
+            wording(text.split(APACHE_END).next().unwrap_or(&text))
+        })
+        .collect();
     let mut extras: BTreeMap<String, Vec<String>> = BTreeMap::new();
     for e in &entries {
         for (file, content) in &e.notices {
-            let text = clean_notice(content);
-            if common.contains(&text) {
-                continue;
-            }
+            let Some(text) = own_part(&clean_notice(content), &common) else { continue };
             let label = if e.version.is_empty() { format!("{}, `{file}`", e.name) } else { format!("{} {}, `{file}`", e.name, e.version) };
             extras.entry(text).or_default().push(label);
         }

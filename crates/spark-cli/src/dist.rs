@@ -27,7 +27,7 @@ use spark_project::assets::validate;
 use crate::manifest::Manifest;
 
 /// Third-party license notices written next to the executable (the licenses require shipping them with the binary).
-const NOTICE_FILE: &str = "THIRD_PARTY_LICENSES.txt";
+pub const NOTICE_FILE: &str = "THIRD_PARTY_LICENSES.txt";
 
 /// Never a game resource: collect skips dotfiles. Each kind of output has a distinct, versioned tag.
 pub(crate) const OWNER_FILE: &str = ".spark-build-owner";
